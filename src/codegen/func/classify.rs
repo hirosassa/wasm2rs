@@ -117,6 +117,21 @@ pub(super) fn simd_helper(op: &Operator<'_>) -> Option<(SimdCall, &'static str)>
         Operator::F64x2Gt => (Binop, "f64x2_gt"),
         Operator::F64x2Le => (Binop, "f64x2_le"),
         Operator::F64x2Ge => (Binop, "f64x2_ge"),
+        // Integer lane min/max (signed and unsigned). wasm's integer min/max
+        // are straightforward lane-wise comparisons with no NaN or sign-zero
+        // special cases (those belong to the float variants above).
+        Operator::I8x16MinS => (Binop, "i8x16_min_s"),
+        Operator::I8x16MinU => (Binop, "i8x16_min_u"),
+        Operator::I8x16MaxS => (Binop, "i8x16_max_s"),
+        Operator::I8x16MaxU => (Binop, "i8x16_max_u"),
+        Operator::I16x8MinS => (Binop, "i16x8_min_s"),
+        Operator::I16x8MinU => (Binop, "i16x8_min_u"),
+        Operator::I16x8MaxS => (Binop, "i16x8_max_s"),
+        Operator::I16x8MaxU => (Binop, "i16x8_max_u"),
+        Operator::I32x4MinS => (Binop, "i32x4_min_s"),
+        Operator::I32x4MinU => (Binop, "i32x4_min_u"),
+        Operator::I32x4MaxS => (Binop, "i32x4_max_s"),
+        Operator::I32x4MaxU => (Binop, "i32x4_max_u"),
         // Lane shifts: shift each lane by an i32 count mod the lane width.
         Operator::I8x16Shl => (Shift, "i8x16_shl"),
         Operator::I16x8Shl => (Shift, "i16x8_shl"),
