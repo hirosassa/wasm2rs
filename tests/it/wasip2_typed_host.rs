@@ -15,7 +15,9 @@ use wasm2rs::{TranspileOptions, WitOptions, transpile_with_options, wit_host_glu
 /// `deps` (each a complete WIT file, pushed in order). The world's imports are encoded
 /// with `wit-component` as a component around a generated dummy core module.
 pub(crate) fn component_from_wit(deps: &[&str], wit: &str, world: &str) -> Vec<u8> {
-    use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
+    use wit_component::{
+        ComponentEncoder, IndexType, StringEncoding, dummy_module, embed_component_metadata,
+    };
     use wit_parser::{ManglingAndAbi, Resolve};
     let mut resolve = Resolve::default();
     for dep in deps {
@@ -23,7 +25,7 @@ pub(crate) fn component_from_wit(deps: &[&str], wit: &str, world: &str) -> Vec<u
     }
     let package = resolve.push_str("test.wit", wit).unwrap();
     let world = resolve.select_world(&[package], Some(world)).unwrap();
-    let mut module = dummy_module(&resolve, world, ManglingAndAbi::Standard32);
+    let mut module = dummy_module(&resolve, world, ManglingAndAbi::Standard32, IndexType::I32);
     embed_component_metadata(&mut module, &resolve, world, StringEncoding::UTF8, false).unwrap();
     ComponentEncoder::default()
         .module(&module)
