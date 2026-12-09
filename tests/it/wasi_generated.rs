@@ -41,7 +41,9 @@ fn package_dir(root: &Path, package: &str) -> PathBuf {
 /// The component of every WASI 0.2.0 interface and overlay addition (`world all` of
 /// `tests/wasi_p2_wit`).
 pub fn wasi_p2_component() -> Vec<u8> {
-    use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
+    use wit_component::{
+        ComponentEncoder, IndexType, StringEncoding, dummy_module, embed_component_metadata,
+    };
     use wit_parser::{ManglingAndAbi, Resolve};
     let mut resolve = Resolve::default();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/wasi_p2_wit");
@@ -68,7 +70,7 @@ pub fn wasi_p2_component() -> Vec<u8> {
         )
         .unwrap();
     let world = resolve.select_world(&[package], Some("all")).unwrap();
-    let mut module = dummy_module(&resolve, world, ManglingAndAbi::Standard32);
+    let mut module = dummy_module(&resolve, world, ManglingAndAbi::Standard32, IndexType::I32);
     embed_component_metadata(&mut module, &resolve, world, StringEncoding::UTF8, false).unwrap();
     ComponentEncoder::default()
         .module(&module)
