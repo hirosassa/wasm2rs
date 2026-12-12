@@ -46,7 +46,7 @@ fn epoch_is_off_by_default_and_leaves_no_trace() {
 
 /// Runs `main_body` against the transpiled module, once with string traps and once with
 /// typed traps; `expect_epoch_trap` asserts the trap raised by the closure.
-fn run(name: &str, wat: &str, fuel: bool, main_body: &str) {
+fn run(name: &str, wat: &str, main_body: &str) {
     for typed in [false, true] {
         let payload = if typed {
             "if let Some(t) = payload.downcast_ref::<Wasm2RsTrap>() {
@@ -72,7 +72,7 @@ fn expect_epoch_trap<R>(f: impl FnOnce() -> R) {{
 }}
 "#
         );
-        let generated = transpile(wat, true, fuel, typed);
+        let generated = transpile(wat, true, false, typed);
         let program = format!("{generated}\n{helper}\nfn main() {{\n{main_body}\n}}\n");
         let bin = common::build(&format!("{name}_typed_{typed}"), &program);
         let status = Command::new(&bin).status().expect("run generated binary");
@@ -85,7 +85,6 @@ fn a_reached_deadline_traps_at_the_next_checkpoint() {
     run(
         "epoch_reached",
         MODULE,
-        false,
         "let mut m = Instance::new();
          assert_eq!(m.epoch_deadline(), u64::MAX);
          assert_eq!(m.answer(), 42);
@@ -105,7 +104,6 @@ fn a_timer_thread_interrupts_an_infinite_loop() {
     run(
         "epoch_timer",
         MODULE,
-        false,
         "let mut m = Instance::new();
          m.set_epoch_deadline(1);
          let handle = m.epoch();
