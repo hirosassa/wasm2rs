@@ -1391,7 +1391,7 @@ const REALLOC: &str = "cabi_realloc";
 
 /// The `named_exports` method of `Instance` calling the core export `core_export`.
 pub(super) fn export_method(core_export: &str) -> Option<String> {
-    assign_export_names([(core_export, 0)], false)
+    assign_export_names([(core_export, 0)], &[])
         .into_iter()
         .next()
 }

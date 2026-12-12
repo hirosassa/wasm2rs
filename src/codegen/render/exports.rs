@@ -135,7 +135,7 @@ fn named_export_lines(
                     .zip(&setter_raw)
                     .map(|((e, _), raw)| (raw.as_str(), e.global_index)),
             ),
-        ctx.fuel,
+        &crate::codegen::export_names::host_api_names(ctx.fuel, ctx.epoch),
     );
     let getters_end = exports.len() + parts.global_exports.len();
     let mut lines = Vec::new();

@@ -104,6 +104,12 @@ fn spawn_thread_lines(
         lines.push("    let child_fuel = self.fuel / 2;".to_string());
         lines.push("    self.fuel -= child_fuel;".to_string());
     }
+    if layout.epoch {
+        // Shared and copied, not split: nothing is consumed, so every thread sees one clock
+        // and one limit.
+        lines.push("    let epoch = self.epoch.clone();".to_string());
+        lines.push("    let epoch_deadline = self.epoch_deadline;".to_string());
+    }
     lines.push("    let started = std::thread::Builder::new().spawn(move || {".to_string());
     lines.push(if layout.has_imports {
         "        let mut t = Self::with_memory(mem, imports);".to_string()
@@ -113,6 +119,10 @@ fn spawn_thread_lines(
     lines.push("        t.wasi_tid = tids;".to_string());
     if layout.fuel {
         lines.push("        t.fuel = child_fuel;".to_string());
+    }
+    if layout.epoch {
+        lines.push("        t.epoch = epoch;".to_string());
+        lines.push("        t.epoch_deadline = epoch_deadline;".to_string());
     }
     if layout.wasi_files {
         lines.push("        t.wasi_fds = fds;".to_string());

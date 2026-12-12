@@ -310,6 +310,18 @@ pub struct TranspileOptions {
     /// existing output is unchanged. See `docs/fuel-design.md`.
     pub fuel: bool,
 
+    /// Opt-in epoch interruption, a wall-clock bound driven by the host. Each defined
+    /// function entry and loop iteration compares a shared `AtomicU64` (a relaxed load)
+    /// to the instance's deadline and raises the `EpochDeadline` trap (typed under
+    /// `typed_traps`) once `epoch >= deadline`. The `Instance` gains `epoch()` (the shared
+    /// `Arc<AtomicU64>`, for a timer thread), `bump_epoch`, `set_epoch_deadline` and
+    /// `epoch_deadline`; the deadline starts at `u64::MAX` (never). A `wasi-threads` thread
+    /// shares the counter and copies the deadline, so one bump interrupts all of them.
+    /// Independent of [`fuel`](Self::fuel); a stateless module becomes stateful; a module
+    /// with stack-switching continuations is refused. `false` (the default) emits nothing,
+    /// so existing output is unchanged. See `docs/fuel-design.md`.
+    pub epoch: bool,
+
     /// Raise the traps of the runtime helpers as a typed payload instead of a message
     /// string, so a host can classify a trap by type: `unreachable`, an indirect-call
     /// type mismatch, `call stack exhausted`, the two float-to-integer conversion
@@ -328,7 +340,7 @@ pub struct TranspileOptions {
     /// continuation traps (`ConsumedContinuation`: a `resume`, `resume_throw` or
     /// `cont.bind` of a consumed or stale handle; `UnhandledSuspendTag`: a
     /// `suspend`/`switch` no `resume` handles; `ContinuationTableExhausted`: a full
-    /// `cont.new` handle table), and `OutOfFuel` under [`fuel`](Self::fuel). The
+    /// `cont.new` handle table), `OutOfFuel` under [`fuel`](Self::fuel), and `EpochDeadline` under [`epoch`](Self::epoch). The
     /// generated source then defines `Wasm2RsTrap` (only the variants it uses), a
     /// `Send + 'static` enum implementing `Display` (with the message the string
     /// panic carried) and `std::error::Error`, and each of these traps is a
@@ -448,6 +460,7 @@ impl Default for TranspileOptions {
             simd_intrinsics: false,
             call_depth_limit: None,
             fuel: false,
+            epoch: false,
             typed_traps: DEFAULT_TYPED_TRAPS,
             split_dispatch: 0,
             entry_exports: None,
@@ -494,6 +507,13 @@ impl TranspileOptions {
     #[must_use]
     pub fn with_fuel(mut self, fuel: bool) -> Self {
         self.fuel = fuel;
+        self
+    }
+
+    /// Set [`TranspileOptions::epoch`].
+    #[must_use]
+    pub fn with_epoch(mut self, epoch: bool) -> Self {
+        self.epoch = epoch;
         self
     }
 

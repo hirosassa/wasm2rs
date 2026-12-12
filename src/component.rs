@@ -277,16 +277,17 @@ where
                 .into(),
         ));
     }
-    // The glue names the core methods without knowing about the fuel API, so a lift of an
-    // export that shares a name with it could not be told apart.
-    if options.transpile.fuel
-        && let Some(e) = exports
-            .iter()
-            .find(|e| crate::codegen::FUEL_API.contains(&e.core_export.as_str()))
+    // The glue names the core methods without knowing about the host API (fuel, epoch), so a
+    // lift of an export that shares a name with it could not be told apart.
+    let host_api = crate::codegen::host_api_names(options.transpile.fuel, options.transpile.epoch);
+    if let Some(e) = exports
+        .iter()
+        .find(|e| host_api.contains(&e.core_export.as_str()))
     {
         return Err(TranspileError::Unsupported(format!(
-            "fuel: the core export `{}` clashes with the fuel API (`fuel`, `set_fuel`, `add_fuel`)",
-            e.core_export
+            "fuel/epoch: the core export `{}` clashes with the host API of the option ({})",
+            e.core_export,
+            host_api.join(", ")
         )));
     }
     let transpile = TranspileOptions {
