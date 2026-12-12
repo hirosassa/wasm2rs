@@ -1,0 +1,95 @@
+# Fuel and epoch interruption (design, #495)
+
+The only runtime guard before this was `--call-depth-limit`. This note fixes how an
+opt-in instruction budget ("fuel") is generated, what it costs, and how it meets typed
+traps, `--component` glue, wasi-threads and blocking host calls. Epoch-style
+interruption is part of the design; the first implementation is fuel only.
+
+## Goals / non-goals
+
+- Off by default: without the flag the output is byte-identical and costs nothing.
+- Every unbounded execution must hit a checkpoint, so a budget bounds infinite loops and
+  unbounded recursion. Fuel is a *checkpoint count*, not an exact wasm instruction
+  count (Wasmtime's fuel is also approximate).
+- Out of fuel is a trap, typed like the other helper traps (`Wasm2RsTrap::OutOfFuel`).
+
+## Checkpoints
+
+A back-edge to a loop header and a function entry are the only ways for execution to be
+unbounded, so charging 1 unit at each loop-header entry (once per iteration, since every
+`br`/`br_if` to the loop lands on the header) and at each defined function's entry bounds
+the run. Charging per basic block would make fuel closer to an instruction count, but a
+block's cost would be a compile-time constant added to the same decrement, so it can be
+layered on later without changing the API: the first version charges `1`.
+
+Cheaper subsets (charge only a feedback set of functions, as `call_depth_guards` does)
+keep "terminates" but lose "metered", so the generated check is on every function and
+every loop; the cycle-only variant is a possible later `--fuel=interrupt` mode.
+
+## Where the counter lives (measured)
+
+Hand-patched generated code (`rustc -O`, Apple M4 Max, median of 5, charge `1` at each
+loop header, one `u64` compared against 0), against the unpatched build:
+
+| counter | hash (latency-bound) | matmul (two loads/step) |
+|---|---|---|
+| none | 1.000 | 1.000 |
+| `self.fuel: u64` (instance field) | 1.00 | 1.08-1.10 |
+| `thread_local! Cell<u64>` | 1.00 | 1.12 |
+| shared `AtomicU64`, relaxed load + store | 1.00 | 1.18 |
+| shared `AtomicU64`, `fetch_sub` (RMW) | **1.75** | **5.4** |
+
+A function-entry charge on `fib(40)` (pure call overhead, the worst case) costs about
+**1.9-3x** as the instance field. That is the price of the per-call bookkeeping on a
+workload that does nothing else; loop-bound code pays far less.
+
+Decision: **a plain `fuel: u64` field on the `Instance`.** It is the cheapest, needs no
+atomics, and is naturally the host API's home (`set_fuel` / `add_fuel` / `fuel`). A
+module without state gets an `Instance` when fuel is on (as for memory or globals). The
+atomic RMW is rejected outright: it serialises every iteration.
+
+## Typed traps
+
+`Wasm2RsTrap::OutOfFuel` ("all fuel consumed"), raised by an out-of-line `#[cold]
+#[inline(never)]` `trap_out_of_fuel`, the same shape as `trap_call_stack_exhausted`. With
+`--no-typed-traps` it is a string panic with the same text. The remaining fuel stays 0
+after a trap, so an embedder catching the unwind and calling back in traps again until it
+refuels.
+
+## `--component` glue
+
+The glue calls core exports of the same instances, so it consumes the same budget; no
+separate counter. The option is threaded through `ComponentOptions` like
+`call_depth_limit`. A canonical-ABI call (lowering a string, `cabi_realloc`) executes
+guest code and is charged like any other. Glue traps stay `Wasm2RsGlueTrap`; `OutOfFuel`
+passes through as the guest's `Wasm2RsTrap`.
+
+## wasi-threads
+
+A spawned thread runs a fresh sibling `Instance` over shared memory, so a field is
+**per-thread budget** by construction. The child starts with the parent's *remaining*
+fuel at spawn, so a guest cannot multiply its budget by spawning; a shared pool is only
+available through the epoch mode below, because a shared decrement needs an RMW (5x on the
+tight loop above). Out of fuel in a child ends the process, as every other child trap.
+
+## Epoch interruption (design, not implemented first)
+
+The host bumps a shared atomic; the guest compares it to a deadline held in the instance
+at the same checkpoints (a relaxed *load* of the shared word, the cheap row of the table,
+no store). One epoch word is shared by all sibling instances, so it works across
+wasi-threads. Mechanically: `epoch: Arc<AtomicU64>` plus `epoch_deadline: u64` on the
+instance, `--epoch` as a sibling flag emitting `OutOfEpoch`. Not part of this change.
+
+## Blocking host calls
+
+`poll_oneoff`, `sleep` and a blocked read do not run guest code, so they consume no fuel
+and fuel cannot interrupt them. This matches Wasmtime (fuel is not a wall-clock bound). The
+epoch mode is the tool for a wall-clock limit: a checkpoint runs only when the host call
+returns, so interrupting a *blocked* call needs the WASI shims to take a timeout, which
+is left to a follow-up.
+
+## Host API
+
+On the stateful `Instance` (only with fuel on): `set_fuel(u64)`, `add_fuel(u64)` (refill,
+saturating), `fuel() -> u64`. The default is `u64::MAX` (effectively unlimited) so
+`Instance::new()` runs until the host sets a budget.
