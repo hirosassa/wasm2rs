@@ -67,10 +67,16 @@ passes through as the guest's `Wasm2RsTrap`.
 ## wasi-threads
 
 A spawned thread runs a fresh sibling `Instance` over shared memory, so a field is
-**per-thread budget** by construction. The child starts with the parent's *remaining*
-fuel at spawn, so a guest cannot multiply its budget by spawning; a shared pool is only
-available through the epoch mode below, because a shared decrement needs an RMW (5x on the
-tight loop above). Out of fuel in a child ends the process, as every other child trap.
+**per-thread budget** by construction. Copying the parent's remaining fuel into the child
+would let a guest multiply its budget by spawning (N threads, N times the total), so the
+budget is *distributed*, not copied: at spawn the child takes `parent / 2` and the parent
+keeps the rest (`child = fuel / 2; fuel -= child`). The sum over all live threads never
+exceeds what the host granted, so spawning cannot bypass the limit. Consequences: a
+parent that spawns repeatedly sees its own budget shrink geometrically, and fuel a child
+leaves unspent is not returned to the parent (the child is detached). A shared pool is
+only available through the epoch mode below, because a shared decrement needs an RMW (5x
+on the tight loop above). Out of fuel in a child ends the process, as every other child
+trap. A test pins that the child's and parent's budgets sum to the original.
 
 ## Epoch interruption (design, not implemented first)
 
