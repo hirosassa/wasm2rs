@@ -45,6 +45,9 @@ struct ImportLine {
     /// The rendered type, e.g. `(i32, i32) -> (i32)` or `global i32`.
     ty: String,
     resolution: Resolution,
+    /// The native function and signature this import was recognised as, kept
+    /// until the memory section says which pointer width it must have.
+    native: Option<(codegen::WasiFn, Vec<ValType>, Vec<ValType>)>,
 }
 
 struct MemoryLine {
@@ -52,6 +55,7 @@ struct MemoryLine {
     max: Option<u64>,
     shared: bool,
     imported: bool,
+    memory64: bool,
 }
 
 /// A summary of a parsed wasm module, rendered with [`fmt::Display`]. Built by
@@ -250,6 +254,15 @@ pub fn dump(wasm: &[u8]) -> Result<ModuleSummary, TranspileError> {
         }
     }
 
+    // A native import must have the signature of the module's pointer width.
+    let wide = s.memories.first().is_some_and(|m| m.memory64);
+    for line in &mut s.imports {
+        if let Some((w, params, results)) = &line.native
+            && !w.signature_fits(params, results, wide)
+        {
+            line.resolution = Resolution::HostTrait;
+        }
+    }
     feat.threads = s
         .imports
         .iter()
@@ -266,16 +279,18 @@ fn add_import(
     name: &str,
     ty: TypeRef,
 ) {
+    let mut native = None;
     let (ty_text, resolution) = match ty {
         TypeRef::Func(idx) | TypeRef::FuncExact(idx) => {
             s.imported_funcs = s.imported_funcs.saturating_add(1);
             let (params, results) = sigs
                 .get(idx as usize)
                 .map_or((&[][..], &[][..]), |(p, r)| (p.as_slice(), r.as_slice()));
-            let native = codegen::WasiFn::recognise(module, name, params, results).is_some();
+            native = codegen::WasiFn::recognise(module, name, params, results)
+                .map(|w| (w, params.to_vec(), results.to_vec()));
             (
                 format!("{} -> {}", types(params), types(results)),
-                if native {
+                if native.is_some() {
                     Resolution::NativeWasi
                 } else {
                     Resolution::HostTrait
@@ -315,6 +330,7 @@ fn add_import(
         name: name.to_string(),
         ty: ty_text,
         resolution,
+        native,
     });
 }
 
@@ -324,6 +340,7 @@ fn memory_line(m: &MemoryType, imported: bool) -> MemoryLine {
         max: m.maximum,
         shared: m.shared,
         imported,
+        memory64: m.memory64,
     }
 }
 

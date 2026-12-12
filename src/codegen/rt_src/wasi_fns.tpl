@@ -117,19 +117,20 @@ fn wasi_random_get(&mut self, a0: i32, a1: i32) -> i32 {
     use std::io::Read;
     let buf = a0 as u32 as usize;
     let len = a1 as u32 as usize;
+    let span = Self::wasi_span(buf as u64, len as u64);
     let mut tmp = vec![0u8; len];
     let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut tmp));
     if read.is_err() {
         return 29;
     }
-    @MEM_MUT@[Self::wasi_span(buf as u64, len as u64)].copy_from_slice(&tmp);
+    @MEM_MUT@[span].copy_from_slice(&tmp);
     0
 }
 
 // `fd_prestat_get(fd, buf)` describes a preopened directory. Exactly
-// one is advertised: fd 3, whose 8-byte prestat is `{ tag: u8 = 0
-// (dir), pr_name_len: u32 = <preopen name's byte length> }` (1 for the
-// default "."). Any other fd returns EBADF (8) so wasi-libc stops
+// one is advertised: fd 3, whose prestat is `{ tag: u8 = 0 (dir),
+// pr_name_len: size_t = <preopen name's byte length> }` (1 for the
+// default "."): 8 bytes, or 16 in a memory64 module. Any other fd returns EBADF (8) so wasi-libc stops
 // scanning for preopens.
 //# FdPrestatGet
 fn wasi_fd_prestat_get(&mut self, a0: i32, a1: i32) -> i32 {
@@ -483,7 +484,7 @@ fn wasi_iov_write_once(&mut self, fd: i32, off: Option<u64>, chunk: &[u8]) -> Re
 // validated before any I/O, and a count above 2^20 is EFAULT. A read is one
 // syscall (EOF is a successful 0); a write loops, and any error after a partial
 // transfer is reported as the short count. Totals are clamped to the memory
-// size (and to u32::MAX, the width of the count), since a short transfer is always legal.
+// size (and to u32::MAX), since a short transfer is always legal.
 //# IovLoops
 fn wasi_iovecs(&self, iovs: @PTR@, n: @PTR@) -> Result<Vec<(u64, u64)>, i32> {
     let n = n as @UPTR@;
@@ -1075,7 +1076,8 @@ fn wasi_poll_oneoff(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
         return 28;
     }
     let inp = a0 as u32 as usize;
-    let subs = @MEM@[Self::wasi_span(inp as u64, n as u64 * 48)].to_vec();
+    let Some(subs_len) = (n as u64).checked_mul(48) else { panic!("out of bounds memory access") };
+    let subs = @MEM@[Self::wasi_span(inp as u64, subs_len)].to_vec();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)

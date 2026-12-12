@@ -998,6 +998,19 @@ mod tests {
                 }
             }
         }
+        // Only the two forms `widen_line` rewrites may use an address parameter
+        // in a narrow-written body; anything else would silently stay 32-bit.
+        for w in WasiFn::ALL {
+            for files in [false, true] {
+                let text = w.lines(files, WasiAccess::default()).join("\n");
+                for &n in w.ptr_params() {
+                    let all = text.matches(&format!("a{n} as ")).count();
+                    let ok = text.matches(&format!("a{n} as u32 as usize")).count()
+                        + text.matches(&format!("a{n} as u32 as u64")).count();
+                    assert_eq!(all, ok, "{w:?} a{n} used in an unrewritten way\n{text}");
+                }
+            }
+        }
         let loops = iov_loop_lines(true, access).join("\n");
         assert!(
             !loops.contains("@PTR@") && !loops.contains("@UPTR@"),
