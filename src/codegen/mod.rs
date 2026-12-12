@@ -255,6 +255,12 @@ pub(crate) struct GenMeta {
     pub(crate) state_structs: Vec<String>,
 }
 /// The lint-suppression attribute prefixed to generated functions/impls.
+/// The attributes of a function left out of `TranspileOptions::hot_funcs`: a nightly `rustc`
+/// given `--cfg wasm2rs_cold_opt` optimizes it for size, any other build ignores the cfg.
+pub(crate) const COLD_OPT_ATTRS: [&str; 2] = [
+    "#[allow(unexpected_cfgs)]",
+    "#[cfg_attr(wasm2rs_cold_opt, optimize(size))]",
+];
 pub(crate) const ALLOW: &str = "#[allow(dead_code, unused_variables, unused_assignments, unused_mut, unused_parens, unconditional_recursion, unconditional_panic)]";
 /// The module-scope type name carrying a thrown wasm exception's tag and its
 /// (bit-encoded) payload values.

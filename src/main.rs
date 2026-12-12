@@ -153,6 +153,8 @@ fn run() -> Result<(), String> {
     let mut entry_exports: Option<Vec<String>> = None;
     // `None` until `--split-dispatch=N` says; `--component` then keeps its own default.
     let mut split_dispatch: Option<usize> = None;
+    // `None` until `--hot-funcs=<file>` says; see `parse_hot_funcs`.
+    let mut hot_funcs: Option<Vec<u32>> = None;
     let mut jobs = 0usize;
     let mut call_depth_limit: Option<u32> = None;
     let mut positional: Vec<String> = Vec::new();
@@ -166,6 +168,14 @@ fn run() -> Result<(), String> {
             split_dispatch = Some(
                 n.parse()
                     .map_err(|_| format!("invalid --split-dispatch value: {n}"))?,
+            );
+            continue;
+        }
+        if let Some(path) = arg.strip_prefix("--hot-funcs=") {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read --hot-funcs file {path}: {e}"))?;
+            hot_funcs = Some(
+                parse_hot_funcs(&text).map_err(|(line, why)| format!("{path}:{line}: {why}"))?,
             );
             continue;
         }
@@ -276,6 +286,7 @@ fn run() -> Result<(), String> {
             (data_files_flag == Some(false), "--no-data-files"),
             (split_dispatch.unwrap_or(0) > 0, "--split-dispatch"),
             (jobs > 0, "--jobs"),
+            (hot_funcs.is_some(), "--hot-funcs"),
             (call_depth_limit.is_some(), "--call-depth-limit"),
             (fuel, "--fuel"),
             (entry_exports.is_some(), "--entry-exports"),
@@ -320,6 +331,7 @@ fn run() -> Result<(), String> {
                 .with_call_depth_limit(call_depth_limit)
                 .with_fuel(fuel)
                 .with_split_dispatch(split_dispatch.unwrap_or(defaults.transpile.split_dispatch))
+                .with_hot_funcs(hot_funcs)
                 .with_jobs(jobs),
             external_types: external_types.or(defaults.external_types),
             ..defaults
@@ -410,6 +422,7 @@ fn run() -> Result<(), String> {
         .with_fuel(fuel)
         .with_split_dispatch(split_dispatch.unwrap_or(0))
         .with_entry_exports(entry_exports)
+        .with_hot_funcs(hot_funcs)
         .with_jobs(jobs)
         .with_named_exports(named_exports)
         .with_named_imports(named_imports)
@@ -458,6 +471,31 @@ fn crate_name(dir: &str) -> String {
         Some(c) if c.is_ascii_digit() => format!("m_{sanitized}"),
         Some(_) => sanitized,
     }
+}
+
+/// Parse a `--hot-funcs` file: one function per line, either an index (`5836`) or the name a
+/// profile shows (`func5836`, also `func5836_part2` or `func5836_tc`, which name the same
+/// function). Blank lines are skipped and `#` starts a comment. The error is the 1-based line
+/// and what is wrong with it.
+fn parse_hot_funcs(text: &str) -> Result<Vec<u32>, (usize, String)> {
+    let mut funcs = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let digits = line.strip_prefix("func").map_or(line, |name| {
+            name.split_once('_').map_or(name, |(index, _)| index)
+        });
+        let index = digits.parse().map_err(|_| {
+            (
+                i.saturating_add(1),
+                format!("expected a function index or a funcN name, found `{line}`"),
+            )
+        })?;
+        funcs.push(index);
+    }
+    Ok(funcs)
 }
 
 /// Parse an optional numeric CLI argument, defaulting to `0` when absent.
