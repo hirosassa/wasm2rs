@@ -28,7 +28,10 @@ fn line_before<'a>(src: &'a str, needle: &str) -> &'a str {
         .iter()
         .position(|l| l.contains(needle))
         .unwrap_or_else(|| panic!("no line with `{needle}`:\n{src}"));
-    lines[at - 1].trim()
+    lines[at
+        .checked_sub(1)
+        .expect("an attribute line precedes the fn")]
+    .trim()
 }
 
 #[test]
@@ -96,4 +99,25 @@ fn cold_marked_output_builds_and_runs_on_stable() {
     );
     let bin = common::build("hot_funcs_stable", &program);
     assert!(Command::new(bin).status().expect("run").success());
+}
+
+/// A tail-calling function is a wrapper and a `_tc` body: both are cold, and the hot one neither.
+#[test]
+fn both_functions_of_a_tail_calling_pair_follow_the_list() {
+    let wat = r#"(module
+        (func $b (export "b") (result i32) i32.const 1)
+        (func $a (export "a") (result i32) return_call $b))"#;
+    let cold = transpile(
+        wat,
+        &wasm2rs::TranspileOptions::default().with_hot_funcs(Some(vec![])),
+    );
+    assert!(cold.contains("fn func1_tc("), "{cold}");
+    assert_eq!(line_before(&cold, "fn func1_tc("), COLD, "{cold}");
+    assert_eq!(line_before(&cold, "fn func1("), COLD, "{cold}");
+    let hot = transpile(
+        wat,
+        &wasm2rs::TranspileOptions::default().with_hot_funcs(Some(vec![1])),
+    );
+    assert_ne!(line_before(&hot, "fn func1_tc("), COLD, "{hot}");
+    assert_ne!(line_before(&hot, "fn func1("), COLD, "{hot}");
 }

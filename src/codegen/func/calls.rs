@@ -2,9 +2,9 @@ use wasmparser::ValType;
 
 use super::super::helpers::table_accessor;
 use super::super::{
-    ALLOW, COLD_OPT_ATTRS, FLATTEN_DEPTH_THRESHOLD, GenMeta, ModuleCtx, Node, Rt, SplitPlan, Val,
-    can_flatten, default_value, estimate_body_len, flatten_body, index_u32, push_body_line,
-    render_body_into, rust_type, rust_types,
+    ALLOW, FLATTEN_DEPTH_THRESHOLD, GenMeta, ModuleCtx, Node, Rt, SplitPlan, Val, can_flatten,
+    default_value, estimate_body_len, flatten_body, index_u32, push_body_line, render_body_into,
+    rust_type, rust_types,
 };
 use super::{CatchPhase, FUEL_CHARGE};
 use crate::TranspileError;
@@ -534,9 +534,7 @@ impl<'a> super::FuncGen<'a> {
         if !ctx.is_method {
             lines.push(ALLOW.to_string());
         }
-        if ctx.is_cold(index) {
-            lines.extend(COLD_OPT_ATTRS.map(str::to_string));
-        }
+        lines.extend(ctx.cold_attrs(index).iter().map(|attr| (*attr).to_string()));
         if tc_body {
             lines.push(format!("pub fn func{index}({plain_params}){ret} {{"));
             lines.push("    let mut __tc = Tc::new();".to_string());
@@ -688,7 +686,7 @@ impl<'a> super::FuncGen<'a> {
                 max_arms: self.ctx.split_dispatch,
                 func_index: index,
                 is_method: self.ctx.is_method,
-                cold: self.ctx.is_cold(index),
+                attrs: self.ctx.cold_attrs(index),
                 params: params
                     .iter()
                     .enumerate()
@@ -741,12 +739,10 @@ impl<'a> super::FuncGen<'a> {
             out.push_str(ALLOW);
             out.push('\n');
         }
-        if self.ctx.is_cold(index) {
-            for attr in COLD_OPT_ATTRS {
-                out.push_str(line_prefix);
-                out.push_str(attr);
-                out.push('\n');
-            }
+        for attr in self.ctx.cold_attrs(index) {
+            out.push_str(line_prefix);
+            out.push_str(attr);
+            out.push('\n');
         }
         out.push_str(line_prefix);
         let body_name = if tc_body {

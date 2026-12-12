@@ -113,6 +113,9 @@ A workload that misses a path leaves its functions at `optimize(size)` speed (sl
 wrong), so profile everything that has to be fast. Automating the collection (a counter build
 that writes the list) is not part of this change.
 
+Not marked: the `cont_step_func*` functions of stack-switching (typed continuations) output, which
+are emitted on their own path.
+
 ### Status
 
 #494 is only partly met: build time is down by 38-43% for the Python and JS components at

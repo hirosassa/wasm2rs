@@ -473,6 +473,19 @@ fn crate_name(dir: &str) -> String {
     }
 }
 
+/// The function a `--hot-funcs` line names: `5836`, `func5836`, `func5836_part2` or `func5836_tc`.
+fn hot_func_index(line: &str) -> Option<u32> {
+    let name = line.strip_prefix("func").unwrap_or(line);
+    let (digits, suffix) = name.split_once('_').unwrap_or((name, ""));
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let suffix_ok =
+        matches!(suffix, "" | "tc") || suffix.strip_prefix("part").is_some_and(is_number);
+    // `u32::parse` takes a leading `+`, which is not an index
+    (suffix_ok && is_number(digits))
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
 /// Parse a `--hot-funcs` file: one function per line, either an index (`5836`) or the name a
 /// profile shows (`func5836`, also `func5836_part2` or `func5836_tc`, which name the same
 /// function). Blank lines are skipped and `#` starts a comment. The error is the 1-based line
@@ -484,10 +497,7 @@ fn parse_hot_funcs(text: &str) -> Result<Vec<u32>, (usize, String)> {
         if line.is_empty() {
             continue;
         }
-        let digits = line.strip_prefix("func").map_or(line, |name| {
-            name.split_once('_').map_or(name, |(index, _)| index)
-        });
-        let index = digits.parse().map_err(|_| {
+        let index = hot_func_index(line).ok_or_else(|| {
             (
                 i.saturating_add(1),
                 format!("expected a function index or a funcN name, found `{line}`"),

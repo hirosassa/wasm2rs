@@ -179,12 +179,14 @@ pub(crate) struct ModuleCtx<'a> {
     pub(crate) hot_funcs: Option<HashSet<u32>>,
 }
 impl ModuleCtx<'_> {
-    /// Whether function `index` is left out of `TranspileOptions::hot_funcs`, so it is emitted
-    /// with [`COLD_OPT_ATTRS`].
-    pub(crate) fn is_cold(&self, index: usize) -> bool {
-        self.hot_funcs
+    /// The attributes of function `index` beyond the lint suppression: [`COLD_OPT_ATTRS`] when
+    /// it is left out of `TranspileOptions::hot_funcs`, none otherwise.
+    pub(crate) fn cold_attrs(&self, index: usize) -> &'static [&'static str] {
+        let cold = self
+            .hot_funcs
             .as_ref()
-            .is_some_and(|hot| !u32::try_from(index).is_ok_and(|index| hot.contains(&index)))
+            .is_some_and(|hot| !u32::try_from(index).is_ok_and(|index| hot.contains(&index)));
+        if cold { &COLD_OPT_ATTRS } else { &[] }
     }
 
     /// Every concrete struct/array type index whose declared supertype chain

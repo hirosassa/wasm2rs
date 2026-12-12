@@ -768,7 +768,7 @@ fn hot_funcs_flag_marks_the_unlisted_functions_cold() {
 fn hot_funcs_flag_rejects_a_bad_line() {
     let (dir, input) = write_sample_wasm("hot_funcs_bad");
     let list = dir.join("hot.txt");
-    std::fs::write(&list, "0\nmain\n").expect("write list");
+    std::fs::write(&list, "0\nfunc1_extra\n").expect("write list");
 
     let output = Command::new(wasm2rs_bin())
         .arg(format!("--hot-funcs={}", list.display()))
