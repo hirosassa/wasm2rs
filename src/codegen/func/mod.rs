@@ -33,10 +33,6 @@ pub(super) enum RmwOp {
     Xchg,
 }
 
-/// The budget check of `TranspileOptions::fuel`: one unit per function entry and loop
-/// iteration, trapping before the budget would go negative.
-pub(super) const FUEL_CHARGE: &str = "if self.fuel == 0 { trap_out_of_fuel(); } self.fuel -= 1;";
-
 impl RmwOp {
     pub(super) fn combine(self, old: &str, value: &str) -> String {
         match self {
@@ -62,6 +58,10 @@ impl RmwOp {
         }
     }
 }
+
+/// The budget check of `TranspileOptions::fuel`: one unit per function entry and loop
+/// iteration, trapping before the budget would go negative.
+pub(super) const FUEL_CHARGE: &str = "if self.fuel == 0 { trap_out_of_fuel(); } self.fuel -= 1;";
 
 /// The value type and access width of an atomic RMW/cmpxchg, the single choice
 /// that fixes its load helper, store helper, result type, and (for a narrow

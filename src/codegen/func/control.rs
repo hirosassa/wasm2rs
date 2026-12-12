@@ -153,7 +153,6 @@ impl<'a> super::FuncGen<'a> {
         self.max_depth = self.max_depth.max(self.frames.len());
         if kind == FrameKind::Loop && self.ctx.fuel {
             // Every back-edge lands on the header, so this charges each iteration.
-            self.used_rt.insert(Rt::TrapOutOfFuel);
             self.node(Node::Line(FUEL_CHARGE.to_string()));
         }
         Ok(())
