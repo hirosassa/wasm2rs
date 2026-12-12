@@ -277,6 +277,18 @@ where
                 .into(),
         ));
     }
+    // The glue names the core methods without knowing about the fuel API, so a lift of an
+    // export that shares a name with it could not be told apart.
+    if options.transpile.fuel
+        && let Some(e) = exports
+            .iter()
+            .find(|e| crate::codegen::FUEL_API.contains(&e.core_export.as_str()))
+    {
+        return Err(TranspileError::Unsupported(format!(
+            "fuel: the core export `{}` clashes with the fuel API (`fuel`, `set_fuel`, `add_fuel`)",
+            e.core_export
+        )));
+    }
     let transpile = TranspileOptions {
         named_imports: true,
         named_exports: true,

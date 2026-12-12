@@ -33,9 +33,6 @@ const FIXED: &[&str] = &[
     "mem_mut",
     "table",
     "table_mut",
-    "fuel",
-    "set_fuel",
-    "add_fuel",
     "emscripten_call_start",
     "wasi_thread_start",
     "_emscripten_thread_init",
@@ -97,6 +94,10 @@ fn has_reserved_prefix(name: &str) -> bool {
         .any(|p| name.starts_with(p))
 }
 
+/// The host API `TranspileOptions::fuel` adds to `Instance`; reserved only when it is on, so
+/// the output without the option never depends on it.
+pub(crate) const FUEL_API: &[&str] = &["fuel", "set_fuel", "add_fuel"];
+
 /// Whether `name` is already a member the generated code defines (an inherent
 /// method or a module-scope function), so a wrapper of that name would clash.
 pub(super) fn is_reserved(name: &str) -> bool {
@@ -142,11 +143,14 @@ pub(super) fn is_reserved(name: &str) -> bool {
 /// Assigns each export (name, function index) a unique, valid, non-clashing
 /// identifier, in order. A keyword or generated-member clash appends `_` (or, for
 /// a reserved prefix, prepends `export_`); a name already handed out appends
-/// `_{function index}`.
-pub(crate) fn assign<'a>(exports: impl IntoIterator<Item = (&'a str, u32)>) -> Vec<String> {
+/// `_{function index}`. With `fuel`, the fuel API names count as members too.
+pub(crate) fn assign<'a>(
+    exports: impl IntoIterator<Item = (&'a str, u32)>,
+    fuel: bool,
+) -> Vec<String> {
     assign_with(
         exports.into_iter().map(|(n, i)| (sanitize(n), i)),
-        is_reserved,
+        |n| is_reserved(n) || (fuel && FUEL_API.contains(&n)),
         has_reserved_prefix,
         "export_",
     )
@@ -408,7 +412,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, n)| (n.as_str(), u32::try_from(i).unwrap()))
                 .collect();
-            let got = assign(exports.iter().copied());
+            let got = assign(exports.iter().copied(), false);
             assert_eq!(got.len(), exports.len());
             let unique: HashSet<&String> = got.iter().collect();
             assert_eq!(unique.len(), got.len(), "{chunk:?} -> {got:?}");
@@ -467,12 +471,15 @@ mod tests {
 
     #[test]
     fn assign_terminates_for_prefix_reserved_names() {
-        let got = assign([
-            ("wasi_x", 1),
-            ("cont_y", 2),
-            ("call_ref_t3", 3),
-            ("wasi_x", 4),
-        ]);
+        let got = assign(
+            [
+                ("wasi_x", 1),
+                ("cont_y", 2),
+                ("call_ref_t3", 3),
+                ("wasi_x", 4),
+            ],
+            false,
+        );
         assert_eq!(
             got,
             [
@@ -517,8 +524,15 @@ mod tests {
     }
 
     #[test]
+    fn fuel_api_names_are_reserved_only_with_fuel() {
+        let exports = [("fuel", 1), ("set_fuel", 2), ("add_fuel", 3)];
+        assert_eq!(assign(exports, false), ["fuel", "set_fuel", "add_fuel"]);
+        assert_eq!(assign(exports, true), ["fuel_", "set_fuel_", "add_fuel_"]);
+    }
+
+    #[test]
     fn assign_keeps_names_unique() {
-        let got = assign([("a.b", 3), ("a_b", 4), ("type", 5), ("a_b", 6)]);
+        let got = assign([("a.b", 3), ("a_b", 4), ("type", 5), ("a_b", 6)], false);
         assert_eq!(got, ["a_b", "a_b_4", "type_", "a_b_6"]);
     }
 }

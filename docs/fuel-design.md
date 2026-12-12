@@ -58,8 +58,11 @@ refuels.
 
 ## `--component` glue
 
-The glue calls core exports of the same instances, so it consumes the same budget; no
-separate counter. The option is threaded through `ComponentOptions` like
+The glue calls core exports of the same instance, so it consumes the same budget; no
+separate counter (the option is passed through `ComponentOptions::transpile`; not covered
+by a test yet, and a component whose core export is named `fuel`, `set_fuel` or `add_fuel`
+is refused). The host reaches `set_fuel` on the core `Instance` inside the `Glue`, and the
+default budget is `u64::MAX`, i.e. unlimited until it sets one. The option is threaded through `ComponentOptions` like
 `call_depth_limit`. A canonical-ABI call (lowering a string, `cabi_realloc`) executes
 guest code and is charged like any other. Glue traps stay `Wasm2RsGlueTrap`; `OutOfFuel`
 passes through as the guest's `Wasm2RsTrap`.
@@ -121,7 +124,10 @@ byte for byte).
 
 - A module that has no state otherwise becomes stateful when `--fuel` is on (the field
   lives on the `Instance`).
-- Continuation step functions carry no entry charge (their bodies are not the functions
-  this charge is emitted for), so a module using stack-switching is not covered by the
-  tests here; treat fuel as unsupported there.
+- A module with stack-switching continuations is refused (`Unsupported`): their step
+  functions carry no entry charge, so a recursion through one would go unmetered.
+- A spawn that fails to start its thread gives the child's share back to the parent.
+- Function entries are charged even for leaves: fuel is a budget, so a call costs one unit
+  whatever it does. Skipping call-free, loop-free functions would be cheaper (`fib` is the
+  worst case) but makes the count depend on inlining-like analysis; a possible follow-up.
 - `fuel`, `set_fuel` and `add_fuel` are reserved names for `--named-exports`.

@@ -145,6 +145,10 @@ fn spawn_thread_lines(
         ]
         .map(str::to_string),
     );
+    if layout.fuel {
+        // The child never ran, so its share goes back instead of vanishing.
+        lines.push("    if started.is_err() { self.fuel += child_fuel; }".to_string());
+    }
     lines.push(format!(
         "    if started.is_ok() {{ {} }} else {{ {} }}",
         ok_err.0, ok_err.1

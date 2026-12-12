@@ -212,3 +212,59 @@ fn a_spinning_child_runs_out_of_its_share_and_ends_the_process() {
     assert_eq!(out.status.code(), Some(134), "child must trap, not hang");
     assert!(String::from_utf8_lossy(&out.stderr).contains("all fuel consumed"));
 }
+
+#[test]
+fn an_export_named_like_the_fuel_api_is_renamed_only_with_fuel() {
+    let wat = r#"(module (func (export "fuel") (result i32) i32.const 5))"#;
+    let wasm = wat::parse_str(wat).expect("valid wat");
+    let opts = TranspileOptions::default().with_named_exports(true);
+    let plain = wasm2rs::transpile_with_options(&wasm, &opts).expect("transpile ok");
+    assert!(plain.contains("pub fn fuel("));
+    let fueled = wasm2rs::transpile_with_options(&wasm, &opts.clone().with_fuel(true)).expect("ok");
+    assert!(
+        fueled.contains("pub fn fuel_(&mut self) -> i32"),
+        "{fueled}"
+    );
+    let program = format!(
+        "{fueled}\nfn main() {{ let mut m = Instance::new(); m.set_fuel(10); \
+         assert_eq!(m.fuel_(), 5); assert_eq!(m.fuel(), 9); }}"
+    );
+    let bin = common::build("fuel_renamed_export", &program);
+    assert!(Command::new(&bin).status().expect("run").success());
+}
+
+#[test]
+fn a_loop_in_a_flattened_function_is_still_charged() {
+    // `split_dispatch(1)` forces the state-machine / part-function layout.
+    let wasm = wat::parse_str(MODULE).expect("valid wat");
+    let generated = wasm2rs::transpile_with_options(
+        &wasm,
+        &TranspileOptions::default()
+            .with_fuel(true)
+            .with_named_exports(true)
+            .with_split_dispatch(1),
+    )
+    .expect("transpile ok");
+    let program = format!(
+        "{generated}\nfn main() {{ let mut m = Instance::new(); m.set_fuel(1000); \
+         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.spin())); \
+         assert!(r.is_err()); assert_eq!(m.fuel(), 0); \
+         m.set_fuel(11); assert_eq!(m.sum(10), 55); }}"
+    );
+    let bin = common::build("fuel_split_dispatch", &program);
+    assert!(Command::new(&bin).status().expect("run").success());
+}
+
+#[test]
+fn a_module_with_continuations_is_rejected() {
+    let wat = r#"(module
+        (type $f (func))
+        (type $c (cont $f))
+        (func $g)
+        (elem declare func $g)
+        (func (export "run") (drop (cont.new $c (ref.func $g)))))"#;
+    let wasm = wat::parse_str(wat).expect("valid wat");
+    let err = wasm2rs::transpile_with_options(&wasm, &TranspileOptions::default().with_fuel(true))
+        .expect_err("fuel with continuations must be refused");
+    assert!(err.to_string().contains("continuations"), "{err}");
+}

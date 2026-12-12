@@ -135,6 +135,7 @@ fn named_export_lines(
                     .zip(&setter_raw)
                     .map(|((e, _), raw)| (raw.as_str(), e.global_index)),
             ),
+        ctx.fuel,
     );
     let getters_end = exports.len() + parts.global_exports.len();
     let mut lines = Vec::new();

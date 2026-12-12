@@ -328,7 +328,7 @@ pub struct TranspileOptions {
     /// continuation traps (`ConsumedContinuation`: a `resume`, `resume_throw` or
     /// `cont.bind` of a consumed or stale handle; `UnhandledSuspendTag`: a
     /// `suspend`/`switch` no `resume` handles; `ContinuationTableExhausted`: a full
-    /// `cont.new` handle table). The
+    /// `cont.new` handle table), and `OutOfFuel` under [`fuel`](Self::fuel). The
     /// generated source then defines `Wasm2RsTrap` (only the variants it uses), a
     /// `Send + 'static` enum implementing `Display` (with the message the string
     /// panic carried) and `std::error::Error`, and each of these traps is a
