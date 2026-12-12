@@ -303,7 +303,29 @@ impl WasiFn {
             WasiFn::PathFilestatSetTimes => &[2, 3],
             WasiFn::PathReadlink => &[1, 2, 3, 4, 5],
             WasiFn::PathOpen => &[2, 3, 8],
-            _ => &[],
+            // Spelled out, so a new variant must be classified.
+            WasiFn::ProcExit
+            | WasiFn::FdClose
+            | WasiFn::SchedYield
+            | WasiFn::FdSync
+            | WasiFn::FdDatasync
+            | WasiFn::FdAdvise
+            | WasiFn::FdAllocate
+            | WasiFn::FdFilestatSetSize
+            | WasiFn::FdFilestatSetTimes
+            | WasiFn::FdFdstatSetFlags
+            | WasiFn::FdFdstatSetRights
+            | WasiFn::FdRenumber
+            | WasiFn::SockShutdown
+            | WasiFn::ProcRaise
+            | WasiFn::ThreadSpawn
+            | WasiFn::PthreadCreateJs
+            | WasiFn::EmscriptenNoop0
+            | WasiFn::EmscriptenNoop1
+            | WasiFn::EmscriptenNoop2
+            | WasiFn::EmscriptenInitMainThread
+            | WasiFn::EmscriptenGetNow
+            | WasiFn::EmscriptenResizeHeap => &[],
         }
     }
 

@@ -1076,8 +1076,7 @@ fn wasi_poll_oneoff(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
         return 28;
     }
     let inp = a0 as u32 as usize;
-    let Some(subs_len) = (n as u64).checked_mul(48) else { panic!("out of bounds memory access") };
-    let subs = @MEM@[Self::wasi_span(inp as u64, subs_len)].to_vec();
+    let subs = @MEM@[Self::wasi_span(inp as u64, (n as u64).saturating_mul(48))].to_vec();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
