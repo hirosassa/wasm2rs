@@ -52,7 +52,8 @@ pub(crate) use self::const_expr::{
     const_int_value,
 };
 pub(crate) use self::export_names::{
-    FUEL_API, assign as assign_export_names, assign_import_names, interface_ident, plain_ident,
+    EPOCH_API, FUEL_API, assign as assign_export_names, assign_import_names, interface_ident,
+    plain_ident,
 };
 pub(crate) use self::info::{
     CompositeKind, DataSegment, ElemSegment, ExportInfo, FieldInfo, FuncInput, GlobalExportInfo,
@@ -215,6 +216,8 @@ pub(crate) enum Rt {
     TrapContinuationTableExhausted,
     /// The out-of-line `all fuel consumed` trap of `TranspileOptions::fuel`.
     TrapOutOfFuel,
+    /// The out-of-line `epoch deadline reached` trap of `TranspileOptions::epoch`.
+    TrapEpochDeadline,
     /// Explicit-check integer division/remainder (typed traps only): they replace
     /// Rust's `/` and `%`, whose built-in panics cannot carry a typed payload.
     I32DivS,

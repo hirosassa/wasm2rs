@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `--epoch` / `TranspileOptions::epoch` (#497): opt-in epoch interruption. Each defined function entry and loop iteration compares a shared `AtomicU64` with the instance deadline and traps with `Wasm2RsTrap::EpochDeadline` once `epoch >= deadline`; the host bumps it from any thread (`Instance::epoch`, `bump_epoch`, `set_epoch_deadline`). A `wasi-threads` thread shares the counter, so one bump interrupts all threads. Combinable with `--fuel`. Off by default (output unchanged); see `docs/fuel-design.md`.
 ### Added
 - `--fuel` / `TranspileOptions::fuel` (#495): an opt-in instruction budget. Each defined function entry and loop iteration consumes one unit of a `u64` on the `Instance`; running out traps with `Wasm2RsTrap::OutOfFuel` (`all fuel consumed`). The `Instance` gains `set_fuel`, `add_fuel` and `fuel`. A wasi-threads child takes half of its parent's remaining budget. Off by default, with byte-identical output. Design and overhead in `docs/fuel-design.md`; epoch-style interruption is designed there but not implemented.
 - `--hot-funcs=<file>` / `TranspileOptions::hot_funcs` (#494): functions outside the list are emitted with `#[cfg_attr(wasm2rs_cold_opt, optimize(size))]`, so a nightly build with `--cfg wasm2rs_cold_opt` spends less LLVM time on them (a Python component at `-C opt-level=1`: -42%, no run-time cost measured). Opt in; the output without it is unchanged. See `docs/hot-cold-split.md`.

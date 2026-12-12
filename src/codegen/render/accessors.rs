@@ -16,6 +16,19 @@ pub(super) fn fuel_accessor_lines() -> Vec<String> {
     .to_vec()
 }
 
+/// The host API of `TranspileOptions::epoch`: the shared counter, its bump, and the deadline.
+pub(super) fn epoch_accessor_lines() -> Vec<String> {
+    [
+        "",
+        "pub fn epoch(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> { self.epoch.clone() }",
+        "pub fn bump_epoch(&self) { self.epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }",
+        "pub fn set_epoch_deadline(&mut self, deadline: u64) { self.epoch_deadline = deadline; }",
+        "pub fn epoch_deadline(&self) -> u64 { self.epoch_deadline }",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
 /// The uniform memory accessors (`mem`/`mem_mut`/`memory` for memory 0, then
 /// `mem{i}`/`mem{i}_mut`/`memory{i}`), so the load/store/bulk helpers read the
 /// same regardless of whether a memory is defined (a field) or imported (lent by

@@ -6,7 +6,7 @@ use super::super::{
     default_value, estimate_body_len, flatten_body, index_u32, push_body_line, render_body_into,
     rust_type, rust_types,
 };
-use super::{CatchPhase, FUEL_CHARGE};
+use super::{CatchPhase, EPOCH_CHECK, FUEL_CHARGE};
 use crate::TranspileError;
 
 impl<'a> super::FuncGen<'a> {
@@ -624,6 +624,9 @@ impl<'a> super::FuncGen<'a> {
         if ctx.fuel {
             self.used_rt.insert(Rt::TrapOutOfFuel);
         }
+        if ctx.epoch {
+            self.used_rt.insert(Rt::TrapEpochDeadline);
+        }
         let guarded = ctx.has_call_depth_guard(index);
         if guarded {
             self.used_rt.insert(Rt::CallDepth);
@@ -766,6 +769,9 @@ impl<'a> super::FuncGen<'a> {
 
         if ctx.fuel {
             push_body_line(out, FUEL_CHARGE, 0, line_prefix);
+        }
+        if ctx.epoch {
+            push_body_line(out, EPOCH_CHECK, 0, line_prefix);
         }
 
         // Render the deferred body (consuming it line by line so a huge function

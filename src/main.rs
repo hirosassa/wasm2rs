@@ -148,6 +148,7 @@ fn run() -> Result<(), String> {
     let mut import_memory = false;
     let mut reentrant_imports = false;
     let mut fuel = false;
+    let mut epoch = false;
     // `None` until `--data-files` / `--no-data-files` says; a split output then defaults to on.
     let mut data_files_flag: Option<bool> = None;
     let mut entry_exports: Option<Vec<String>> = None;
@@ -240,6 +241,7 @@ fn run() -> Result<(), String> {
             "--import-memory" => import_memory = true,
             "--reentrant-imports" => reentrant_imports = true,
             "--fuel" => fuel = true,
+            "--epoch" => epoch = true,
             "--data-files" | "--no-data-files" => {
                 let on = arg == "--data-files";
                 if data_files_flag.is_some_and(|prev| prev != on) {
@@ -289,6 +291,7 @@ fn run() -> Result<(), String> {
             (hot_funcs.is_some(), "--hot-funcs"),
             (call_depth_limit.is_some(), "--call-depth-limit"),
             (fuel, "--fuel"),
+            (epoch, "--epoch"),
             (entry_exports.is_some(), "--entry-exports"),
             // A code flag that `--wit-host --glue` itself takes.
             (external_types.is_some() && !wit_host, "--external-types"),
@@ -330,6 +333,7 @@ fn run() -> Result<(), String> {
                 .with_typed_traps(typed_traps)
                 .with_call_depth_limit(call_depth_limit)
                 .with_fuel(fuel)
+                .with_epoch(epoch)
                 .with_split_dispatch(split_dispatch.unwrap_or(defaults.transpile.split_dispatch))
                 .with_hot_funcs(hot_funcs)
                 .with_jobs(jobs),
@@ -420,6 +424,7 @@ fn run() -> Result<(), String> {
         .with_typed_traps(typed_traps)
         .with_call_depth_limit(call_depth_limit)
         .with_fuel(fuel)
+        .with_epoch(epoch)
         .with_split_dispatch(split_dispatch.unwrap_or(0))
         .with_entry_exports(entry_exports)
         .with_hot_funcs(hot_funcs)

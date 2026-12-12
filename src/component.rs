@@ -289,6 +289,16 @@ where
             e.core_export
         )));
     }
+    if options.transpile.epoch
+        && let Some(e) = exports
+            .iter()
+            .find(|e| crate::codegen::EPOCH_API.contains(&e.core_export.as_str()))
+    {
+        return Err(TranspileError::Unsupported(format!(
+            "epoch: the core export `{}` clashes with the epoch API (`epoch`, `bump_epoch`, `set_epoch_deadline`, `epoch_deadline`)",
+            e.core_export
+        )));
+    }
     let transpile = TranspileOptions {
         named_imports: true,
         named_exports: true,

@@ -78,6 +78,7 @@ mod dump;
 mod elem_exprs;
 mod emscripten_pthread;
 mod entry_exports;
+mod epoch;
 mod exceptions;
 mod exnref;
 mod export_names;

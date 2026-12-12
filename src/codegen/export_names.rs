@@ -98,6 +98,22 @@ fn has_reserved_prefix(name: &str) -> bool {
 /// the output without the option never depends on it.
 pub(crate) const FUEL_API: &[&str] = &["fuel", "set_fuel", "add_fuel"];
 
+/// The host API `TranspileOptions::epoch` adds to `Instance`; reserved only when it is on.
+pub(crate) const EPOCH_API: &[&str] = &[
+    "epoch",
+    "bump_epoch",
+    "set_epoch_deadline",
+    "epoch_deadline",
+];
+
+/// The names of the host API the enabled options add to `Instance`, which an export
+/// wrapper must not take.
+pub(crate) fn host_api_names(fuel: bool, epoch: bool) -> Vec<&'static str> {
+    let fuel_api = if fuel { FUEL_API } else { &[] };
+    let epoch_api = if epoch { EPOCH_API } else { &[] };
+    fuel_api.iter().chain(epoch_api).copied().collect()
+}
+
 /// Whether `name` is already a member the generated code defines (an inherent
 /// method or a module-scope function), so a wrapper of that name would clash.
 pub(super) fn is_reserved(name: &str) -> bool {
@@ -143,14 +159,14 @@ pub(super) fn is_reserved(name: &str) -> bool {
 /// Assigns each export (name, function index) a unique, valid, non-clashing
 /// identifier, in order. A keyword or generated-member clash appends `_` (or, for
 /// a reserved prefix, prepends `export_`); a name already handed out appends
-/// `_{function index}`. With `fuel`, the fuel API names count as members too.
+/// `_{function index}`. The `host_api` names (see [`host_api_names`]) count as members too.
 pub(crate) fn assign<'a>(
     exports: impl IntoIterator<Item = (&'a str, u32)>,
-    fuel: bool,
+    host_api: &[&str],
 ) -> Vec<String> {
     assign_with(
         exports.into_iter().map(|(n, i)| (sanitize(n), i)),
-        |n| is_reserved(n) || (fuel && FUEL_API.contains(&n)),
+        |n| is_reserved(n) || host_api.contains(&n),
         has_reserved_prefix,
         "export_",
     )
@@ -412,7 +428,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, n)| (n.as_str(), u32::try_from(i).unwrap()))
                 .collect();
-            let got = assign(exports.iter().copied(), false);
+            let got = assign(exports.iter().copied(), &[]);
             assert_eq!(got.len(), exports.len());
             let unique: HashSet<&String> = got.iter().collect();
             assert_eq!(unique.len(), got.len(), "{chunk:?} -> {got:?}");
@@ -478,7 +494,7 @@ mod tests {
                 ("call_ref_t3", 3),
                 ("wasi_x", 4),
             ],
-            false,
+            &[],
         );
         assert_eq!(
             got,
@@ -526,13 +542,26 @@ mod tests {
     #[test]
     fn fuel_api_names_are_reserved_only_with_fuel() {
         let exports = [("fuel", 1), ("set_fuel", 2), ("add_fuel", 3)];
-        assert_eq!(assign(exports, false), ["fuel", "set_fuel", "add_fuel"]);
-        assert_eq!(assign(exports, true), ["fuel_", "set_fuel_", "add_fuel_"]);
+        assert_eq!(assign(exports, &[]), ["fuel", "set_fuel", "add_fuel"]);
+        assert_eq!(
+            assign(exports, &host_api_names(true, false)),
+            ["fuel_", "set_fuel_", "add_fuel_"]
+        );
+    }
+
+    #[test]
+    fn epoch_api_names_are_reserved_only_with_epoch() {
+        let exports = [("epoch", 1), ("bump_epoch", 2)];
+        assert_eq!(assign(exports, &[]), ["epoch", "bump_epoch"]);
+        assert_eq!(
+            assign(exports, &host_api_names(false, true)),
+            ["epoch_", "bump_epoch_"]
+        );
     }
 
     #[test]
     fn assign_keeps_names_unique() {
-        let got = assign([("a.b", 3), ("a_b", 4), ("type", 5), ("a_b", 6)], false);
+        let got = assign([("a.b", 3), ("a_b", 4), ("type", 5), ("a_b", 6)], &[]);
         assert_eq!(got, ["a_b", "a_b_4", "type_", "a_b_6"]);
     }
 }

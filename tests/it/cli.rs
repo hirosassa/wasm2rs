@@ -744,6 +744,25 @@ fn fuel_flag_adds_the_budget_and_is_off_by_default() {
     assert!(fueled.contains("pub fn set_fuel") && fueled.contains("trap_out_of_fuel()"));
 }
 
+/// `--epoch` adds the epoch deadline check to the output; without it nothing is added.
+#[test]
+fn epoch_flag_adds_the_deadline_check_and_is_off_by_default() {
+    let (_dir, input) = write_sample_wasm("epoch");
+    let run = |extra: &[&str]| {
+        let out = Command::new(wasm2rs_bin())
+            .args(extra)
+            .arg(&input)
+            .output()
+            .expect("run wasm2rs");
+        assert!(out.status.success(), "wasm2rs exited nonzero");
+        String::from_utf8(out.stdout).expect("utf8")
+    };
+    let plain = run(&[]);
+    let with = run(&["--epoch"]);
+    assert!(!plain.contains("epoch"));
+    assert!(with.contains("pub fn set_epoch_deadline") && with.contains("trap_epoch_deadline()"));
+}
+
 /// `--hot-funcs=<file>` keeps the listed functions fully optimized and marks the others cold;
 /// a line is an index or the `funcN` name a profile shows, and `#` starts a comment.
 #[test]

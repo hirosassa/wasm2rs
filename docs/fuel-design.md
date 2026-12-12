@@ -1,9 +1,9 @@
-# Fuel and epoch interruption (design, #495)
+# Fuel and epoch interruption (design, #495, #497)
 
 The only runtime guard before this was `--call-depth-limit`. This note fixes how an
 opt-in instruction budget ("fuel") is generated, what it costs, and how it meets typed
 traps, `--component` glue, wasi-threads and blocking host calls. Epoch-style
-interruption is part of the design; the first implementation is fuel only.
+interruption (`--epoch`, #497) is the second mode, see "Epoch interruption".
 
 ## Goals / non-goals
 
@@ -81,13 +81,37 @@ only available through the epoch mode below, because a shared decrement needs an
 on the tight loop above). Out of fuel in a child ends the process, as every other child
 trap. A test pins that the child's and parent's budgets sum to the original.
 
-## Epoch interruption (design, not implemented first)
+## Epoch interruption (`--epoch`, #497)
 
-The host bumps a shared atomic; the guest compares it to a deadline held in the instance
-at the same checkpoints (a relaxed *load* of the shared word, the cheap row of the table,
-no store). One epoch word is shared by all sibling instances, so it works across
-wasi-threads. Mechanically: `epoch: Arc<AtomicU64>` plus `epoch_deadline: u64` on the
-instance, `--epoch` as a sibling flag emitting `OutOfEpoch`. Not part of this change.
+Fuel bounds *work*; an epoch bounds *wall-clock time*, because the host decides when time
+passes. The host bumps a shared atomic from any thread; the guest compares it to a deadline
+at the same checkpoints as fuel (every defined function entry and loop header) and traps
+when `epoch >= deadline`, like Wasmtime's epoch interruption.
+
+- State on the `Instance`: `epoch: Arc<AtomicU64>` (shared) and `epoch_deadline: u64`
+  (per instance, default `u64::MAX`, i.e. never). The check is one relaxed *load* of the
+  shared word and a compare, no store: the cheap row of the counter table above.
+- Typed trap `Wasm2RsTrap::EpochDeadline` ("epoch deadline reached"), out of line and
+  `#[cold]`, like `OutOfFuel`. The epoch is not reset by a trap: an embedder that catches
+  the unwind and calls back in traps again until it raises the deadline.
+- Host API (only with `--epoch`): `epoch() -> Arc<AtomicU64>` (the handle a timer thread
+  keeps; `fetch_add(1, Relaxed)` bumps it), `bump_epoch(&self)` (the same, for a host that
+  holds the instance), `set_epoch_deadline(&mut self, u64)`, `epoch_deadline(&self) -> u64`.
+  The deadline is absolute, so "interrupt in N ticks" is `set_epoch_deadline(epoch + N)`.
+- **wasi-threads**: a spawned sibling instance shares the same `Arc` and *copies* the
+  deadline. Unlike fuel, nothing is consumed, so copying cannot multiply a budget: every
+  thread sees the same clock and the same limit, and one bump interrupts all of them. A
+  child that traps ends the process, as for every child trap.
+- **With fuel**: independent and combinable. A checkpoint runs the fuel check first and
+  the epoch check second, so a function out of both reports `OutOfFuel`. Neither option
+  changes the other's counter or API.
+- **`--component`**: the glue calls core exports of the same instance, so it shares the
+  epoch like it shares fuel; `epoch`, `bump_epoch`, `set_epoch_deadline` and
+  `epoch_deadline` are reserved core export names (refused on a clash).
+- **Continuations**: refused with `--epoch` for the same reason as `--fuel` (step functions
+  carry no checkpoint). Lifting that is the #497 continuation item.
+- Interrupting a *blocked* host call (`poll_oneoff`, a blocked read) is not done here: the
+  checkpoint runs only when the call returns.
 
 ## Blocking host calls
 
@@ -119,6 +143,28 @@ Max, median of 7 runs (the workloads of `benches/memory/` plus a recursive `fib(
 Loop-bound code pays 0.5-11%; the worst case is code that is nothing but calls. Without
 `--fuel` there is no cost and no trace in the output (`tests/it/fuel.rs` pins the output
 byte for byte).
+
+## Measured overhead of `--epoch`
+
+Same setup as the fuel table (`--no-typed-traps`, `rustc -O`, Apple M4 Max, median of 7,
+variants interleaved; `benches/memory/`, `fib.wat` is `fib(40)`); `--epoch` is a relaxed
+load through the instance's `Arc` plus a compare at every checkpoint, never triggered:
+
+| workload | off (ms) | `--fuel` | `--epoch` |
+|---|---|---|---|
+| hash | 878.5 | 1.003 | 1.003 |
+| matmul | 1016.0 | 1.105 | 1.326 |
+| random | 752.4 | 1.026 | 1.026 |
+| divrem | 156.8 | 1.026 | 1.034 |
+| fib (call-bound) | 157.5 | 2.182 | **1.200** |
+
+Epoch is cheaper than fuel where the entry check dominates (`fib`: no store, no
+dependency chain between calls) and dearer on `matmul`, whose inner loop is short and
+memory-bound enough that the extra pointer chase (`self.epoch` -> atomic word, then the
+deadline) shows. Caching the word's address in a local per function, or keeping the
+deadline next to the counter, are possible follow-ups; neither was needed for the
+first version. Without `--epoch` there is no cost and no trace in the output
+(`tests/it/epoch.rs` pins it byte for byte).
 
 ## Implementation notes
 

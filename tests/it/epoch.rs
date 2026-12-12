@@ -1,0 +1,232 @@
+//! Tests for the opt-in `TranspileOptions::epoch` interruption.
+//!
+//! The host bumps a shared atomic; every defined function entry and loop iteration
+//! compares it to the instance's deadline and raises `EpochDeadline` once
+//! `epoch >= deadline`. Off by default, so the plain output must not mention it.
+
+use std::process::Command;
+use wasm2rs::TranspileOptions;
+
+use crate::common;
+
+const MODULE: &str = r#"(module
+    (func (export "spin") (loop $l (br $l)))
+    (func (export "answer") (result i32) i32.const 42)
+    (func (export "sum") (param i32) (result i32) (local i32)
+      (loop $l
+        (local.set 1 (i32.add (local.get 1) (local.get 0)))
+        (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+        (br_if $l (local.get 0)))
+      local.get 1))"#;
+
+fn opts(epoch: bool, fuel: bool, typed: bool) -> TranspileOptions {
+    TranspileOptions::default()
+        .with_epoch(epoch)
+        .with_fuel(fuel)
+        .with_typed_traps(typed)
+        .with_named_exports(true)
+}
+
+fn transpile(wat: &str, epoch: bool, fuel: bool, typed: bool) -> String {
+    let wasm = wat::parse_str(wat).expect("valid wat");
+    wasm2rs::transpile_with_options(&wasm, &opts(epoch, fuel, typed)).expect("transpile ok")
+}
+
+#[test]
+fn epoch_is_off_by_default_and_leaves_no_trace() {
+    let wasm = wat::parse_str(MODULE).expect("valid wat");
+    let plain = wasm2rs::transpile_with_options(
+        &wasm,
+        &TranspileOptions::default().with_named_exports(true),
+    )
+    .expect("transpile ok");
+    assert_eq!(plain, transpile(MODULE, false, false, true));
+    assert!(!plain.contains("epoch"), "epoch leaked into plain output");
+}
+
+/// Runs `main_body` against the transpiled module, once with string traps and once with
+/// typed traps; `expect_epoch_trap` asserts the trap raised by the closure.
+fn run(name: &str, wat: &str, fuel: bool, main_body: &str) {
+    for typed in [false, true] {
+        let payload = if typed {
+            "if let Some(t) = payload.downcast_ref::<Wasm2RsTrap>() {
+        assert_eq!(*t, Wasm2RsTrap::EpochDeadline);
+        return;
+    }"
+        } else {
+            ""
+        };
+        let helper = format!(
+            r#"
+#[allow(dead_code)]
+fn expect_epoch_trap<R>(f: impl FnOnce() -> R) {{
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {{}}));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::panic::set_hook(prev);
+    let payload = match r {{ Err(p) => p, Ok(_) => panic!("expected an epoch trap") }};
+    {payload}
+    let msg = payload.downcast_ref::<&str>().map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
+    assert!(msg.contains("epoch deadline reached"), "unexpected trap: {{msg}}");
+}}
+"#
+        );
+        let generated = transpile(wat, true, fuel, typed);
+        let program = format!("{generated}\n{helper}\nfn main() {{\n{main_body}\n}}\n");
+        let bin = common::build(&format!("{name}_typed_{typed}"), &program);
+        let status = Command::new(&bin).status().expect("run generated binary");
+        assert!(status.success(), "{name} (typed_traps: {typed}) failed");
+    }
+}
+
+#[test]
+fn a_reached_deadline_traps_at_the_next_checkpoint() {
+    run(
+        "epoch_reached",
+        MODULE,
+        false,
+        "let mut m = Instance::new();
+         assert_eq!(m.epoch_deadline(), u64::MAX);
+         assert_eq!(m.answer(), 42);
+         m.set_epoch_deadline(1);
+         assert_eq!(m.answer(), 42, \"epoch 0 is before deadline 1\");
+         m.bump_epoch();
+         expect_epoch_trap(|| m.answer());
+         expect_epoch_trap(|| m.sum(10));
+         // Raising the deadline resumes a fresh call.
+         m.set_epoch_deadline(2);
+         assert_eq!(m.sum(10), 55);",
+    );
+}
+
+#[test]
+fn a_timer_thread_interrupts_an_infinite_loop() {
+    run(
+        "epoch_timer",
+        MODULE,
+        false,
+        "let mut m = Instance::new();
+         m.set_epoch_deadline(1);
+         let handle = m.epoch();
+         let timer = std::thread::spawn(move || {
+             std::thread::sleep(std::time::Duration::from_millis(50));
+             handle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         });
+         expect_epoch_trap(|| m.spin());
+         timer.join().unwrap();",
+    );
+}
+
+#[test]
+fn fuel_and_epoch_combine_and_trap_independently() {
+    let helper = r#"
+fn trap_text<R>(f: impl FnOnce() -> R) -> String {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::panic::set_hook(prev);
+    match r.err().expect("expected a trap").downcast::<Wasm2RsTrap>() {
+        Ok(t) => t.to_string(),
+        Err(_) => panic!("not typed"),
+    }
+}
+"#;
+    let generated = transpile(MODULE, true, true, true);
+    let program = format!(
+        "{generated}\n{helper}\nfn main() {{
+         let mut m = Instance::new();
+         m.set_fuel(10);
+         assert!(trap_text(|| m.spin()).contains(\"fuel\"));
+         m.set_fuel(u64::MAX);
+         m.set_epoch_deadline(1);
+         m.bump_epoch();
+         assert!(trap_text(|| m.spin()).contains(\"epoch\"));
+         // Both limits exhausted: the fuel check runs first.
+         m.set_fuel(0);
+         assert!(trap_text(|| m.spin()).contains(\"fuel\"));
+}}\n"
+    );
+    let bin = common::build("epoch_with_fuel", &program);
+    assert!(Command::new(&bin).status().expect("run").success());
+}
+
+const SPAWN_MODULE: &str = r#"(module
+    (import "env" "memory" (memory 1 1 shared))
+    (import "wasi" "thread-spawn" (func $spawn (param i32) (result i32)))
+    (func (export "wasi_thread_start") (param i32 i32)
+      (loop $l (br $l)))
+    (func (export "run") (result i32)
+      i32.const 0
+      call $spawn
+      drop
+      i32.const 0
+      i32.const 0
+      i64.const 5000000000
+      memory.atomic.wait32))"#;
+
+#[test]
+fn one_bump_interrupts_a_spinning_wasi_thread() {
+    let generated = transpile(SPAWN_MODULE, true, false, true);
+    let program = format!(
+        "{generated}\nfn main() {{
+         let mut m = Instance::new(SharedMemory::new(65536));
+         m.set_epoch_deadline(1);
+         let handle = m.epoch();
+         std::thread::spawn(move || {{
+             std::thread::sleep(std::time::Duration::from_millis(100));
+             handle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         }});
+         m.run();
+}}\n"
+    );
+    let bin = common::build("epoch_spawn_spin", &program);
+    let out = Command::new(&bin).output().expect("run");
+    assert_eq!(
+        out.status.code(),
+        Some(134),
+        "the child must trap, not hang"
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("epoch deadline reached"));
+}
+
+#[test]
+fn an_export_named_like_the_epoch_api_is_renamed_only_with_epoch() {
+    let wat = r#"(module (func (export "epoch") (result i32) i32.const 5))"#;
+    let wasm = wat::parse_str(wat).expect("valid wat");
+    let base = TranspileOptions::default().with_named_exports(true);
+    let plain = wasm2rs::transpile_with_options(&wasm, &base).expect("transpile ok");
+    assert!(plain.contains("pub fn epoch("));
+    let with = wasm2rs::transpile_with_options(&wasm, &base.clone().with_epoch(true)).expect("ok");
+    assert!(with.contains("pub fn epoch_(&mut self) -> i32"), "{with}");
+}
+
+#[test]
+fn a_loop_in_a_flattened_function_is_still_checked() {
+    let wasm = wat::parse_str(MODULE).expect("valid wat");
+    let generated =
+        wasm2rs::transpile_with_options(&wasm, &opts(true, false, true).with_split_dispatch(1))
+            .expect("transpile ok");
+    let program = format!(
+        "{generated}\nfn main() {{ let mut m = Instance::new(); m.set_epoch_deadline(1); \
+         m.bump_epoch(); \
+         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.spin())); \
+         assert!(r.is_err()); }}"
+    );
+    let bin = common::build("epoch_split_dispatch", &program);
+    assert!(Command::new(&bin).status().expect("run").success());
+}
+
+#[test]
+fn a_module_with_continuations_is_rejected() {
+    let wat = r#"(module
+        (type $f (func))
+        (type $c (cont $f))
+        (func $g)
+        (elem declare func $g)
+        (func (export "run") (drop (cont.new $c (ref.func $g)))))"#;
+    let wasm = wat::parse_str(wat).expect("valid wat");
+    let err = wasm2rs::transpile_with_options(&wasm, &TranspileOptions::default().with_epoch(true))
+        .expect_err("epoch with continuations must be refused");
+    assert!(err.to_string().contains("continuations"), "{err}");
+}

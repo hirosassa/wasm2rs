@@ -404,6 +404,10 @@ impl<'a> CtorPlan<'a> {
         if self.ctx.fuel {
             inner.push("        fuel: u64::MAX,".to_string());
         }
+        if self.ctx.epoch {
+            inner.push("        epoch: std::sync::Arc::default(),".to_string());
+            inner.push("        epoch_deadline: u64::MAX,".to_string());
+        }
         if !self.ctx.cont.bodies.is_empty() {
             inner.push("        conts: Vec::new(),".to_string());
             inner.push("        cont_free: Vec::new(),".to_string());

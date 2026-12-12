@@ -162,6 +162,10 @@ pub(super) fn instance_field_lines(
     if ctx.fuel {
         lines.push("    fuel: u64,".to_string());
     }
+    if ctx.epoch {
+        lines.push("    epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,".to_string());
+        lines.push("    epoch_deadline: u64,".to_string());
+    }
     // The continuation handle table: a `cont.new` stores a fresh resumable
     // object in a free slot and returns a generation-tagged handle to it; a slot
     // whose continuation has run to completion (one-shot, consumed on return) is
