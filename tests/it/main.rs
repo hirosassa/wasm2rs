@@ -87,6 +87,7 @@ mod externref;
 mod extract_core;
 mod flatten;
 mod float;
+mod fuel;
 mod funcref_dispatch;
 mod gc_aggregate;
 mod gc_array_seg;

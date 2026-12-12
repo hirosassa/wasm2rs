@@ -4,6 +4,18 @@ use crate::TranspileError;
 use crate::codegen::helpers::table_accessor;
 use crate::codegen::{ModuleCtx, ModuleParts, index_u32, table_elem_rust};
 
+/// The host API of `TranspileOptions::fuel`: set, refill (saturating) and read the budget.
+pub(super) fn fuel_accessor_lines() -> Vec<String> {
+    [
+        "",
+        "pub fn set_fuel(&mut self, fuel: u64) { self.fuel = fuel; }",
+        "pub fn add_fuel(&mut self, fuel: u64) { self.fuel = self.fuel.saturating_add(fuel); }",
+        "pub fn fuel(&self) -> u64 { self.fuel }",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
 /// The uniform memory accessors (`mem`/`mem_mut`/`memory` for memory 0, then
 /// `mem{i}`/`mem{i}_mut`/`memory{i}`), so the load/store/bulk helpers read the
 /// same regardless of whether a memory is defined (a field) or imported (lent by

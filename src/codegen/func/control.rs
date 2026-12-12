@@ -7,7 +7,7 @@ use super::super::{
     TableCatch, TryRegionNode, TryState, Val, condition_code, decode_exc_value, default_value,
     encode_exc_value, index_u32, reachable_after, rust_type,
 };
-use super::{CatchPhase, TryBarrier};
+use super::{CatchPhase, FUEL_CHARGE, TryBarrier};
 use crate::TranspileError;
 
 /// A resolved branch target: either a plain `break`/`continue` to an enclosing
@@ -151,6 +151,10 @@ impl<'a> super::FuncGen<'a> {
             try_state: None,
         });
         self.max_depth = self.max_depth.max(self.frames.len());
+        if kind == FrameKind::Loop && self.ctx.fuel {
+            // Every back-edge lands on the header, so this charges each iteration.
+            self.node(Node::Line(FUEL_CHARGE.to_string()));
+        }
         Ok(())
     }
 

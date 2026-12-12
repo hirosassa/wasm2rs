@@ -401,6 +401,9 @@ impl<'a> CtorPlan<'a> {
         if self.ctx.uses_extern_box {
             inner.push("        extern_box: Vec::new(),".to_string());
         }
+        if self.ctx.fuel {
+            inner.push("        fuel: u64::MAX,".to_string());
+        }
         if !self.ctx.cont.bodies.is_empty() {
             inner.push("        conts: Vec::new(),".to_string());
             inner.push("        cont_free: Vec::new(),".to_string());

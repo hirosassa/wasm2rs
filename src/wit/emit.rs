@@ -1046,12 +1046,12 @@ fn glue_text(
         let index = u32::try_from(i).map_err(|_| unsupported("too many exported functions"))?;
         export_names.push((e.core_export.as_str(), index));
     }
-    let export_names = assign_export_names(export_names);
+    let export_names = assign_export_names(export_names, false);
     // The core method of an export is named by `named_exports` over the module's whole export
     // list, which is not known here: a name that depends on the other exports (a clash, or the
     // same core export lifted twice) could not be told apart, so it is refused.
     for (e, name) in exports.iter().zip(&export_names) {
-        let alone = assign_export_names([(e.core_export.as_str(), 0)]);
+        let alone = assign_export_names([(e.core_export.as_str(), 0)], false);
         if alone.first() != Some(name) {
             return Err(unsupported(format!(
                 "export `{}`: its method name clashes with another export's",
@@ -1074,7 +1074,7 @@ fn glue_text(
             } else {
                 format!("{}#{}", e.func.interface, e.func.name)
             };
-            assign_export_names([(wit_name.as_str(), 0)])
+            assign_export_names([(wit_name.as_str(), 0)], false)
                 .into_iter()
                 .next()
                 .unwrap_or(name)

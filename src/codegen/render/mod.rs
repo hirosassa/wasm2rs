@@ -12,7 +12,7 @@ mod root;
 mod statics;
 mod threads;
 
-use self::accessors::{memory_accessor_lines, table_accessor_lines};
+use self::accessors::{fuel_accessor_lines, memory_accessor_lines, table_accessor_lines};
 use self::ctor::{constructor_lines, with_host_lines};
 use self::exports::EMSCRIPTEN_STACK_ENTRIES;
 pub(super) use self::exports::{entry_point_lines, internal_entry_names};
@@ -43,6 +43,7 @@ struct Layout {
     wasi_preopen: bool,
     wasi_threads: bool,
     emscripten_stack: bool,
+    fuel: bool,
     global_base: usize,
 }
 
@@ -96,6 +97,7 @@ impl Layout {
             wasi_preopen,
             wasi_threads,
             emscripten_stack,
+            fuel: parts.opts.fuel,
             // Defined globals are named by their full index, i.e. after the
             // imported globals in the shared global index space.
             global_base: parts.imported_globals.len(),
@@ -222,6 +224,9 @@ pub(super) fn render_module_head(
     inner.extend(constructor_lines(parts, ctx, &layout, &trimmed)?);
     if ctx.reentrant_imports {
         inner.extend(with_host_lines());
+    }
+    if ctx.fuel {
+        inner.extend(fuel_accessor_lines());
     }
     inner.extend(memory_accessor_lines(parts, ctx));
     inner.extend(table_accessor_lines(parts)?);

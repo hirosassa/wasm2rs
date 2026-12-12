@@ -301,6 +301,15 @@ pub struct TranspileOptions {
     /// existing output is unchanged.
     pub call_depth_limit: Option<u32>,
 
+    /// Opt-in instruction budget ("fuel"). Each defined function entry and each
+    /// loop iteration consumes one unit from a `u64` on the `Instance`; running
+    /// out raises the `OutOfFuel` trap (typed under `typed_traps`). The `Instance`
+    /// gains `set_fuel`, `add_fuel` (saturating) and `fuel`, and starts with
+    /// `u64::MAX`. Fuel counts checkpoints, not exact wasm instructions. A
+    /// stateless module becomes stateful. `false` (the default) emits nothing, so
+    /// existing output is unchanged. See `docs/fuel-design.md`.
+    pub fuel: bool,
+
     /// Raise the traps of the runtime helpers as a typed payload instead of a message
     /// string, so a host can classify a trap by type: `unreachable`, an indirect-call
     /// type mismatch, `call stack exhausted`, the two float-to-integer conversion
@@ -319,7 +328,7 @@ pub struct TranspileOptions {
     /// continuation traps (`ConsumedContinuation`: a `resume`, `resume_throw` or
     /// `cont.bind` of a consumed or stale handle; `UnhandledSuspendTag`: a
     /// `suspend`/`switch` no `resume` handles; `ContinuationTableExhausted`: a full
-    /// `cont.new` handle table). The
+    /// `cont.new` handle table), and `OutOfFuel` under [`fuel`](Self::fuel). The
     /// generated source then defines `Wasm2RsTrap` (only the variants it uses), a
     /// `Send + 'static` enum implementing `Display` (with the message the string
     /// panic carried) and `std::error::Error`, and each of these traps is a
@@ -428,6 +437,7 @@ impl Default for TranspileOptions {
             unsafe_memory: false,
             simd_intrinsics: false,
             call_depth_limit: None,
+            fuel: false,
             typed_traps: DEFAULT_TYPED_TRAPS,
             split_dispatch: 0,
             entry_exports: None,
@@ -466,6 +476,13 @@ impl TranspileOptions {
     #[must_use]
     pub fn with_call_depth_limit(mut self, call_depth_limit: Option<u32>) -> Self {
         self.call_depth_limit = call_depth_limit;
+        self
+    }
+
+    /// Set [`TranspileOptions::fuel`].
+    #[must_use]
+    pub fn with_fuel(mut self, fuel: bool) -> Self {
+        self.fuel = fuel;
         self
     }
 

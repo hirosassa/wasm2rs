@@ -724,3 +724,22 @@ fn dump_refuses_no_typed_traps() {
     .expect_err("--dump refuses it");
     assert!(err.contains("--no-typed-traps"), "{err}");
 }
+
+/// `--fuel` adds the budget to the output; without it the output is the library default.
+#[test]
+fn fuel_flag_adds_the_budget_and_is_off_by_default() {
+    let (_dir, input) = write_sample_wasm("fuel");
+    let run = |extra: &[&str]| {
+        let out = Command::new(wasm2rs_bin())
+            .args(extra)
+            .arg(&input)
+            .output()
+            .expect("run wasm2rs");
+        assert!(out.status.success(), "wasm2rs exited nonzero");
+        String::from_utf8(out.stdout).expect("utf8")
+    };
+    let plain = run(&[]);
+    let fueled = run(&["--fuel"]);
+    assert!(!plain.contains("fuel"));
+    assert!(fueled.contains("pub fn set_fuel") && fueled.contains("trap_out_of_fuel()"));
+}

@@ -154,6 +154,8 @@ pub(crate) struct ModuleCtx<'a> {
     pub(crate) simd_intrinsics: bool,
     /// Opt-in call-depth limit (see `TranspileOptions::call_depth_limit`).
     pub(crate) call_depth_limit: Option<u32>,
+    /// Opt-in instruction budget (see `TranspileOptions::fuel`).
+    pub(crate) fuel: bool,
     /// Per defined function: whether it carries the call-depth guard (see
     /// [`call_depth_guards`]). Empty when `call_depth_limit` is unset.
     pub(crate) call_depth_guarded: Vec<bool>,
@@ -472,6 +474,12 @@ pub(crate) fn build_ctx<'a>(
     // Continuations carry per-instance state (the `conts` handle table), so any
     // module that creates one is stateful even without other mutable state.
     let cont_bodies = scan.cont_bodies;
+    // Step functions carry no charge, so a recursion through one would go unmetered.
+    if parts.opts.fuel && !cont_bodies.is_empty() {
+        return Err(TranspileError::Unsupported(
+            "fuel with stack-switching continuations".into(),
+        ));
+    }
     let n_imports = imports.len();
     let can_suspend = can_suspend_functions(n_imports, &scan.suspends, &scan.calls)?;
     let (step_set, checkpoint_callee) =
@@ -498,7 +506,9 @@ pub(crate) fn build_ctx<'a>(
             .chain(parts.exports.iter().map(|e| e.func_index)),
     )?;
     let step_locals = step_function_locals(funcs, n_imports, &step_set)?;
+    // The budget lives on the `Instance`, so a module that has no other state needs one.
     let stateful = has_memory
+        || parts.opts.fuel
         || has_table
         || has_imports
         || !globals.is_empty()
@@ -661,6 +671,7 @@ pub(crate) fn build_ctx<'a>(
         unsafe_memory: parts.opts.unsafe_memory,
         simd_intrinsics: parts.opts.simd_intrinsics,
         call_depth_limit: parts.opts.call_depth_limit,
+        fuel: parts.opts.fuel,
         call_depth_guarded: Vec::new(),
         call_depth_guarded_dispatch: HashSet::new(),
         typed_traps: parts.opts.typed_traps,

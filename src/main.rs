@@ -147,6 +147,7 @@ fn run() -> Result<(), String> {
     let mut named_imports = false;
     let mut import_memory = false;
     let mut reentrant_imports = false;
+    let mut fuel = false;
     // `None` until `--data-files` / `--no-data-files` says; a split output then defaults to on.
     let mut data_files_flag: Option<bool> = None;
     let mut entry_exports: Option<Vec<String>> = None;
@@ -228,6 +229,7 @@ fn run() -> Result<(), String> {
             "--named-imports" => named_imports = true,
             "--import-memory" => import_memory = true,
             "--reentrant-imports" => reentrant_imports = true,
+            "--fuel" => fuel = true,
             "--data-files" | "--no-data-files" => {
                 let on = arg == "--data-files";
                 if data_files_flag.is_some_and(|prev| prev != on) {
@@ -275,6 +277,7 @@ fn run() -> Result<(), String> {
             (split_dispatch.unwrap_or(0) > 0, "--split-dispatch"),
             (jobs > 0, "--jobs"),
             (call_depth_limit.is_some(), "--call-depth-limit"),
+            (fuel, "--fuel"),
             (entry_exports.is_some(), "--entry-exports"),
             // A code flag that `--wit-host --glue` itself takes.
             (external_types.is_some() && !wit_host, "--external-types"),
@@ -315,6 +318,7 @@ fn run() -> Result<(), String> {
                 .with_simd_intrinsics(simd_intrinsics)
                 .with_typed_traps(typed_traps)
                 .with_call_depth_limit(call_depth_limit)
+                .with_fuel(fuel)
                 .with_split_dispatch(split_dispatch.unwrap_or(defaults.transpile.split_dispatch))
                 .with_jobs(jobs),
             external_types: external_types.or(defaults.external_types),
@@ -403,6 +407,7 @@ fn run() -> Result<(), String> {
         .with_simd_intrinsics(simd_intrinsics)
         .with_typed_traps(typed_traps)
         .with_call_depth_limit(call_depth_limit)
+        .with_fuel(fuel)
         .with_split_dispatch(split_dispatch.unwrap_or(0))
         .with_entry_exports(entry_exports)
         .with_jobs(jobs)
