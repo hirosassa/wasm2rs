@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The native WASI preview1 shims now serve a memory64 module (#451). A `wasi_snapshot_preview1` import typed with `i64` for every guest address and `size_t` (the wasm64 C ABI, e.g. `fd_write (i32 i64 i64 i64)`) is generated natively instead of falling to the host trait. In such a module an `iovec` is 16 bytes (`{ buf: u64, buf_len: u64 }`), a `size_t` out-parameter (`nwritten`, `argc`, `bufused`, `nevents`, ...) is 8 bytes, `argv`/`environ` hold 8-byte pointers, and `fd_prestat_get` writes a 16-byte `prestat`; addresses are not truncated to 32 bits, so one above 4 GiB is a real address. Fixed-width values (descriptors, flags, offsets, timestamps, `dirent`, `filestat`) are unchanged. An import typed for the other width than the module's memory (`i32` pointers over a 64-bit memory, or the reverse) still goes to the host trait. A memory32 module behaves as before.
+
 ### Changed
 - `ComponentOptions::default()` and the CLI's `--component` now set `split_dispatch` to `DEFAULT_SPLIT_DISPATCH` (512): a flattened dispatch past 512 arms is emitted as sibling part functions, as `--split-dispatch=512` did. LLVM at `-C opt-level=1` did not finish the 13.9 MB jco (JavaScript) component whole (more than 80 minutes, #331); with the default it builds in 345 s (11.5 GB peak RSS) and runs. The Python component (`componentize-py`) builds in 207 s instead of 337 s. A dispatch of 512 arms or fewer is unchanged, so most components generate the same code. `--split-dispatch=0` (CLI) or `TranspileOptions::with_split_dispatch(0)` in `ComponentOptions::transpile` keeps every function whole.
 

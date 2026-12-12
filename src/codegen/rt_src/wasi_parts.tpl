@@ -73,3 +73,57 @@
 
 //# alloc_fd
     let idx = @FDS@.alloc((@1@, @2@));
+
+// A `size_t` (`@2@`, a `usize`) stored at guest address `@1@` (an expression
+// that `as u64` converts): 4 bytes in a memory32 module, 8 in a memory64 one.
+// A narrow count saturates, since a short count is always legal. Use inline,
+// followed by `;`.
+//# put_size
+@MEM_MUT@[Self::wasi_span(@1@ as u64, 4)].copy_from_slice(&u32::try_from(@2@).unwrap_or(u32::MAX).to_le_bytes())
+
+//# put_size wide
+@MEM_MUT@[Self::wasi_span(@1@ as u64, 8)].copy_from_slice(&(@2@ as u64).to_le_bytes())
+
+// A guest pointer `@2@` (a `u64`) stored at guest address `@1@` (a `u64`): an
+// element of an `argv`/`environ` array.
+//# put_ptr
+@MEM_MUT@[Self::wasi_span(@1@, 4)].copy_from_slice(&(@2@ as u32).to_le_bytes())
+
+//# put_ptr wide
+@MEM_MUT@[Self::wasi_span(@1@, 8)].copy_from_slice(&@2@.to_le_bytes())
+
+// The size of a guest pointer in bytes, i.e. of one `argv` element.
+//# ptr_bytes
+4
+
+//# ptr_bytes wide
+8
+
+// The size of an `iovec` (`{ buf: *u8, buf_len: size_t }`).
+//# iovec_bytes
+8
+
+//# iovec_bytes wide
+16
+
+// `ptr` and `len` of the `iovec` in `rec`, as `u64`s.
+//# iovec_fields
+        let ptr = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as u64;
+        let len = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]) as u64;
+
+//# iovec_fields wide
+        let ptr = u64::from_le_bytes([rec[0], rec[1], rec[2], rec[3], rec[4], rec[5], rec[6], rec[7]]);
+        let len = u64::from_le_bytes([rec[8], rec[9], rec[10], rec[11], rec[12], rec[13], rec[14], rec[15]]);
+
+// Write the `prestat` of a directory preopen whose name is `@1@` bytes long
+// (a `usize`) at guest address `@2@` (a `usize`): `{ tag: u8 = 0 (dir),
+// pr_name_len: size_t }`, 8 bytes in a memory32 module and 16 in a memory64 one.
+//# prestat
+    let mut pre = [0u8; 8];
+    pre[4..8].copy_from_slice(&u32::try_from(@1@).unwrap_or(u32::MAX).to_le_bytes());
+    @MEM_MUT@[Self::wasi_span(@2@ as u64, 8)].copy_from_slice(&pre);
+
+//# prestat wide
+    let mut pre = [0u8; 16];
+    pre[8..16].copy_from_slice(&(@1@ as u64).to_le_bytes());
+    @MEM_MUT@[Self::wasi_span(@2@ as u64, 16)].copy_from_slice(&pre);

@@ -182,7 +182,9 @@ impl WasiFn {
             }
             _ => return None,
         };
-        (params == candidate.params() && results == candidate.results()).then_some(candidate)
+        candidate
+            .fits_either_width(params, results)
+            .then_some(candidate)
     }
 
     fn recognise_preview1(name: &str, params: &[ValType], results: &[ValType]) -> Option<Self> {
@@ -235,7 +237,96 @@ impl WasiFn {
             "proc_raise" => WasiFn::ProcRaise,
             _ => return None,
         };
-        (params == candidate.params() && results == candidate.results()).then_some(candidate)
+        candidate
+            .fits_either_width(params, results)
+            .then_some(candidate)
+    }
+
+    /// Whether `params`/`results` is this function's signature in a memory32
+    /// module or in a memory64 one (see [`Self::signature_fits`]). Whether the
+    /// module is memory64 is only known once its memory section is read, so the
+    /// parser re-checks with the real width (see `ModuleParser::finish`).
+    fn fits_either_width(self, params: &[ValType], results: &[ValType]) -> bool {
+        self.signature_fits(params, results, false) || self.signature_fits(params, results, true)
+    }
+
+    /// Whether `params`/`results` is this function's signature for a module whose
+    /// memory is 64-bit (`wide`) or 32-bit. Guest addresses and `size_t` values
+    /// are `i32` in the memory32 ABI and `i64` in memory64's (the wasm64 C ABI);
+    /// fixed-width values (descriptors, flags, offsets, timestamps) never change.
+    pub(crate) fn signature_fits(
+        self,
+        params: &[ValType],
+        results: &[ValType],
+        wide: bool,
+    ) -> bool {
+        let narrow = self.params();
+        results == self.results()
+            && params.len() == narrow.len()
+            && narrow.iter().zip(params).enumerate().all(|(i, (n, p))| {
+                if wide && self.ptr_params().contains(&i) {
+                    *p == ValType::I64
+                } else {
+                    p == n
+                }
+            })
+    }
+
+    /// The indices of the parameters that are guest addresses or `size_t`
+    /// counts, which memory64 widens to `i64`.
+    fn ptr_params(self) -> &'static [usize] {
+        match self {
+            WasiFn::FdWrite | WasiFn::FdRead => &[1, 2, 3],
+            WasiFn::PollOneoff => &[0, 1, 2, 3],
+            WasiFn::SockRecv => &[1, 2, 4, 5],
+            WasiFn::SockSend | WasiFn::FdPread | WasiFn::FdPwrite | WasiFn::FdReaddir => &[1, 2, 4],
+            WasiFn::SockAccept | WasiFn::ClockTimeGet => &[2],
+            WasiFn::FdSeek => &[3],
+            WasiFn::FdFdstatGet
+            | WasiFn::FdPrestatGet
+            | WasiFn::FdFilestatGet
+            | WasiFn::FdTell
+            | WasiFn::ClockResGet => &[1],
+            WasiFn::ArgsSizesGet
+            | WasiFn::ArgsGet
+            | WasiFn::EnvironSizesGet
+            | WasiFn::EnvironGet
+            | WasiFn::RandomGet => &[0, 1],
+            WasiFn::FdPrestatDirName
+            | WasiFn::PathCreateDirectory
+            | WasiFn::PathRemoveDirectory
+            | WasiFn::PathUnlinkFile => &[1, 2],
+            WasiFn::PathSymlink => &[0, 1, 3, 4],
+            WasiFn::PathRename => &[1, 2, 4, 5],
+            WasiFn::PathLink => &[2, 3, 5, 6],
+            WasiFn::PathFilestatGet => &[2, 3, 4],
+            WasiFn::PathFilestatSetTimes => &[2, 3],
+            WasiFn::PathReadlink => &[1, 2, 3, 4, 5],
+            WasiFn::PathOpen => &[2, 3, 8],
+            // Spelled out, so a new variant must be classified.
+            WasiFn::ProcExit
+            | WasiFn::FdClose
+            | WasiFn::SchedYield
+            | WasiFn::FdSync
+            | WasiFn::FdDatasync
+            | WasiFn::FdAdvise
+            | WasiFn::FdAllocate
+            | WasiFn::FdFilestatSetSize
+            | WasiFn::FdFilestatSetTimes
+            | WasiFn::FdFdstatSetFlags
+            | WasiFn::FdFdstatSetRights
+            | WasiFn::FdRenumber
+            | WasiFn::SockShutdown
+            | WasiFn::ProcRaise
+            | WasiFn::ThreadSpawn
+            | WasiFn::PthreadCreateJs
+            | WasiFn::EmscriptenNoop0
+            | WasiFn::EmscriptenNoop1
+            | WasiFn::EmscriptenNoop2
+            | WasiFn::EmscriptenInitMainThread
+            | WasiFn::EmscriptenGetNow
+            | WasiFn::EmscriptenResizeHeap => &[],
+        }
     }
 
     fn params(self) -> &'static [ValType] {
@@ -523,7 +614,33 @@ impl WasiFn {
         self.template(files, access)
             .into_iter()
             .map(|l| access.fill(&l))
+            .map(|l| if access.wide { self.widen_line(&l) } else { l })
             .collect()
+    }
+
+    /// `line` of a narrow-written body rewritten for memory64: the method head
+    /// takes the address/size parameters as `i64`, and every use of one as a
+    /// guest address converts from the full 64 bits instead of truncating to
+    /// `u32`. (Records in memory whose layout depends on the width are the
+    /// `wide` fragments of `wasi_parts.tpl`, not this rewrite.)
+    fn widen_line(self, line: &str) -> String {
+        let mut line = line.to_string();
+        for &n in self.ptr_params() {
+            if line.starts_with("fn ") {
+                line = line.replace(&format!(" a{n}: i32"), &format!(" a{n}: i64"));
+            }
+            line = replace_word(
+                &line,
+                &format!("a{n} as u32 as usize"),
+                &format!("Self::wasi_usize(a{n} as u64)"),
+            );
+            line = replace_word(
+                &line,
+                &format!("a{n} as u32 as u64"),
+                &format!("a{n} as u64"),
+            );
+        }
+        line
     }
 
     /// Whether this method runs on the shared `wasi_read_iov` / `wasi_write_iov`
@@ -556,7 +673,7 @@ pub(super) fn iov_loop_lines(files: bool, access: WasiAccess) -> Vec<String> {
             let Some(body) = tpl_section(src, &format!("//# {name}\n")) else {
                 unreachable!("wasi_fns.tpl has no `{name}` section")
             };
-            source_lines(body)
+            expand_parts(body, files, access)
         })
         .map(|l| access.fill(&l))
         .collect()
@@ -590,6 +707,25 @@ pub(super) fn confine_lines() -> Vec<String> {
     source_lines(include_str!("rt_src/wasi_confine.tpl"))
 }
 
+/// `line` with each occurrence of `from` that does not continue a longer
+/// identifier (`a1` in `ba1`) replaced by `to`.
+fn replace_word(line: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find(from) {
+        let (head, tail) = rest.split_at(at);
+        let glued = head
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        out.push_str(head);
+        out.push_str(if glued { from } else { to });
+        rest = &tail[from.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `body` with every `@name(arg, ...)@` directive replaced by the matching
 /// fragment of `wasi_parts.tpl` (see there): the `locked` form when `access`
 /// locks the descriptor table, else the `files` form when the module has one,
@@ -599,6 +735,7 @@ fn expand_parts(body: &str, files: bool, access: WasiAccess) -> Vec<String> {
     let parts = include_str!("rt_src/wasi_parts.tpl");
     let fragment = |name: &str, args: &[&str]| {
         let found = [
+            access.wide.then(|| format!("//# {name} wide\n")),
             access.locked_fds.then(|| format!("//# {name} locked\n")),
             files.then(|| format!("//# {name} files\n")),
             Some(format!("//# {name}\n")),
@@ -668,6 +805,10 @@ pub(super) struct WasiAccess {
     /// threads), so every access locks it. The lock is held only for the
     /// statement and never together with the memory lock.
     pub(super) locked_fds: bool,
+    /// The module's memory is 64-bit: guest addresses and `size_t` values are
+    /// `i64`, and the records that hold them are twice as wide (`@PTR@`,
+    /// `@UPTR@` and the `wide` fragments of `wasi_parts.tpl`).
+    pub(super) wide: bool,
 }
 
 impl WasiAccess {
@@ -682,9 +823,16 @@ impl WasiAccess {
         } else {
             "self.wasi_fds"
         };
+        let (ptr, uptr) = if self.wide {
+            ("i64", "u64")
+        } else {
+            ("i32", "u32")
+        };
         line.replace("@MEM_MUT@", mem_mut)
             .replace("@MEM@", mem)
             .replace("@FDS@", fds)
+            .replace("@UPTR@", uptr)
+            .replace("@PTR@", ptr)
     }
 }
 
@@ -705,6 +853,7 @@ mod tests {
                 let access = WasiAccess {
                     shared_memory,
                     locked_fds,
+                    ..WasiAccess::default()
                 };
                 for files in [false, true] {
                     for w in fns {
@@ -763,6 +912,7 @@ mod tests {
                 WasiAccess {
                     shared_memory: true,
                     locked_fds: true,
+                    ..WasiAccess::default()
                 },
             )
             .join("\n");
@@ -822,5 +972,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_signature_fits_one_width_per_module() {
+        use ValType::{I32, I64};
+        let narrow = [I32, I32, I32, I32];
+        let wide = [I32, I64, I64, I64];
+        let r = [I32];
+        assert!(WasiFn::FdWrite.signature_fits(&narrow, &r, false));
+        assert!(!WasiFn::FdWrite.signature_fits(&narrow, &r, true));
+        assert!(WasiFn::FdWrite.signature_fits(&wide, &r, true));
+        assert!(!WasiFn::FdWrite.signature_fits(&wide, &r, false));
+        // Only the address and size parameters widen: the descriptor stays `i32`.
+        assert!(!WasiFn::FdWrite.signature_fits(&[I64, I64, I64, I64], &r, true));
+        // `proc_exit` has no address, so both widths are the same signature.
+        assert!(WasiFn::ProcExit.signature_fits(&[I32], &[], true));
+        assert!(WasiFn::ProcExit.signature_fits(&[I32], &[], false));
+        assert_eq!(
+            WasiFn::recognise("wasi_snapshot_preview1", "fd_write", &wide, &r),
+            Some(WasiFn::FdWrite)
+        );
+    }
+
+    #[test]
+    fn wide_bodies_take_i64_addresses_and_never_truncate_them() {
+        let access = WasiAccess {
+            wide: true,
+            ..WasiAccess::default()
+        };
+        for w in WasiFn::ALL {
+            for files in [false, true] {
+                let text = w.lines(files, access).join("\n");
+                assert!(
+                    !text.contains("@PTR@") && !text.contains("@UPTR@"),
+                    "{text}"
+                );
+                assert!(find_directive(&text).is_none(), "{text}");
+                for &n in w.ptr_params() {
+                    for cut in [
+                        format!("a{n} as u32 as usize"),
+                        format!("a{n} as u32 as u64"),
+                    ] {
+                        assert!(!text.contains(&cut), "{w:?}: {cut}\n{text}");
+                    }
+                    assert!(text.contains(&format!("a{n}: i64")), "{w:?} a{n}\n{text}");
+                }
+            }
+        }
+        // Only the two forms `widen_line` rewrites may use an address parameter
+        // in a narrow-written body; anything else would silently stay 32-bit.
+        for w in WasiFn::ALL {
+            for files in [false, true] {
+                let text = w.lines(files, WasiAccess::default()).join("\n");
+                for &n in w.ptr_params() {
+                    let all = text.matches(&format!("a{n} as ")).count();
+                    let ok = text.matches(&format!("a{n} as u32 as usize")).count()
+                        + text.matches(&format!("a{n} as u32 as u64")).count();
+                    assert_eq!(all, ok, "{w:?} a{n} used in an unrewritten way\n{text}");
+                }
+            }
+        }
+        let loops = iov_loop_lines(true, access).join("\n");
+        assert!(
+            !loops.contains("@PTR@") && !loops.contains("@UPTR@"),
+            "{loops}"
+        );
+        assert!(loops.contains("iovs: i64"), "{loops}");
+    }
+
+    #[test]
+    fn replace_word_skips_a_longer_identifier() {
+        assert_eq!(
+            replace_word("a1 as u32 + ba1 as u32", "a1 as u32", "X"),
+            "X + ba1 as u32"
+        );
     }
 }

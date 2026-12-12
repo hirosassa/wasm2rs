@@ -117,19 +117,20 @@ fn wasi_random_get(&mut self, a0: i32, a1: i32) -> i32 {
     use std::io::Read;
     let buf = a0 as u32 as usize;
     let len = a1 as u32 as usize;
+    let span = Self::wasi_span(buf as u64, len as u64);
     let mut tmp = vec![0u8; len];
     let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut tmp));
     if read.is_err() {
         return 29;
     }
-    @MEM_MUT@[Self::wasi_span(buf as u64, len as u64)].copy_from_slice(&tmp);
+    @MEM_MUT@[span].copy_from_slice(&tmp);
     0
 }
 
 // `fd_prestat_get(fd, buf)` describes a preopened directory. Exactly
-// one is advertised: fd 3, whose 8-byte prestat is `{ tag: u8 = 0
-// (dir), pr_name_len: u32 = <preopen name's byte length> }` (1 for the
-// default "."). Any other fd returns EBADF (8) so wasi-libc stops
+// one is advertised: fd 3, whose prestat is `{ tag: u8 = 0 (dir),
+// pr_name_len: size_t = <preopen name's byte length> }` (1 for the
+// default "."): 8 bytes, or 16 in a memory64 module. Any other fd returns EBADF (8) so wasi-libc stops
 // scanning for preopens.
 //# FdPrestatGet
 fn wasi_fd_prestat_get(&mut self, a0: i32, a1: i32) -> i32 {
@@ -137,11 +138,9 @@ fn wasi_fd_prestat_get(&mut self, a0: i32, a1: i32) -> i32 {
     if a0 != 3 {
         return 8;
     }
-    let name_len = self.wasi_preopen.as_os_str().as_bytes().len() as u32;
+    let name_len = self.wasi_preopen.as_os_str().as_bytes().len();
     let b = a1 as u32 as usize;
-    let mut pre = [0u8; 8];
-    pre[4..8].copy_from_slice(&name_len.to_le_bytes());
-    @MEM_MUT@[Self::wasi_span(b as u64, 8)].copy_from_slice(&pre);
+@prestat(name_len, b)@
     0
 }
 
@@ -414,7 +413,7 @@ fn wasi_fd_readdir(&mut self, a0: i32, a1: i32, a2: i32, a3: i64, a4: i32) -> i3
         }
     }
     let w = a4 as u32 as usize;
-    @MEM_MUT@[Self::wasi_span(w as u64, 4)].copy_from_slice(&(used as u32).to_le_bytes());
+    @put_size(w, used)@;
     0
 }
 
@@ -485,33 +484,32 @@ fn wasi_iov_write_once(&mut self, fd: i32, off: Option<u64>, chunk: &[u8]) -> Re
 // validated before any I/O, and a count above 2^20 is EFAULT. A read is one
 // syscall (EOF is a successful 0); a write loops, and any error after a partial
 // transfer is reported as the short count. Totals are clamped to the memory
-// size (and to u32::MAX, the width of the count), since a short transfer is always legal.
+// size (and to u32::MAX), since a short transfer is always legal.
 //# IovLoops
-fn wasi_iovecs(&self, iovs: i32, n: i32) -> Result<Vec<(u64, u64)>, i32> {
-    let n = n as u32;
+fn wasi_iovecs(&self, iovs: @PTR@, n: @PTR@) -> Result<Vec<(u64, u64)>, i32> {
+    let n = n as @UPTR@;
     if n > 1 << 20 {
         return Err(21);
     }
     let mut list: Vec<(u64, u64)> = Vec::new();
     for i in 0..n {
-        let e = iovs as u32 as u64 + i as u64 * 8;
-        let rec = &@MEM@[Self::wasi_span(e, 8)];
-        let ptr = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as u64;
-        let len = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]) as u64;
+        let e = iovs as @UPTR@ as u64 + i as u64 * @iovec_bytes()@;
+        let rec = &@MEM@[Self::wasi_span(e, @iovec_bytes()@)];
+@iovec_fields()@
         let _ = &@MEM@[Self::wasi_span(ptr, len)];
         list.push((ptr, len));
     }
     Ok(list)
 }
-fn wasi_put_count(&mut self, at: i32, r: Result<usize, i32>) -> i32 {
+fn wasi_put_count(&mut self, at: @PTR@, r: Result<usize, i32>) -> i32 {
     let (n, rc) = match r {
         Ok(n) => (n, 0),
         Err(e) => (0, e),
     };
-    @MEM_MUT@[Self::wasi_span(at as u32 as u64, 4)].copy_from_slice(&u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes());
+    @put_size(at as @UPTR@ as u64, n)@;
     rc
 }
-fn wasi_read_iov(&mut self, fd: i32, iovs: i32, n: i32, off: Option<u64>) -> Result<usize, i32> {
+fn wasi_read_iov(&mut self, fd: i32, iovs: @PTR@, n: @PTR@, off: Option<u64>) -> Result<usize, i32> {
     let list = self.wasi_iovecs(iovs, n)?;
     let cap: u64 = list.iter().map(|&(_, len)| len).sum();
     let mut tmp = vec![0u8; Self::wasi_usize(cap.min(@MEM@.len() as u64).min(u32::MAX as u64))];
@@ -533,7 +531,7 @@ fn wasi_read_iov(&mut self, fd: i32, iovs: i32, n: i32, off: Option<u64>) -> Res
     }
     Ok(got)
 }
-fn wasi_write_iov(&mut self, fd: i32, iovs: i32, n: i32, off: Option<u64>) -> Result<usize, i32> {
+fn wasi_write_iov(&mut self, fd: i32, iovs: @PTR@, n: @PTR@, off: Option<u64>) -> Result<usize, i32> {
     let list = self.wasi_iovecs(iovs, n)?;
     let limit = @MEM@.len().min(u32::MAX as usize);
     let mut buf: Vec<u8> = Vec::new();
@@ -572,12 +570,12 @@ fn wasi_write_iov(&mut self, fd: i32, iovs: i32, n: i32, off: Option<u64>) -> Re
 //# ArgsSizesGet
 fn wasi_args_sizes_get(&mut self, a0: i32, a1: i32) -> i32 {
     let items: Vec<String> = std::env::args().collect();
-    let count = items.len() as u32;
-    let size: u32 = items.iter().map(|s| s.len() as u32 + 1).sum();
+    let count = items.len();
+    let size: usize = items.iter().map(|s| s.len() + 1).sum();
     let c = a0 as u32 as usize;
-    @MEM_MUT@[Self::wasi_span(c as u64, 4)].copy_from_slice(&count.to_le_bytes());
+    @put_size(c, count)@;
     let b = a1 as u32 as usize;
-    @MEM_MUT@[Self::wasi_span(b as u64, 4)].copy_from_slice(&size.to_le_bytes());
+    @put_size(b, size)@;
     0
 }
 
@@ -590,8 +588,8 @@ fn wasi_args_get(&mut self, a0: i32, a1: i32) -> i32 {
     let mut pb = a1 as u32 as u64;
     for item in &items {
         let bytes = item.as_bytes();
-        @MEM_MUT@[Self::wasi_span(pv, 4)].copy_from_slice(&(pb as u32).to_le_bytes());
-        pv += 4;
+        @put_ptr(pv, pb)@;
+        pv += @ptr_bytes()@;
         @MEM_MUT@[Self::wasi_span(pb, bytes.len() as u64)].copy_from_slice(bytes);
         pb += bytes.len() as u64;
         @MEM_MUT@[Self::wasi_span(pb, 1)][0] = 0;
@@ -604,12 +602,12 @@ fn wasi_args_get(&mut self, a0: i32, a1: i32) -> i32 {
 //# EnvironSizesGet
 fn wasi_environ_sizes_get(&mut self, a0: i32, a1: i32) -> i32 {
     let items: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
-    let count = items.len() as u32;
-    let size: u32 = items.iter().map(|s| s.len() as u32 + 1).sum();
+    let count = items.len();
+    let size: usize = items.iter().map(|s| s.len() + 1).sum();
     let c = a0 as u32 as usize;
-    @MEM_MUT@[Self::wasi_span(c as u64, 4)].copy_from_slice(&count.to_le_bytes());
+    @put_size(c, count)@;
     let b = a1 as u32 as usize;
-    @MEM_MUT@[Self::wasi_span(b as u64, 4)].copy_from_slice(&size.to_le_bytes());
+    @put_size(b, size)@;
     0
 }
 
@@ -621,8 +619,8 @@ fn wasi_environ_get(&mut self, a0: i32, a1: i32) -> i32 {
     let mut pb = a1 as u32 as u64;
     for item in &items {
         let bytes = item.as_bytes();
-        @MEM_MUT@[Self::wasi_span(pv, 4)].copy_from_slice(&(pb as u32).to_le_bytes());
-        pv += 4;
+        @put_ptr(pv, pb)@;
+        pv += @ptr_bytes()@;
         @MEM_MUT@[Self::wasi_span(pb, bytes.len() as u64)].copy_from_slice(bytes);
         pb += bytes.len() as u64;
         @MEM_MUT@[Self::wasi_span(pb, 1)][0] = 0;
@@ -1010,7 +1008,7 @@ fn wasi_path_readlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5
     let b = a3 as u32 as usize;
     @MEM_MUT@[Self::wasi_span(b as u64, n as u64)].copy_from_slice(&bytes[..n]);
     let w = a5 as u32 as usize;
-    @MEM_MUT@[Self::wasi_span(w as u64, 4)].copy_from_slice(&(n as u32).to_le_bytes());
+    @put_size(w, n)@;
     0
 }
 
@@ -1078,7 +1076,7 @@ fn wasi_poll_oneoff(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
         return 28;
     }
     let inp = a0 as u32 as usize;
-    let subs = @MEM@[Self::wasi_span(inp as u64, n as u64 * 48)].to_vec();
+    let subs = @MEM@[Self::wasi_span(inp as u64, (n as u64).saturating_mul(48))].to_vec();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -1130,7 +1128,7 @@ fn wasi_poll_oneoff(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
     let o = a1 as u32 as usize;
     @MEM_MUT@[Self::wasi_span(o as u64, (out.len()) as u64)].copy_from_slice(&out);
     let p = a3 as u32 as usize;
-    @MEM_MUT@[Self::wasi_span(p as u64, 4)].copy_from_slice(&(events.len() as u32).to_le_bytes());
+    @put_size(p, events.len())@;
     0
 }
 
