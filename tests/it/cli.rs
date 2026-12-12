@@ -743,3 +743,55 @@ fn fuel_flag_adds_the_budget_and_is_off_by_default() {
     assert!(!plain.contains("fuel"));
     assert!(fueled.contains("pub fn set_fuel") && fueled.contains("trap_out_of_fuel()"));
 }
+
+/// `--hot-funcs=<file>` keeps the listed functions fully optimized and marks the others cold;
+/// a line is an index or the `funcN` name a profile shows, and `#` starts a comment.
+#[test]
+fn hot_funcs_flag_marks_the_unlisted_functions_cold() {
+    let (dir, input) = write_sample_wasm("hot_funcs");
+    let list = dir.join("hot.txt");
+    std::fs::write(&list, "# the profile\nfunc1_part0\n\n").expect("write list");
+
+    let output = Command::new(wasm2rs_bin())
+        .arg(format!("--hot-funcs={}", list.display()))
+        .arg(&input)
+        .output()
+        .expect("run wasm2rs");
+
+    assert!(output.status.success(), "{output:?}");
+    let src = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(src.matches("optimize(size)").count(), 2, "{src}");
+}
+
+/// A line that is neither an index nor a `funcN` name is a usage error naming the line.
+#[test]
+fn hot_funcs_flag_rejects_a_bad_line() {
+    let (dir, input) = write_sample_wasm("hot_funcs_bad");
+    let list = dir.join("hot.txt");
+    std::fs::write(&list, "0\nfunc1_extra\n").expect("write list");
+
+    let output = Command::new(wasm2rs_bin())
+        .arg(format!("--hot-funcs={}", list.display()))
+        .arg(&input)
+        .output()
+        .expect("run wasm2rs");
+
+    assert!(!output.status.success(), "expected a nonzero exit");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("hot.txt:2"), "stderr was: {stderr}");
+}
+
+/// A list that cannot be read is a usage error too, and no source is printed.
+#[test]
+fn hot_funcs_flag_rejects_a_missing_file() {
+    let (dir, input) = write_sample_wasm("hot_funcs_missing");
+
+    let output = Command::new(wasm2rs_bin())
+        .arg(format!("--hot-funcs={}", dir.join("nope.txt").display()))
+        .arg(&input)
+        .output()
+        .expect("run wasm2rs");
+
+    assert!(!output.status.success(), "expected a nonzero exit");
+    assert!(output.stdout.is_empty());
+}

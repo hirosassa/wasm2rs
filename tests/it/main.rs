@@ -104,6 +104,7 @@ mod global_init;
 mod global_offsets;
 mod helper_naming;
 mod host_memory_access;
+mod hot_funcs;
 mod i64;
 mod imported_memory;
 mod imported_table;

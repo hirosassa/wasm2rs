@@ -374,6 +374,16 @@ pub struct TranspileOptions {
     /// keeps every element-segment function.
     pub entry_exports: Option<Vec<String>>,
 
+    /// Function indices (the `N` of `func{N}`) that stay fully optimized; every other defined
+    /// function, with the parts of its split dispatch, is emitted with
+    /// `#[cfg_attr(wasm2rs_cold_opt, optimize(size))]` so a build that sets that cfg spends
+    /// less LLVM time on it. The cfg is unset on stable, and `optimize` is an unstable
+    /// attribute: the saving needs a nightly `rustc`, `--cfg wasm2rs_cold_opt` and
+    /// `#![feature(optimize_attribute)]` in the crate root, which the generated source does not
+    /// add (it may be a module). `None` (the default) emits exactly what it did before; a
+    /// listed index that names no function is ignored. See `docs/hot-cold-split.md`.
+    pub hot_funcs: Option<Vec<u32>>,
+
     /// How many threads generate function bodies. The output is byte-identical
     /// for every value: the per-function pieces are joined in function-index
     /// order. `1` stays on the calling thread; `0` (the default) picks the
@@ -441,6 +451,7 @@ impl Default for TranspileOptions {
             typed_traps: DEFAULT_TYPED_TRAPS,
             split_dispatch: 0,
             entry_exports: None,
+            hot_funcs: None,
             jobs: 0,
             named_exports: false,
             named_imports: false,
@@ -490,6 +501,13 @@ impl TranspileOptions {
     #[must_use]
     pub fn with_split_dispatch(mut self, split_dispatch: usize) -> Self {
         self.split_dispatch = split_dispatch;
+        self
+    }
+
+    /// Set [`TranspileOptions::hot_funcs`].
+    #[must_use]
+    pub fn with_hot_funcs(mut self, hot_funcs: Option<Vec<u32>>) -> Self {
+        self.hot_funcs = hot_funcs;
         self
     }
 

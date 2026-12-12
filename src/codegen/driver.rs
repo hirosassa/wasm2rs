@@ -174,8 +174,21 @@ pub(crate) struct ModuleCtx<'a> {
     /// into `ceil(arms / split_dispatch)` sibling part functions over a shared
     /// state struct. `0` (the default) keeps each flattened function whole.
     pub(crate) split_dispatch: usize,
+    /// The functions that keep full optimization (see `TranspileOptions::hot_funcs`);
+    /// `None` marks none of them cold.
+    pub(crate) hot_funcs: Option<HashSet<u32>>,
 }
 impl ModuleCtx<'_> {
+    /// The attributes of function `index` beyond the lint suppression: [`COLD_OPT_ATTRS`] when
+    /// it is left out of `TranspileOptions::hot_funcs`, none otherwise.
+    pub(crate) fn cold_attrs(&self, index: usize) -> &'static [&'static str] {
+        let cold = self
+            .hot_funcs
+            .as_ref()
+            .is_some_and(|hot| !u32::try_from(index).is_ok_and(|index| hot.contains(&index)));
+        if cold { &COLD_OPT_ATTRS } else { &[] }
+    }
+
     /// Every concrete struct/array type index whose declared supertype chain
     /// reaches `target` (including `target` itself when it is a struct/array),
     /// ascending; empty for an unknown `target`.
@@ -677,6 +690,11 @@ pub(crate) fn build_ctx<'a>(
         typed_traps: parts.opts.typed_traps,
         reentrant_imports: parts.reentrant_imports,
         split_dispatch: parts.opts.split_dispatch,
+        hot_funcs: parts
+            .opts
+            .hot_funcs
+            .as_ref()
+            .map(|funcs| funcs.iter().copied().collect()),
     };
     let mut ctx = ctx;
     if let Some(guest_targets) = &guest_targets {

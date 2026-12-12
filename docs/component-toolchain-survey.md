@@ -136,6 +136,8 @@ workload, so the shorter build wins. Use `--split-dispatch=0` when execution spe
 calls between parts and LLVM optimizing per part; this was not isolated. Caveats: only a plain
 `fib` and an integer loop, one machine, and no JS comparison because unsplit JS never finishes.
 
+Further LLVM-time cut with a profile (`--hot-funcs`, nightly only; Python -43%, JS -38%, peak RSS unchanged): see [hot-cold-split.md](hot-cold-split.md) (#494).
+
 ### G1. `wasip2_serve` refused handlers exported at a newer patch version (F)
 
 Real toolchains export `wasi:http/incoming-handler` at the version of their WASI bindings (the

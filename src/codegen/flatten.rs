@@ -184,6 +184,8 @@ pub(crate) struct SplitPlan {
     /// Whether the function is a `&mut self` method (its parts take `&mut self`
     /// and the state struct lives at module scope) or a free function.
     pub(crate) is_method: bool,
+    /// Attributes of every part function (see [`ModuleCtx::cold_attrs`]).
+    pub(crate) attrs: &'static [&'static str],
     /// The function parameters as `(local index, Rust type)`; each becomes a
     /// state-struct field `l{index}` the driver initialises from its argument.
     pub(crate) params: Vec<(usize, String)>,
@@ -847,6 +849,7 @@ impl Flattener {
             if !plan.is_method {
                 siblings.push(ALLOW.to_string());
             }
+            siblings.extend(plan.attrs.iter().map(|attr| (*attr).to_string()));
             siblings.push(format!(
                 "fn func{}_part{k}({self_param}st: &mut {sname}) -> Option<{ret}> {{",
                 plan.func_index

@@ -534,6 +534,7 @@ impl<'a> super::FuncGen<'a> {
         if !ctx.is_method {
             lines.push(ALLOW.to_string());
         }
+        lines.extend(ctx.cold_attrs(index).iter().map(|attr| (*attr).to_string()));
         if tc_body {
             lines.push(format!("pub fn func{index}({plain_params}){ret} {{"));
             lines.push("    let mut __tc = Tc::new();".to_string());
@@ -685,6 +686,7 @@ impl<'a> super::FuncGen<'a> {
                 max_arms: self.ctx.split_dispatch,
                 func_index: index,
                 is_method: self.ctx.is_method,
+                attrs: self.ctx.cold_attrs(index),
                 params: params
                     .iter()
                     .enumerate()
@@ -735,6 +737,11 @@ impl<'a> super::FuncGen<'a> {
         if !self.ctx.is_method {
             out.push_str(line_prefix);
             out.push_str(ALLOW);
+            out.push('\n');
+        }
+        for attr in self.ctx.cold_attrs(index) {
+            out.push_str(line_prefix);
+            out.push_str(attr);
             out.push('\n');
         }
         out.push_str(line_prefix);
