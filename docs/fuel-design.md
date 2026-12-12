@@ -121,5 +121,7 @@ byte for byte).
 
 - A module that has no state otherwise becomes stateful when `--fuel` is on (the field
   lives on the `Instance`).
-- Continuation step functions carry no entry charge; their loops are still charged.
+- Continuation step functions carry no entry charge (their bodies are not the functions
+  this charge is emitted for), so a module using stack-switching is not covered by the
+  tests here; treat fuel as unsupported there.
 - `fuel`, `set_fuel` and `add_fuel` are reserved names for `--named-exports`.
