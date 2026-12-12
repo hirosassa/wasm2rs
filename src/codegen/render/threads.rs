@@ -98,6 +98,12 @@ fn spawn_thread_lines(
     if layout.wasi_preopen {
         lines.push("    let preopen = self.wasi_preopen.clone();".to_string());
     }
+    if layout.fuel {
+        // Distributed, not copied: the child's share leaves the parent's budget, so
+        // spawning cannot raise the total the host granted.
+        lines.push("    let child_fuel = self.fuel / 2;".to_string());
+        lines.push("    self.fuel -= child_fuel;".to_string());
+    }
     lines.push("    let started = std::thread::Builder::new().spawn(move || {".to_string());
     lines.push(if layout.has_imports {
         "        let mut t = Self::with_memory(mem, imports);".to_string()
@@ -105,6 +111,9 @@ fn spawn_thread_lines(
         "        let mut t = Self::with_memory(mem);".to_string()
     });
     lines.push("        t.wasi_tid = tids;".to_string());
+    if layout.fuel {
+        lines.push("        t.fuel = child_fuel;".to_string());
+    }
     if layout.wasi_files {
         lines.push("        t.wasi_fds = fds;".to_string());
     }

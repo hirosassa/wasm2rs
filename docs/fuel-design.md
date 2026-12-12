@@ -99,3 +99,27 @@ is left to a follow-up.
 On the stateful `Instance` (only with fuel on): `set_fuel(u64)`, `add_fuel(u64)` (refill,
 saturating), `fuel() -> u64`. The default is `u64::MAX` (effectively unlimited) so
 `Instance::new()` runs until the host sets a budget.
+
+## Measured overhead of the implementation
+
+`--fuel` against the same module without it, `--no-typed-traps`, `rustc -O`, Apple M4
+Max, median of 7 runs (the workloads of `benches/memory/` plus a recursive `fib(40)`):
+
+| workload | off (ms) | `--fuel` (ms) | ratio |
+|---|---|---|---|
+| hash | 963.8 | 988.4 | 1.026 |
+| matmul | 1032.8 | 1149.7 | 1.113 |
+| random | 841.9 | 846.4 | 1.005 |
+| divrem | 173.7 | 179.4 | 1.033 |
+| fib (call-bound) | 171.7 | 359.8 | 2.096 |
+
+Loop-bound code pays 0.5-11%; the worst case is code that is nothing but calls. Without
+`--fuel` there is no cost and no trace in the output (`tests/it/fuel.rs` pins the output
+byte for byte).
+
+## Implementation notes
+
+- A module that has no state otherwise becomes stateful when `--fuel` is on (the field
+  lives on the `Instance`).
+- Continuation step functions carry no entry charge; their loops are still charged.
+- `fuel`, `set_fuel` and `add_fuel` are reserved names for `--named-exports`.

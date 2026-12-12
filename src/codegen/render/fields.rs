@@ -159,6 +159,9 @@ pub(super) fn instance_field_lines(
     if ctx.uses_extern_box {
         lines.push("    extern_box: Vec<GcRef>,".to_string());
     }
+    if ctx.fuel {
+        lines.push("    fuel: u64,".to_string());
+    }
     // The continuation handle table: a `cont.new` stores a fresh resumable
     // object in a free slot and returns a generation-tagged handle to it; a slot
     // whose continuation has run to completion (one-shot, consumed on return) is

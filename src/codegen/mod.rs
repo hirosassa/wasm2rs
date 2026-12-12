@@ -213,6 +213,8 @@ pub(crate) enum Rt {
     /// The out-of-line trap of `cont.new` once the handle table is full (typed traps
     /// only).
     TrapContinuationTableExhausted,
+    /// The out-of-line `all fuel consumed` trap of `TranspileOptions::fuel`.
+    TrapOutOfFuel,
     /// Explicit-check integer division/remainder (typed traps only): they replace
     /// Rust's `/` and `%`, whose built-in panics cannot carry a typed payload.
     I32DivS,

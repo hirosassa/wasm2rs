@@ -68,6 +68,7 @@ fn run(name: &str, wat: &str, main_body: &str) {
         };
         let helper = format!(
             r#"
+#[allow(dead_code)]
 fn expect_out_of_fuel<R>(f: impl FnOnce() -> R) {{
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {{}}));
@@ -145,4 +146,69 @@ fn refilling_resumes_a_fresh_call_and_add_saturates() {
          m.add_fuel(10);
          assert_eq!(m.fuel(), u64::MAX);",
     );
+}
+
+const SPAWN_MODULE: &str = r#"(module
+    (import "env" "memory" (memory 1 1 shared))
+    (import "wasi" "thread-spawn" (func $spawn (param i32) (result i32)))
+    (func (export "wasi_thread_start") (param i32 i32)
+      i32.const 0
+      i32.const 1
+      i32.atomic.store
+      i32.const 0
+      i32.const 1
+      memory.atomic.notify
+      drop)
+    (func (export "run") (result i32)
+      i32.const 0
+      call $spawn
+      drop
+      i32.const 0
+      i32.const 0
+      i64.const 5000000000
+      memory.atomic.wait32))"#;
+
+fn spawn_program(wat: &str, main_body: &str) -> String {
+    let wasm = wat::parse_str(wat).expect("valid wat");
+    let generated = wasm2rs::transpile_with_options(
+        &wasm,
+        &TranspileOptions::default()
+            .with_fuel(true)
+            .with_named_exports(true),
+    )
+    .expect("transpile ok");
+    format!("{generated}\nfn main() {{\n{main_body}\n}}\n")
+}
+
+#[test]
+fn a_spawned_thread_takes_half_of_the_parents_budget_instead_of_a_copy() {
+    // `run` charges 1 on entry (999 left), then the child takes 999 / 2 = 499 and the
+    // parent keeps 500: the total never exceeds what the host granted.
+    let program = spawn_program(
+        SPAWN_MODULE,
+        "let mut m = Instance::new(SharedMemory::new(65536));
+         m.set_fuel(1000);
+         m.run();
+         assert_eq!(m.fuel(), 500);",
+    );
+    let bin = common::build("fuel_spawn_split", &program);
+    assert!(Command::new(&bin).status().expect("run").success());
+}
+
+#[test]
+fn a_spinning_child_runs_out_of_its_share_and_ends_the_process() {
+    let wat = SPAWN_MODULE.replace(
+        "i32.const 0\n      i32.const 1\n      i32.atomic.store",
+        "(loop $l (br $l))\n      i32.const 0\n      i32.const 1\n      i32.atomic.store",
+    );
+    let program = spawn_program(
+        &wat,
+        "let mut m = Instance::new(SharedMemory::new(65536));
+         m.set_fuel(10_000);
+         m.run();",
+    );
+    let bin = common::build("fuel_spawn_spin", &program);
+    let out = Command::new(&bin).output().expect("run");
+    assert_eq!(out.status.code(), Some(134), "child must trap, not hang");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("all fuel consumed"));
 }

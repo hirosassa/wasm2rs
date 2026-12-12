@@ -46,6 +46,7 @@ pub(super) fn rt_name(rt: Rt) -> &'static str {
         Rt::TrapConsumedContinuation => "trap_consumed_continuation",
         Rt::TrapUnhandledSuspendTag => "trap_unhandled_suspend_tag",
         Rt::TrapContinuationTableExhausted => "trap_continuation_table_exhausted",
+        Rt::TrapOutOfFuel => "trap_out_of_fuel",
         Rt::I32DivS => "i32_div_s",
         Rt::I32DivU => "i32_div_u",
         Rt::I32RemS => "i32_rem_s",
@@ -64,7 +65,7 @@ pub(super) fn is_rt_name(name: &str) -> bool {
 
 /// All runtime helpers (free functions and support types), in a deterministic
 /// emission order.
-const RT_ORDER: [Rt; 49] = [
+const RT_ORDER: [Rt; 50] = [
     Rt::TrapType,
     Rt::DelegateExc,
     Rt::CallDepth,
@@ -86,6 +87,7 @@ const RT_ORDER: [Rt; 49] = [
     Rt::TrapConsumedContinuation,
     Rt::TrapUnhandledSuspendTag,
     Rt::TrapContinuationTableExhausted,
+    Rt::TrapOutOfFuel,
     Rt::I32DivS,
     Rt::I32DivU,
     Rt::I32RemS,
@@ -207,6 +209,7 @@ fn typed_trap_variants(used: &HashSet<Rt>, typed: bool) -> Vec<TrapVariant> {
             Rt::TrapContinuationTableExhausted,
             TrapVariant::ContinuationTableExhausted,
         ),
+        (Rt::TrapOutOfFuel, TrapVariant::OutOfFuel),
     ]
     .into_iter()
     .filter(|(rt, _)| used.contains(rt))
@@ -258,6 +261,7 @@ enum TrapVariant {
     ConsumedContinuation,
     UnhandledSuspendTag,
     ContinuationTableExhausted,
+    OutOfFuel,
 }
 
 impl TrapVariant {
@@ -280,6 +284,7 @@ impl TrapVariant {
             TrapVariant::ConsumedContinuation => "ConsumedContinuation",
             TrapVariant::UnhandledSuspendTag => "UnhandledSuspendTag",
             TrapVariant::ContinuationTableExhausted => "ContinuationTableExhausted",
+            TrapVariant::OutOfFuel => "OutOfFuel",
         }
     }
 
@@ -303,6 +308,7 @@ impl TrapVariant {
             TrapVariant::ConsumedContinuation => "consumed continuation",
             TrapVariant::UnhandledSuspendTag => "unhandled continuation suspend tag",
             TrapVariant::ContinuationTableExhausted => "continuation table exhausted",
+            TrapVariant::OutOfFuel => "all fuel consumed",
         }
     }
 }
@@ -430,6 +436,7 @@ fn rt_lines(rt: Rt, typed: bool, variants: &[TrapVariant]) -> Vec<String> {
             TrapVariant::ContinuationTableExhausted,
             typed,
         ),
+        Rt::TrapOutOfFuel => trap_fn_lines("trap_out_of_fuel", TrapVariant::OutOfFuel, typed),
         Rt::I32DivS => div_rem_lines("i32_div_s", "i32", DivRem::DivS),
         Rt::I32DivU => div_rem_lines("i32_div_u", "i32", DivRem::DivU),
         Rt::I32RemS => div_rem_lines("i32_rem_s", "i32", DivRem::RemS),
@@ -750,6 +757,7 @@ mod tests {
                 TrapVariant::ContinuationTableExhausted,
                 "continuation table exhausted",
             ),
+            (TrapVariant::OutOfFuel, "all fuel consumed"),
         ];
         for (variant, text) in cases {
             assert_eq!(variant.message(), text);

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `--fuel` / `TranspileOptions::fuel` (#495): an opt-in instruction budget. Each defined function entry and loop iteration consumes one unit of a `u64` on the `Instance`; running out traps with `Wasm2RsTrap::OutOfFuel` (`all fuel consumed`). The `Instance` gains `set_fuel`, `add_fuel` and `fuel`. A wasi-threads child takes half of its parent's remaining budget. Off by default, with byte-identical output. Design and overhead in `docs/fuel-design.md`; epoch-style interruption is designed there but not implemented.
 - The native WASI preview1 shims now serve a memory64 module (#451). A `wasi_snapshot_preview1` import typed with `i64` for every guest address and `size_t` (the wasm64 C ABI, e.g. `fd_write (i32 i64 i64 i64)`) is generated natively instead of falling to the host trait. In such a module an `iovec` is 16 bytes (`{ buf: u64, buf_len: u64 }`), a `size_t` out-parameter (`nwritten`, `argc`, `bufused`, `nevents`, ...) is 8 bytes, `argv`/`environ` hold 8-byte pointers, and `fd_prestat_get` writes a 16-byte `prestat`; addresses are not truncated to 32 bits, so one above 4 GiB is a real address. Fixed-width values (descriptors, flags, offsets, timestamps, `dirent`, `filestat`) are unchanged. An import typed for the other width than the module's memory (`i32` pointers over a 64-bit memory, or the reverse) still goes to the host trait. A memory32 module behaves as before.
 
 ### Changed
