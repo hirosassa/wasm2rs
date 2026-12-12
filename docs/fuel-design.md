@@ -102,6 +102,13 @@ when `epoch >= deadline`, like Wasmtime's epoch interruption.
   deadline. Unlike fuel, nothing is consumed, so copying cannot multiply a budget: every
   thread sees the same clock and the same limit, and one bump interrupts all of them. A
   child that traps ends the process, as for every child trap.
+- The deadline is a snapshot per thread: a child copies it at spawn, so a later
+  `set_epoch_deadline` on the parent does not reach running children (the epoch is the
+  shared part; raise the deadline before spawning, or bump less). The deadline is
+  absolute, so a reused instance should set `epoch().load(Relaxed) + n`.
+- **Start function**: `Instance::new` runs the start function and active segment copies
+  before the host can set a deadline (or fuel), so neither limit covers instantiation.
+  A host that must bound a hostile start function runs `new` on a thread it can abandon.
 - **With fuel**: independent and combinable. A checkpoint runs the fuel check first and
   the epoch check second, so a function out of both reports `OutOfFuel`. Neither option
   changes the other's counter or API.

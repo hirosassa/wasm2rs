@@ -52,7 +52,7 @@ pub(crate) use self::const_expr::{
     const_int_value,
 };
 pub(crate) use self::export_names::{
-    EPOCH_API, FUEL_API, assign as assign_export_names, assign_import_names, interface_ident,
+    assign as assign_export_names, assign_import_names, host_api_names, interface_ident,
     plain_ident,
 };
 pub(crate) use self::info::{
