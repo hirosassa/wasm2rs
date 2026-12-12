@@ -681,6 +681,14 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
 
     fn finish(mut self, type_rel: codegen::TypeRel) -> Result<ModuleIr<'a>, TranspileError> {
         self.resolve_table_inits()?;
+        // A WASI import is recognised on either pointer width; only now is the
+        // module's width known. One typed for the other width goes to the host.
+        let wide = self.memories.first().is_some_and(|m| m.memory64);
+        for im in &mut self.imports {
+            im.wasi = im
+                .wasi
+                .filter(|w| w.signature_fits(&im.params, &im.results, wide));
+        }
         let type_sigs = self
             .types
             .signatures

@@ -229,6 +229,7 @@ pub(super) fn render_module_head(
         parts.imports,
         &layout,
         ctx.memory.shared,
+        parts.memories.first().is_some_and(|m| m.memory64),
         typed_trap_type,
     ));
     inner.extend(helper_method_lines(
