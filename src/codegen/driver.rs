@@ -274,13 +274,13 @@ impl ModuleCtx<'_> {
     }
 
     /// Whether the defined function at full index `fidx` runs a checkpoint (fuel
-    /// charge, epoch check) on entry. One with no loop and no call executes a bounded
+    /// charge, epoch check) on entry. One with no loop, no call and no `resume` executes a bounded
     /// number of steps and is always reached through a call that is itself charged
     /// (or from the host), so skipping it cannot let an execution run unbounded.
     pub(crate) fn has_entry_checkpoint(&self, fidx: usize) -> bool {
         fidx.checked_sub(self.imports.len())
             .and_then(|d| self.func_facts.get(d))
-            .is_none_or(|f| f.has_loop_or_call)
+            .is_none_or(|f| f.needs_entry_checkpoint)
     }
 
     /// Whether the defined function at full index `fidx` carries the call-depth

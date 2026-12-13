@@ -174,8 +174,8 @@ checkpoints are:
   checkpoint callee frame is charged once, whereas the same call chain in ordinary
   functions is charged once per function. A trap here leaves the continuation parked, so it
   can be resumed after a refuel;
-- one charge per trip of the `'drive` trampoline of `resume ... (on $t switch)`, since
-  two continuations that switch back and forth otherwise bypass every entry;
+- the `'drive` trampoline of `resume ... (on $t switch)` needs none of its own: each trip
+  calls `cont_step`, so two continuations that switch back and forth pay one unit per hop;
 - an ordinary function with a `resume`/`switch` counts as having a call (it runs guest
   code), so the leaf rule above does not skip it. Without this, `f -> resume -> step -> f`
   would be an unmetered cycle.
@@ -183,8 +183,14 @@ checkpoints are:
 **A continuation that traps is not resumable.** An unwind out of a step function (an
 out-of-fuel or epoch trap at a loop header inside it, or any other trap) drops the object
 that `cont_step` had taken out of its slot, so a later resume of that handle traps as a
-consumed continuation. The same holds for every other trap, fuel or not. Only a trap at
-the `cont_step` entry charge leaves the continuation intact. Tests: `tests/it/fuel.rs`,
+consumed continuation. With `--fuel`/`--epoch` `cont_step` catches the unwind, frees the
+slot (so repeated traps cannot exhaust the continuation table) and re-raises it. Only a
+trap at the `cont_step` entry charge leaves the continuation intact and resumable.
+
+The argument above depends on two restrictions the transpiler enforces today: a step
+function never contains `resume` (or `try`/`return_call` across a continuation), and the
+chain of `checkpoint_callee` frames a step re-drives is acyclic (so its length is at most
+the number of step functions). Lifting either needs checkpoints in the step functions. Tests: `tests/it/fuel.rs`,
 `tests/it/epoch.rs`.
 
 ## Blocking host calls

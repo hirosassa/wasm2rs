@@ -421,3 +421,44 @@ fn skipping_leaf_entries_keeps_every_other_call_and_iteration_charged() {
          assert_eq!(m.fuel(), 0);",
     );
 }
+
+/// A generator parked in a global between calls: `start` runs it to its first yield,
+/// `next` resumes it (yielding 1, then 2, then returning 3).
+const CONT_PARKED: &str = r#"(module
+    (elem declare func $gen)
+    (type $ft (func (result i32)))
+    (type $ct (cont $ft))
+    (tag $y (param i32))
+    (global $k (mut (ref null $ct)) (ref.null $ct))
+    (func $gen (result i32)
+      i32.const 1 suspend $y
+      i32.const 2 suspend $y
+      i32.const 3)
+    (func $step (result i32)
+      (block $on (result i32 (ref $ct))
+        global.get $k resume $ct (on $y $on)
+        return)
+      global.set $k)
+    (func (export "start") (result i32)
+      ref.func $gen cont.new $ct global.set $k
+      call $step)
+    (func (export "next") (result i32) call $step))"#;
+
+#[test]
+fn a_trap_at_the_resume_entry_leaves_the_continuation_resumable_after_a_refuel() {
+    run(
+        "fuel_cont_refuel",
+        CONT_PARKED,
+        "let mut m = Instance::new();
+         assert_eq!(m.start(), 1);
+         // `next` and `$step` pay one unit each on entry; the continuation's step is the
+         // third, so a budget of 2 runs dry exactly there.
+         m.set_fuel(3);
+         assert_eq!(m.next(), 2);
+         assert_eq!(m.fuel(), 0);
+         m.set_fuel(2);
+         expect_out_of_fuel(|| m.next());
+         m.add_fuel(10);
+         assert_eq!(m.next(), 3);",
+    );
+}

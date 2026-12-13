@@ -302,8 +302,9 @@ pub struct TranspileOptions {
     pub call_depth_limit: Option<u32>,
 
     /// Opt-in instruction budget ("fuel"). Each loop iteration and each entry of a
-    /// defined function that has a loop or a call (a leaf is not charged) consumes one unit from a `u64` on the `Instance`; running
-    /// out raises the `OutOfFuel` trap (typed under `typed_traps`). The `Instance`
+    /// defined function that has a loop or a call (a leaf is not charged) consumes
+    /// one unit from a `u64` on the `Instance`, as does each resume step of a
+    /// continuation (once per drive, not per frame); running out raises the `OutOfFuel` trap (typed under `typed_traps`). The `Instance`
     /// gains `set_fuel`, `add_fuel` (saturating) and `fuel`, and starts with
     /// `u64::MAX`. Fuel counts checkpoints, not exact wasm instructions. A
     /// stateless module becomes stateful. `false` (the default) emits nothing, so
@@ -318,8 +319,8 @@ pub struct TranspileOptions {
     /// `epoch_deadline`; the deadline starts at `u64::MAX` (never). A `wasi-threads` thread
     /// shares the counter and copies the deadline, so one bump interrupts all of them.
     /// Independent of [`fuel`](Self::fuel); a stateless module becomes stateful; a module
-    /// with stack-switching continuations is checked at every resume step too. `false` (the default) emits nothing,
-    /// so existing output is unchanged. See `docs/fuel-design.md`.
+    /// with stack-switching continuations is checked at every resume step too. `false`
+    /// (the default) emits nothing, so existing output is unchanged. See `docs/fuel-design.md`.
     pub epoch: bool,
 
     /// Raise the traps of the runtime helpers as a typed payload instead of a message

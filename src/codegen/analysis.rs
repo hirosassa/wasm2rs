@@ -130,10 +130,11 @@ pub(crate) struct FuncFacts {
     /// Whether its body contains a `return_call`/`return_call_indirect`/
     /// `return_call_ref`.
     pub(crate) has_tail_call: bool,
-    /// Whether its body contains a `loop`, or any call (`call`, `call_indirect`,
-    /// `call_ref`, and the `return_` forms). A function with neither runs a bounded
-    /// number of steps, so the fuel budget need not charge its entry.
-    pub(crate) has_loop_or_call: bool,
+    /// Whether its body can run unbounded guest code: it contains a `loop`, a call
+    /// (`call`, `call_indirect`, `call_ref`, and the `return_` forms) or a `resume`/
+    /// `switch`. A function with none of them runs a bounded number of steps, so the
+    /// fuel/epoch checkpoint at its entry can be skipped.
+    pub(crate) needs_entry_checkpoint: bool,
 }
 
 /// A per-function flag for each local index, a dense replacement for a
@@ -410,7 +411,7 @@ pub(crate) fn scan_bodies(
             has_tail_call: f.has_tail_call,
             // `calls` and `indirect_types` cover every call form, tail calls included. A
             // `resume` (or `switch`) runs guest code like a call does.
-            has_loop_or_call: f.has_loop
+            needs_entry_checkpoint: f.has_loop
                 || f.resumes
                 || !f.calls.is_empty()
                 || !f.indirect_types.is_empty(),
