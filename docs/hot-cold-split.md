@@ -73,7 +73,8 @@ language, the hot list from one `sample` of the `opt-level=0` build (Python 26 f
 
 **Peak RSS does not move**, so a build that is out of memory stays out of memory. The memory is
 in `rustc` itself (MIR, LLVM IR for the whole crate), not in the optimizer; that is a different
-problem (very large functions and one huge crate) and is left to a follow-up issue.
+problem (very large functions and one huge crate), measured in [rustc-memory.md](rustc-memory.md)
+(#499).
 
 ## Design
 

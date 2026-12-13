@@ -68,6 +68,7 @@ mod analysis;
 mod driver;
 mod flatten;
 mod ir;
+mod outline;
 mod reach;
 
 pub(crate) use self::analysis::*;

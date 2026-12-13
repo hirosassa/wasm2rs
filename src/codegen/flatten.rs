@@ -332,6 +332,9 @@ impl Flattener {
                         worklist.push((region.body, inner, cont));
                         state = cont;
                     }
+                    Node::Outlined(_) => {
+                        unreachable!("the outline pass runs after flattening is ruled out")
+                    }
                     Node::Try(t) => {
                         // A `try` keeps [`can_flatten`] from choosing this path,
                         // so this is unreachable in practice; render it to text
@@ -555,6 +558,9 @@ impl Flattener {
                 }
                 Node::Region(region) => self.render_structured_region(region, depth, out),
                 Node::Try(_) => unreachable!("is_structurable_loop rejects `try` subtrees"),
+                Node::Outlined(_) => {
+                    unreachable!("the outline pass runs after flattening is ruled out")
+                }
                 // The continuation flattener disables structured loops, so a
                 // `suspend`/checkpoint never renders through this structured path.
                 Node::Suspend { .. } => {

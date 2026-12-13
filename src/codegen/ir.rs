@@ -203,6 +203,30 @@ pub(crate) enum Node {
         payload: String,
         save: String,
     },
+    /// A run of sibling statements moved into an immediately-called closure (see
+    /// [`TranspileOptions::outline`](crate::TranspileOptions::outline)). Only produced by
+    /// the [`outline`](super::outline) pass on the nested rendering path.
+    Outlined(Box<OutlinedNode>),
+}
+/// A closure holding a run of statements of a large function body.
+pub(crate) struct OutlinedNode {
+    /// The statements, with every branch that leaves the closure already turned into a
+    /// `return Ok(code);` and every function `return X;` into `return Err(X);`.
+    pub(crate) body: Vec<Node>,
+    /// The branches that leave the closure; the code of `exits[i]` is `i + 1`.
+    pub(crate) exits: Vec<Exit>,
+    /// The function's result type when the body can `return` from the function.
+    pub(crate) ret: Option<String>,
+    /// This closure sits inside another one, so a `return` it passes back goes on as `Err`.
+    pub(crate) ret_nested: bool,
+}
+/// A branch out of an [`OutlinedNode`].
+pub(crate) struct Exit {
+    pub(crate) label: usize,
+    pub(crate) is_loop: bool,
+    /// Set when the label is outside the enclosing closure too: the branch is passed on as
+    /// `return Ok(code)` of that closure.
+    pub(crate) via: Option<u32>,
 }
 /// A finished `try` region: the protected body plus its catch handlers.
 pub(crate) struct TryRegionNode {
@@ -228,6 +252,9 @@ pub(crate) struct BrArm {
     pub(crate) label: usize,
     pub(crate) is_loop: bool,
     pub(crate) assigns: Vec<(String, String)>,
+    /// Inside an outlined closure, an arm to a label outside it returns this exit code
+    /// instead of branching.
+    pub(crate) exit: Option<u32>,
 }
 impl BrArm {
     pub(crate) fn keyword(&self) -> &'static str {
@@ -293,6 +320,7 @@ pub(crate) fn render_nodes_into(
             Node::Checkpoint { .. } => {
                 unreachable!("checkpoint node outside the continuation flattener")
             }
+            Node::Outlined(outlined) => render_outlined_into(*outlined, depth, line_prefix, out),
             Node::Switch { .. } => {
                 unreachable!("`switch` node outside the continuation flattener")
             }
@@ -383,18 +411,19 @@ pub(crate) fn render_br_table_nested(
     for arm in arms {
         let keyword = arm.keyword();
         let label = arm.label;
+        let jump = match arm.exit {
+            Some(code) => format!("return Ok({code})"),
+            None => format!("{keyword} 'l{label}"),
+        };
         let line = if arm.assigns.is_empty() {
-            format!("    {} => {keyword} 'l{label},", arm.pattern)
+            format!("    {} => {jump},", arm.pattern)
         } else {
             let assigns: String = arm
                 .assigns
                 .iter()
                 .map(|(var, value)| format!("{var} = {value}; "))
                 .collect();
-            format!(
-                "    {} => {{ {assigns}{keyword} 'l{label}; }},",
-                arm.pattern
-            )
+            format!("    {} => {{ {assigns}{jump}; }},", arm.pattern)
         };
         push_body_line(out, &line, depth, line_prefix);
     }
@@ -482,6 +511,64 @@ pub(crate) fn render_region_into(
     } else {
         render_inner(out, body, els);
     }
+}
+/// Render an outlined run as `let () = (|| { … })();`, or, when a branch or a `return` leaves it,
+/// as a closure yielding `Ok(code)` (`0` = fell through) or `Err(result)` followed by a `match`
+/// that carries the branch out. The lint attribute is for the code after a `return`/trap that
+/// ends the closure.
+fn render_outlined_into(node: OutlinedNode, depth: usize, line_prefix: &str, out: &mut String) {
+    let OutlinedNode {
+        body,
+        exits,
+        ret,
+        ret_nested,
+    } = node;
+    if exits.is_empty() && ret.is_none() {
+        push_body_line(
+            out,
+            "#[allow(unreachable_code)] let () = (|| {",
+            depth,
+            line_prefix,
+        );
+        render_nodes_into(body, depth + 1, line_prefix, out);
+        push_body_line(out, "})();", depth, line_prefix);
+        return;
+    }
+    let err_ty = ret.as_deref().unwrap_or("()");
+    push_body_line(
+        out,
+        &format!("#[allow(unreachable_code)] let __o = (|| -> Result<u32, {err_ty}> {{"),
+        depth,
+        line_prefix,
+    );
+    render_nodes_into(body, depth + 1, line_prefix, out);
+    push_body_line(out, "    Ok(0)", depth, line_prefix);
+    push_body_line(out, "})();", depth, line_prefix);
+    push_body_line(out, "match __o {", depth, line_prefix);
+    push_body_line(out, "    Ok(0) => {}", depth, line_prefix);
+    for (i, exit) in exits.iter().enumerate() {
+        let code = i.saturating_add(1);
+        let jump = match exit.via {
+            Some(up) => format!("return Ok({up})"),
+            None if exit.is_loop => format!("continue 'l{}", exit.label),
+            None => format!("break 'l{}", exit.label),
+        };
+        push_body_line(
+            out,
+            &format!("    Ok({code}) => {jump},"),
+            depth,
+            line_prefix,
+        );
+    }
+    push_body_line(out, "    Ok(_) => {}", depth, line_prefix);
+    let err_arm = match (&ret, ret_nested) {
+        (None, _) => "Err(_) => {}",
+        (Some(_), true) => "Err(__r) => return Err(__r),",
+        (Some(_), false) => "Err(__r) => return __r,",
+    };
+    push_body_line(out, &format!("    {err_arm}"), depth, line_prefix);
+    // the `;` keeps a `match` at the end of a body from being taken for its tail value
+    push_body_line(out, "};", depth, line_prefix);
 }
 /// Render a `try` region as a `catch_unwind` over the protected body followed by
 /// a landing pad that dispatches on the caught exception's tag. A thrown wasm
@@ -677,6 +764,7 @@ pub(crate) fn estimate_body_len(nodes: &[Node]) -> usize {
                     // The `catch_unwind`/landing-pad scaffolding.
                     + 160
             }
+            Node::Outlined(o) => estimate_body_len(&o.body) + 64 + o.exits.len() * 32,
             Node::Suspend { payload, save, .. } => payload.len() + save.len() + 48,
             Node::Checkpoint { save, .. } => save.len() + 160,
             Node::Switch {
@@ -708,7 +796,7 @@ pub(crate) fn can_flatten(nodes: &[Node]) -> bool {
             // A `try` region relies on Rust's `catch_unwind` scaffolding, which
             // has no flat-dispatch lowering, so a body containing one stays
             // nested.
-            if matches!(node, Node::Try(_)) {
+            if matches!(node, Node::Try(_) | Node::Outlined(_)) {
                 return false;
             }
             let Node::Region(region) = node else { continue };

@@ -128,6 +128,7 @@ mod multivalue;
 mod named_exports;
 mod named_imports;
 mod nan_rounding;
+mod outline;
 mod parallel_codegen;
 mod passive;
 mod programs;

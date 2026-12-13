@@ -374,6 +374,18 @@ pub struct TranspileOptions {
     /// `ComponentOptions` built with its own `transpile` field gets only what that field says.
     pub split_dispatch: usize,
 
+    /// Move runs of sibling statements of a function body longer than this many lines into
+    /// immediately-called closures of about this size, so `rustc` borrow-checks several small
+    /// bodies instead of one whose dataflow state grows with locals times basic blocks: a single
+    /// 25 000-line function made up 2.3 of the 8.9 GB peak of `rustc` on the Python component.
+    /// A run is outlined only when it declares nothing the code after it uses; a branch out of
+    /// it, and a `return`, are passed back through the closure's result. Applies to bodies
+    /// emitted as nested Rust (not to flattened dispatches, whose arms are already split by
+    /// [`split_dispatch`](TranspileOptions::split_dispatch)), and not to functions with tail
+    /// calls or a `try`. `0` (the default) emits exactly what it did before. See
+    /// `docs/rustc-memory.md`.
+    pub outline: usize,
+
     /// Emit only the functions reachable from these exported functions, plus the
     /// start function and the entry points the generated code itself calls
     /// (`wasi_thread_start` and the emscripten thread start-up exports).
@@ -463,6 +475,7 @@ impl Default for TranspileOptions {
             epoch: false,
             typed_traps: DEFAULT_TYPED_TRAPS,
             split_dispatch: 0,
+            outline: 0,
             entry_exports: None,
             hot_funcs: None,
             jobs: 0,
@@ -514,6 +527,13 @@ impl TranspileOptions {
     #[must_use]
     pub fn with_epoch(mut self, epoch: bool) -> Self {
         self.epoch = epoch;
+        self
+    }
+
+    /// Set [`TranspileOptions::outline`].
+    #[must_use]
+    pub fn with_outline(mut self, outline: usize) -> Self {
+        self.outline = outline;
         self
     }
 
