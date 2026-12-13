@@ -318,7 +318,7 @@ pub struct TranspileOptions {
     /// `epoch_deadline`; the deadline starts at `u64::MAX` (never). A `wasi-threads` thread
     /// shares the counter and copies the deadline, so one bump interrupts all of them.
     /// Independent of [`fuel`](Self::fuel); a stateless module becomes stateful; a module
-    /// with stack-switching continuations is refused. `false` (the default) emits nothing,
+    /// with stack-switching continuations is checked at every resume step too. `false` (the default) emits nothing,
     /// so existing output is unchanged. See `docs/fuel-design.md`.
     pub epoch: bool,
 

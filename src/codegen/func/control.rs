@@ -577,6 +577,14 @@ impl<'a> super::FuncGen<'a> {
         if has_switch {
             self.line(format!("let mut {cur_var}: u32 = {handle_var};"));
             self.line("'drive: loop {");
+            // Switching between continuations goes around this loop without passing
+            // a function entry, so each trip is a checkpoint of its own.
+            if self.ctx.fuel {
+                self.line(FUEL_CHARGE);
+            }
+            if self.ctx.epoch {
+                self.line(EPOCH_CHECK);
+            }
             self.line(format!("match self.cont_step({cur_var}, &{args_var}) {{"));
         } else {
             self.line(format!(

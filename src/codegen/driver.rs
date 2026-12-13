@@ -516,14 +516,6 @@ pub(crate) fn build_ctx<'a>(
     // Continuations carry per-instance state (the `conts` handle table), so any
     // module that creates one is stateful even without other mutable state.
     let cont_bodies = scan.cont_bodies;
-    // Step functions carry no charge, so a recursion through one would go unmetered.
-    for (on, name) in [(parts.opts.fuel, "fuel"), (parts.opts.epoch, "epoch")] {
-        if on && !cont_bodies.is_empty() {
-            return Err(TranspileError::Unsupported(format!(
-                "{name} with stack-switching continuations"
-            )));
-        }
-    }
     let n_imports = imports.len();
     let can_suspend = can_suspend_functions(n_imports, &scan.suspends, &scan.calls)?;
     let (step_set, checkpoint_callee) =
@@ -927,6 +919,15 @@ fn add_shared_memory_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
 /// The continuation handle table's methods (`cont_new`, `cont_alloc`, `cont_slot`) call
 /// cold traps whenever the module has continuations (typed traps only).
 fn add_cont_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
+    // `cont_step` and the step functions' loop headers carry the fuel/epoch checkpoints.
+    if !ctx.cont.bodies.is_empty() {
+        if ctx.fuel {
+            deps.rt.insert(Rt::TrapOutOfFuel);
+        }
+        if ctx.epoch {
+            deps.rt.insert(Rt::TrapEpochDeadline);
+        }
+    }
     if ctx.typed_traps && !ctx.cont.bodies.is_empty() {
         deps.rt.extend([
             Rt::TrapConsumedContinuation,

@@ -408,8 +408,12 @@ pub(crate) fn scan_bodies(
             branches_to_function_label: f.branches_to_function_label,
             has_return: f.has_return,
             has_tail_call: f.has_tail_call,
-            // `calls` and `indirect_types` cover every call form, tail calls included.
-            has_loop_or_call: f.has_loop || !f.calls.is_empty() || !f.indirect_types.is_empty(),
+            // `calls` and `indirect_types` cover every call form, tail calls included. A
+            // `resume` (or `switch`) runs guest code like a call does.
+            has_loop_or_call: f.has_loop
+                || f.resumes
+                || !f.calls.is_empty()
+                || !f.indirect_types.is_empty(),
         });
         scan.cont_bodies.extend(f.cont_bodies);
         scan.suspends.push(f.suspends);

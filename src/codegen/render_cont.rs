@@ -6,6 +6,7 @@
 //! per-function `cont_step_func{N}` state machines that these types feed are
 //! lowered separately (in the `func` submodule).
 
+use super::func::{EPOCH_CHECK, FUEL_CHARGE};
 use super::runtime::rt_name;
 use super::{ModuleCtx, Rt, default_value, rust_type};
 use crate::TranspileError;
@@ -258,6 +259,16 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         // parameter-less body simply ignores the (empty) slice.
         "pub fn cont_step(&mut self, __h: u32, __args: &[i64]) -> StepResult {".to_string(),
         format!("    let __i = {};", cont_slot_call(ctx, "resume")),
+    ]);
+    // One checkpoint per step, before the object is taken out of its slot: a trap
+    // here leaves the continuation parked, so it can be resumed after a refuel.
+    if ctx.fuel {
+        lines.push(format!("    {FUEL_CHARGE}"));
+    }
+    if ctx.epoch {
+        lines.push(format!("    {EPOCH_CHECK}"));
+    }
+    lines.extend([
         "    let mut __obj = self.conts[__i].obj.take().expect(\"resume of a consumed continuation\");"
             .to_string(),
         "    let __r = match &mut *__obj {".to_string(),
