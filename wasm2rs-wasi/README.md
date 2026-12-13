@@ -71,7 +71,7 @@ that ends a spawned thread.
 `pollable.block` and blocking stream reads trap with `WasiTrap::EpochDeadline` once the epoch
 of a module transpiled with `--epoch` reaches `deadline` (checked every 10 ms; a string panic,
 `epoch deadline reached`, without `typed_traps`). `WasiHost::set_epoch_deadline` changes the
-deadline. A blocked socket write or flush is not interrupted.
+deadline. The deadline is the host's own copy: keep it equal to the instance's. A blocked socket write or flush, and a wait on an HTTP body or response, are not interrupted.
 
 ## HTTP client (feature `http-client`)
 

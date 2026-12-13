@@ -691,15 +691,14 @@ impl<'a> super::FuncGen<'a> {
             let addr = self.pop()?;
             let name = self.fresh_temp();
             if self.ctx.epoch {
-                // The park is sliced so that an epoch bump reaches a blocked thread; 3
-                // means the deadline passed meanwhile.
+                // The park is sliced so that an epoch bump reaches a blocked thread, which
+                // then traps from inside `wait_epoch`.
                 self.used_rt.insert(Rt::TrapEpochDeadline);
                 self.line(format!(
                     "let {name}: i32 = self.memory.wait_epoch(({}) as u32 as u64 + {offset}u64, ({}) as u64, {width}, ({}) as i64, \
                      &|| self.epoch.load(std::sync::atomic::Ordering::Relaxed) >= self.epoch_deadline);",
                     addr.code, expected.code, timeout.code
                 ));
-                self.line(format!("if {name} == 3 {{ trap_epoch_deadline(); }}"));
             } else {
                 self.line(format!(
                     "let {name}: i32 = self.memory.wait(({}) as u32 as u64 + {offset}u64, ({}) as u64, {width}, ({}) as i64);",

@@ -867,7 +867,12 @@ mod tests {
                 for files in [false, true] {
                     for w in fns {
                         let text = w.lines(files, access).join("\n");
-                        assert!(!text.contains("@MEM") && !text.contains("@FDS"), "{text}");
+                        assert!(
+                            !text.contains("@MEM")
+                                && !text.contains("@FDS")
+                                && !text.contains("@SLEEP"),
+                            "{text}"
+                        );
                     }
                     let text = iov_loop_lines(files, access).join("\n");
                     assert!(!text.contains("@MEM") && !text.contains("@FDS"), "{text}");

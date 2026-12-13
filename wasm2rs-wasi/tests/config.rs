@@ -793,3 +793,17 @@ fn a_poll_list_is_interrupted_too_and_an_unreached_deadline_changes_nothing() {
     );
     timer.join().unwrap();
 }
+
+#[test]
+fn without_typed_traps_an_interrupted_wait_is_a_message_panic() {
+    let epoch = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let mut host = builder().interrupt_on_epoch(epoch, 1).build().unwrap();
+    let hour = host.wasi_clocks_monotonic_clock_subscribe_duration(3_600_000_000_000);
+    let payload = caught(|| host.wasi_io_poll_method_pollable_block(hour));
+    let msg = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default();
+    assert!(msg.contains("epoch deadline reached"), "{msg}");
+}

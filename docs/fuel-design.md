@@ -208,7 +208,7 @@ checked before the first slice, so a call made after the deadline traps without 
 | native preview1 `poll_oneoff` (clock subscriptions) | yes: `@SLEEP@` in `wasi_fns.tpl` |
 | `memory.atomic.wait32/64` | yes: `SharedMemory::wait_epoch` (emitted only with `--epoch`); a woken or timed-out waiter is unaffected, an interrupted one leaves the wait queue first |
 | `wasm2rs-wasi` `poll`, `pollable.block`, blocking stream reads (`WasiHost::wait_any`) | yes, if the host is built with `WasiHostBuilder::interrupt_on_epoch(epoch, deadline)`; it unwinds with `WasiTrap::EpochDeadline` (the guest's own checks raise `Wasm2RsTrap::EpochDeadline`), so a host that classifies traps checks both |
-| socket write / flush waits (`flush_until`) | no (follow-up) |
+| socket write / flush waits (`flush_until`), HTTP body/response waits | no (follow-up) |
 | native preview1 `fd_read` / `fd_pread` on stdin | **no**: an OS blocking `read` cannot be woken or timed out from Rust; tracked in #506 |
 
 Without `--epoch` the generated code is unchanged (the plain `wait` and one `sleep`).

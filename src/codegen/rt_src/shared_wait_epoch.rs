@@ -1,8 +1,10 @@
 impl SharedMemory {
     // `wait` for a module built with `--epoch`: the park is cut into slices of at most
     // 10 ms and `interrupted` (the epoch deadline check) runs between them, so a bump
-    // reaches a thread blocked here. Returns 0 (woken), 1 (value mismatch), 2 (timed
-    // out) or 3 (interrupted; the waiter has left the queue).
+    // reaches a thread blocked here. Returns 0 (woken), 1 (value mismatch) or 2 (timed
+    // out); an interrupted waiter leaves the queue and traps. Keep the park protocol in
+    // step with `wait` above.
+    #[allow(dead_code)]
     fn wait_epoch(
         &self,
         addr: u64,
@@ -29,19 +31,18 @@ impl SharedMemory {
             if park.woken.remove(&ticket) {
                 return 0;
             }
-            let leave = if interrupted() {
-                Some(3)
-            } else if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-                Some(2)
-            } else {
-                None
-            };
-            if let Some(code) = leave {
+            let stop = interrupted();
+            if stop || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
                 // Not chosen by any `notify`: leave the queue.
                 if let Some(q) = park.queues.get_mut(&addr) {
                     q.retain(|t| *t != ticket);
                 }
-                return code;
+                if stop {
+                    // Unwinding with the lock held would poison it for the other threads.
+                    drop(park);
+                    trap_epoch_deadline();
+                }
+                return 2;
             }
             let left = deadline.map_or(slice, |d| {
                 d.saturating_duration_since(std::time::Instant::now())

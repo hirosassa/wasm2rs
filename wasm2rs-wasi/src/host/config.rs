@@ -192,7 +192,10 @@ impl WasiHostBuilder {
     /// (a string panic, `epoch deadline reached`, without [`typed_traps`](Self::typed_traps)).
     /// The check runs in slices of at most 10 ms, so the latency is that long. A wait on a
     /// socket write or flush, and an OS-level blocking read, are not interrupted. The
-    /// deadline is a snapshot; [`WasiHost::set_epoch_deadline`] changes it later.
+    /// deadline is a snapshot kept apart from the instance's own: when you call
+    /// `Instance::set_epoch_deadline`, call [`WasiHost::set_epoch_deadline`] with the same
+    /// value, or the host keeps trapping at (or ignoring) the old one. Waits on an HTTP body
+    /// or response are not interrupted either.
     pub fn interrupt_on_epoch(
         mut self,
         epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,

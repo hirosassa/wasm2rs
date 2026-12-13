@@ -340,3 +340,15 @@ fn a_wait_that_ends_before_the_deadline_is_unaffected() {
          assert_eq!(m.mismatch(), 1);",
     );
 }
+
+#[test]
+fn a_shared_memory_module_that_never_waits_still_builds_with_epoch() {
+    let wat = r#"(module
+        (memory 1 1 shared)
+        (func (export "load") (result i32) i32.const 0 i32.atomic.load))"#;
+    run(
+        "epoch_shared_no_wait",
+        wat,
+        "let mut m = Instance::new(); assert_eq!(m.load(), 0);",
+    );
+}
