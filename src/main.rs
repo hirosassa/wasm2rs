@@ -155,6 +155,7 @@ fn run() -> Result<(), String> {
     // `None` until `--split-dispatch=N` says; `--component` then keeps its own default.
     let mut split_dispatch: Option<usize> = None;
     let mut outline = 0usize;
+    let mut cgu = 0usize;
     // `None` until `--hot-funcs=<file>` says; see `parse_hot_funcs`.
     let mut hot_funcs: Option<Vec<u32>> = None;
     let mut jobs = 0usize;
@@ -170,6 +171,10 @@ fn run() -> Result<(), String> {
             outline = n
                 .parse()
                 .map_err(|_| format!("invalid --outline value: {n}"))?;
+            continue;
+        }
+        if let Some(n) = arg.strip_prefix("--cgu=") {
+            cgu = n.parse().map_err(|_| format!("invalid --cgu value: {n}"))?;
             continue;
         }
         if let Some(n) = arg.strip_prefix("--split-dispatch=") {
@@ -297,6 +302,7 @@ fn run() -> Result<(), String> {
             (jobs > 0, "--jobs"),
             (hot_funcs.is_some(), "--hot-funcs"),
             (outline > 0, "--outline"),
+            (cgu > 0, "--cgu"),
             (call_depth_limit.is_some(), "--call-depth-limit"),
             (fuel, "--fuel"),
             (epoch, "--epoch"),
@@ -345,6 +351,7 @@ fn run() -> Result<(), String> {
                 .with_split_dispatch(split_dispatch.unwrap_or(defaults.transpile.split_dispatch))
                 .with_hot_funcs(hot_funcs)
                 .with_outline(outline)
+                .with_cgu(cgu)
                 .with_jobs(jobs),
             external_types: external_types.or(defaults.external_types),
             ..defaults
@@ -438,6 +445,7 @@ fn run() -> Result<(), String> {
         .with_entry_exports(entry_exports)
         .with_hot_funcs(hot_funcs)
         .with_outline(outline)
+        .with_cgu(cgu)
         .with_jobs(jobs)
         .with_named_exports(named_exports)
         .with_named_imports(named_imports)

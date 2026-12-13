@@ -819,6 +819,7 @@ impl<'a> super::FuncGen<'a> {
             dispatch_sigs: self.dispatch_sigs,
             uses_eh: self.uses_eh,
             state_structs,
+            free_fns: String::new(),
         })
     }
 }

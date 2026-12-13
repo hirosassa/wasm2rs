@@ -387,6 +387,7 @@ impl super::FuncGen<'_> {
             // Continuation step functions are already bounded, so they never
             // split and contribute no shared state structs.
             state_structs: Vec::new(),
+            free_fns: String::new(),
         })
     }
 
@@ -582,6 +583,7 @@ impl super::FuncGen<'_> {
             // Continuation step functions are already bounded, so they never
             // split and contribute no shared state structs.
             state_structs: Vec::new(),
+            free_fns: String::new(),
         })
     }
 

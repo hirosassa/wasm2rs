@@ -26,6 +26,7 @@ use wasmparser::{MemArg, ValType};
 
 use crate::TranspileError;
 
+mod cgu;
 mod const_expr;
 mod export_names;
 mod func;
@@ -43,7 +44,7 @@ mod wasi;
 
 use self::func::FuncGen;
 pub(crate) use self::render::needs_host_trait;
-use self::render::{chunk_prelude, render_lib_root};
+use self::render::{chunk_impl_open, chunk_imports, chunk_prelude, render_lib_root};
 use self::runtime::{render_rt_helpers, rt_name};
 use self::simd_rt::render_simd_helpers;
 
@@ -257,6 +258,9 @@ pub(crate) struct GenMeta {
     /// chunk's `use super::*` resolves them. Empty for a free function (whose
     /// struct is emitted inline) or an un-split function.
     pub(crate) state_structs: Vec<String>,
+    /// Under `--cgu`, the function as free functions (see [`cgu`]); its forwarding methods are
+    /// the source handed to the consumer. Empty otherwise.
+    pub(crate) free_fns: String,
 }
 /// The attributes of a function left out of `TranspileOptions::hot_funcs`: a nightly `rustc`
 /// given `--cfg wasm2rs_cold_opt` optimizes it for size, any other build ignores the cfg.

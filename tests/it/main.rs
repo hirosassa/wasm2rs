@@ -49,6 +49,7 @@ mod bulk;
 mod call_depth_limit;
 mod call_indirect;
 mod calls;
+mod cgu;
 mod cli;
 mod codegen_branches;
 mod codegen_limits;

@@ -19,13 +19,13 @@ use self::ctor::{constructor_lines, with_host_lines};
 use self::exports::EMSCRIPTEN_STACK_ENTRIES;
 pub(super) use self::exports::{entry_point_lines, internal_entry_names};
 use self::fields::instance_field_lines;
-pub(crate) use self::imports::needs_host_trait;
-use self::imports::{
-    dispatch_method_block, extern_registry_lines, host_generics, import_trait_lines,
-};
+use self::imports::{dispatch_method_block, extern_registry_lines, import_trait_lines};
+pub(crate) use self::imports::{host_generics, needs_host_trait};
 use self::methods::{helper_method_lines, wasi_method_lines};
 use self::root::shared_memory_runtime_lines;
-pub(super) use self::root::{RootDeps, chunk_prelude, render_lib_root};
+pub(super) use self::root::{
+    RootDeps, chunk_impl_open, chunk_imports, chunk_prelude, render_lib_root,
+};
 use self::statics::{segment_statics, trimmed_data};
 use super::render_cont::{continuation_method_lines, continuation_runtime_lines};
 use super::{ALLOW, DataFiles, Helper, ModuleCtx, ModuleParts, WasiFn, indent};
@@ -235,8 +235,17 @@ pub(super) fn render_module_head(
     if ctx.epoch {
         inner.extend(epoch_accessor_lines());
     }
-    inner.extend(memory_accessor_lines(parts, ctx));
-    inner.extend(table_accessor_lines(parts)?);
+    // Under `--cgu` every function is a free function of its own codegen unit, and a helper
+    // that is not `#[inline]` stays in one of them, a call away from all the others.
+    let inline_if_cgu = |lines: Vec<String>| {
+        if ctx.cgu.is_some() {
+            mark_inline(lines)
+        } else {
+            lines
+        }
+    };
+    inner.extend(inline_if_cgu(memory_accessor_lines(parts, ctx)));
+    inner.extend(inline_if_cgu(table_accessor_lines(parts)?));
     inner.extend(wasi_method_lines(
         parts.imports,
         &layout,
@@ -245,13 +254,13 @@ pub(super) fn render_module_head(
         typed_trap_type,
         ctx.epoch,
     ));
-    inner.extend(helper_method_lines(
+    inner.extend(inline_if_cgu(helper_method_lines(
         used,
         parts.memories,
         ctx.memory.shared,
         ctx.unsafe_memory,
         ctx.typed_traps,
-    ));
+    )));
     inner.extend(dispatch_method_block(
         ctx,
         dispatch_sigs,
@@ -288,6 +297,23 @@ pub(super) fn render_module_tail(
         push_lines(out, &extern_registry_lines(ctx, dispatch_sigs)?);
     }
     Ok(())
+}
+
+/// `#[inline]` before each method of `lines` (unindented, as the section renderers make them).
+fn mark_inline(lines: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        let is_method = line.starts_with("fn ") || line.starts_with("pub fn ");
+        if is_method
+            && !out
+                .last()
+                .is_some_and(|l: &String| l.starts_with("#[inline"))
+        {
+            out.push("#[inline]".to_string());
+        }
+        out.push(line);
+    }
+    out
 }
 
 /// Append `lines` to `out`, each newline-terminated.

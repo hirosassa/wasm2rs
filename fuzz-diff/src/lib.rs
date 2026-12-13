@@ -367,13 +367,21 @@ pub fn run_wasm2rs(
 ) -> Result<String, Verdict> {
     // `FUZZ_OUTLINE=N` runs the same modules through `TranspileOptions::outline` (a small N
     // outlines even these short bodies), so wasmtime checks that the closures change nothing.
-    let outline = std::env::var("FUZZ_OUTLINE").map_or(0, |n| {
-        n.parse()
-            .unwrap_or_else(|_| panic!("FUZZ_OUTLINE is not a number: {n}"))
-    });
+    let number = |var: &str| -> usize {
+        std::env::var(var).map_or(0, |n| {
+            n.parse()
+                .unwrap_or_else(|_| panic!("{var} is not a number: {n}"))
+        })
+    };
+    let outline = number("FUZZ_OUTLINE");
+    // `FUZZ_CGU=N` likewise runs them through `TranspileOptions::cgu` (`N = 2`: a module per two
+    // functions), so wasmtime checks that free functions in modules change nothing.
+    let cgu = number("FUZZ_CGU");
     let generated = match wasm2rs::transpile_with_options(
         wasm,
-        &wasm2rs::TranspileOptions::default().with_outline(outline),
+        &wasm2rs::TranspileOptions::default()
+            .with_outline(outline)
+            .with_cgu(cgu),
     ) {
         Ok(g) => g,
         // A function-body rejection arrives wrapped in `InFunction`.
