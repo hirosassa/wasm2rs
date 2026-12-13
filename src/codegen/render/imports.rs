@@ -6,7 +6,7 @@ use crate::codegen::{
     ImportInfo, ImportedGlobalInfo, ModuleCtx, ModuleParts, WasiFn, index_u32, rust_type,
     rust_types, table_elem_rust,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use wasmparser::ValType;
 
 /// High bit tagging a funcref handle as an *external* (host-provided) callback
@@ -28,16 +28,53 @@ pub(super) fn dispatch_method_block(
 ) -> Result<Vec<String>, TranspileError> {
     let mut ordered: Vec<u32> = dispatch_sigs.iter().copied().collect();
     ordered.sort_unstable();
+    // Types of one signature with the same targets (a runtime's hundreds of copies of one
+    // function type) would repeat thousands of identical arms, so the later ones forward to
+    // the first: `rustc` pays about 6 KB of memory per arm line.
+    let mut first_of: HashMap<DispatchKey, u32> = HashMap::new();
     let mut inner: Vec<String> = Vec::new();
     for ti in ordered {
+        let canonical = |tc: bool| -> Result<Option<u32>, TranspileError> {
+            let first = *first_of.get(&dispatch_key(ctx, ti, tc)?).unwrap_or(&ti);
+            Ok((first != ti).then_some(first))
+        };
+        let plain = canonical(false)?;
         inner.push(String::new());
-        inner.extend(dispatch_method_lines(ctx, ti, has_imports, false)?);
-        if ctx.has_tc_dispatch(ti) {
+        inner.extend(dispatch_method_lines(ctx, ti, has_imports, false, plain)?);
+        let tc = ctx
+            .has_tc_dispatch(ti)
+            .then(|| canonical(true))
+            .transpose()?;
+        if let Some(tc) = tc {
             inner.push(String::new());
-            inner.extend(dispatch_method_lines(ctx, ti, has_imports, true)?);
+            inner.extend(dispatch_method_lines(ctx, ti, has_imports, true, tc)?);
+        }
+        first_of.entry(dispatch_key(ctx, ti, false)?).or_insert(ti);
+        if tc.is_some() {
+            first_of.entry(dispatch_key(ctx, ti, true)?).or_insert(ti);
         }
     }
     Ok(inner)
+}
+
+/// What a dispatch method's `match` depends on: two types with the same key have the same arms.
+type DispatchKey = (String, Vec<usize>, Option<u32>, bool);
+
+fn dispatch_key(ctx: &ModuleCtx<'_>, ti: u32, tc: bool) -> Result<DispatchKey, TranspileError> {
+    let sig = ctx
+        .types
+        .get(ti as usize)
+        .ok_or_else(|| TranspileError::Unsupported("call_indirect: unknown type".into()))?;
+    let signature = format!(
+        "{}->{}",
+        rust_types(&sig.params, ctx.type_kinds)?.join(","),
+        rust_types(&sig.results, ctx.type_kinds)?.join(",")
+    );
+    let guard = ctx
+        .has_call_depth_dispatch_guard(ti)
+        .then_some(ctx.call_depth_limit)
+        .flatten();
+    Ok((signature, ctx.dispatch_targets(ti).to_vec(), guard, tc))
 }
 
 /// Whether the module needs the injected `Imports` host trait — i.e. it has a
@@ -82,6 +119,7 @@ fn dispatch_method_lines(
     type_index: u32,
     has_imports: bool,
     tc: bool,
+    forward_to: Option<u32>,
 ) -> Result<Vec<String>, TranspileError> {
     let sig = ctx
         .types
@@ -134,6 +172,12 @@ fn dispatch_method_lines(
     let vis = if guard_limit.is_some() { "" } else { "pub " };
     lines.push(format!("{vis}fn {body_name}({params}){ret} {{"));
     lines.push("    match f {".to_string());
+    // A forwarding method keeps only what is its own: the host arm names its own type.
+    let targets = if forward_to.is_some() {
+        &[][..]
+    } else {
+        targets
+    };
     for &fidx in targets {
         let expr = if tc && ctx.has_tc_variant(fidx) {
             format!("self.func{fidx}_tc({arg_list}{sep}__tc)")
@@ -159,7 +203,18 @@ fn dispatch_method_lines(
             "        h if (h & {EXTERNAL_HANDLE_BIT}) != 0 => {call},"
         ));
     }
-    lines.push("        _ => trap_indirect_type_mismatch(),".to_string());
+    lines.push(match forward_to {
+        // the first type of the group enters the call-depth counter once for both
+        Some(first) => {
+            let tc_name = if tc { "_tc" } else { "" };
+            let guarded = if guard_limit.is_some() { "_u" } else { "" };
+            let tc_arg = if tc { ", __tc" } else { "" };
+            format!(
+                "        _ => self.call_ref_t{first}{tc_name}{guarded}(f{sep}{arg_list}{tc_arg}),"
+            )
+        }
+        None => "        _ => trap_indirect_type_mismatch(),".to_string(),
+    });
     lines.push("    }".to_string());
     lines.push("}".to_string());
     Ok(lines)
