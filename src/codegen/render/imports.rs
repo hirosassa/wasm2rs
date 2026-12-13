@@ -34,24 +34,19 @@ pub(super) fn dispatch_method_block(
     let mut first_of: HashMap<DispatchKey, u32> = HashMap::new();
     let mut inner: Vec<String> = Vec::new();
     for ti in ordered {
-        let canonical = |tc: bool| -> Result<Option<u32>, TranspileError> {
-            let first = *first_of.get(&dispatch_key(ctx, ti, tc)?).unwrap_or(&ti);
-            Ok((first != ti).then_some(first))
-        };
-        let plain = canonical(false)?;
-        inner.push(String::new());
-        inner.extend(dispatch_method_lines(ctx, ti, has_imports, false, plain)?);
-        let tc = ctx
-            .has_tc_dispatch(ti)
-            .then(|| canonical(true))
-            .transpose()?;
-        if let Some(tc) = tc {
+        let variants = [false, true]
+            .into_iter()
+            .filter(|&tc| !tc || ctx.has_tc_dispatch(ti));
+        for tc in variants {
+            let first = *first_of.entry(dispatch_key(ctx, ti, tc)?).or_insert(ti);
             inner.push(String::new());
-            inner.extend(dispatch_method_lines(ctx, ti, has_imports, true, tc)?);
-        }
-        first_of.entry(dispatch_key(ctx, ti, false)?).or_insert(ti);
-        if tc.is_some() {
-            first_of.entry(dispatch_key(ctx, ti, true)?).or_insert(ti);
+            inner.extend(dispatch_method_lines(
+                ctx,
+                ti,
+                has_imports,
+                tc,
+                (first != ti).then_some(first),
+            )?);
         }
     }
     Ok(inner)
