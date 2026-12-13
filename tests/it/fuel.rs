@@ -701,3 +701,26 @@ fn a_spawned_child_recursing_in_the_charged_arm_runs_out_of_its_share() {
     assert_eq!(out.status.code(), Some(134), "child must trap, not hang");
     assert!(String::from_utf8_lossy(&out.stderr).contains("all fuel consumed"));
 }
+
+#[test]
+fn a_legacy_try_with_delegate_in_an_arm_does_not_hide_the_recursion_after_the_if() {
+    // `delegate` closes the `try` like `end`; the call after the `if` runs on both paths,
+    // so the entry must stay charged and `f(0)` must not recurse unmetered.
+    let wat = r#"(module
+        (func $f (export "f") (param i32)
+          local.get 0
+          if
+            try
+            delegate 0
+          end
+          i32.const 0
+          call $f))"#;
+    run(
+        "fuel_delegate_arm",
+        wat,
+        "let mut m = Instance::new();
+         m.set_fuel(1000);
+         expect_out_of_fuel(|| m.f(0));
+         assert_eq!(m.fuel(), 0);",
+    );
+}

@@ -1288,15 +1288,17 @@ fn render_function_into(
         referenced,
     )?;
     func.self_loop = self_loop;
+    let is_step = ctx.cont.step_set.binary_search(&index_u32(index)?).is_ok();
     // The checkpoint can move into an arm only when the `if` is the body's outermost
-    // frame: no synthetic block/loop wrapper and no trampolined tail calls.
-    if !branches_to_label && self_loop.is_none() && !ctx.has_tc_variant(index) {
+    // frame: no synthetic block/loop wrapper, no trampolined tail calls, and not a step
+    // function (it has no entry checkpoint, `cont_step` charges per resume).
+    if !is_step && !branches_to_label && self_loop.is_none() && !ctx.has_tc_variant(index) {
         func.entry_arm = facts.entry_arm;
     }
     // A step function (a continuation body, or a function reached from one
     // through a suspend-crossing call) is emitted as a resumable
     // `cont_step_func{N}` state machine instead of an ordinary `func{N}`.
-    if ctx.cont.step_set.binary_search(&index_u32(index)?).is_ok() {
+    if is_step {
         func.cont_step = true;
         let wrap = branches_to_label || facts.has_return || facts.has_tail_call;
         return func.emit_cont_step(index, input.params, input.body, wrap, line_prefix, out);

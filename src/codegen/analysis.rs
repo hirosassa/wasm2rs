@@ -208,14 +208,14 @@ impl EntryArmScan {
                 if self.phase == EntryArmPhase::Prefix && is_if {
                     self.phase = EntryArmPhase::InIf;
                     self.depth = 1;
-                } else if opens || runs_guest_code(op) || is_arm_boundary(op) {
+                } else if opens || runs_guest_code(op) {
                     self.phase = EntryArmPhase::Rejected;
                 }
             }
             EntryArmPhase::InIf => {
                 if opens {
                     self.depth = self.depth.saturating_add(1);
-                } else if matches!(op, Operator::End) {
+                } else if matches!(op, Operator::End | Operator::Delegate { .. }) {
                     self.depth = self.depth.saturating_sub(1);
                     if self.depth == 0 {
                         self.phase = EntryArmPhase::After;
@@ -246,19 +246,6 @@ impl EntryArmScan {
             _ => None,
         }
     }
-}
-
-/// An operator that only occurs inside a `try`/`if` region; at the function level it
-/// means the body is not the plain shape the scan accepts.
-fn is_arm_boundary(op: &Operator<'_>) -> bool {
-    matches!(
-        op,
-        Operator::Else
-            | Operator::Catch { .. }
-            | Operator::CatchAll
-            | Operator::Delegate { .. }
-            | Operator::Rethrow { .. }
-    )
 }
 
 /// A per-function flag for each local index, a dense replacement for a
