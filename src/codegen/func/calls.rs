@@ -1,6 +1,7 @@
 use wasmparser::ValType;
 
 use super::super::helpers::table_accessor;
+use super::super::outline::outline_body;
 use super::super::{
     ALLOW, FLATTEN_DEPTH_THRESHOLD, GenMeta, ModuleCtx, Node, Rt, SplitPlan, Val, can_flatten,
     default_value, estimate_body_len, flatten_body, index_u32, push_body_line, render_body_into,
@@ -710,6 +711,15 @@ impl<'a> super::FuncGen<'a> {
                 None,
                 Some((artifacts.siblings, artifacts.state_struct)),
             )
+        } else if ctx.outline_for(index) > 0 && !tc_body && !self.uses_ret_escape {
+            let ret_ty = match results {
+                [] => "()".to_string(),
+                [ty] => rust_type(*ty, self.ctx.type_kinds)?.to_string(),
+                many => format!("({})", rust_types(many, self.ctx.type_kinds)?.join(", ")),
+            };
+            let tail = self.trailing.as_deref().unwrap_or("");
+            let body = outline_body(self.cur, ctx.outline_for(index), &ret_ty, tail);
+            (body, self.trailing, None)
         } else {
             (self.cur, self.trailing, None)
         };

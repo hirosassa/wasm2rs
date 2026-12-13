@@ -154,6 +154,7 @@ fn run() -> Result<(), String> {
     let mut entry_exports: Option<Vec<String>> = None;
     // `None` until `--split-dispatch=N` says; `--component` then keeps its own default.
     let mut split_dispatch: Option<usize> = None;
+    let mut outline = 0usize;
     // `None` until `--hot-funcs=<file>` says; see `parse_hot_funcs`.
     let mut hot_funcs: Option<Vec<u32>> = None;
     let mut jobs = 0usize;
@@ -163,6 +164,12 @@ fn run() -> Result<(), String> {
     for arg in std::env::args().skip(1) {
         if options_ended || !arg.starts_with('-') || arg == "-" {
             positional.push(arg);
+            continue;
+        }
+        if let Some(n) = arg.strip_prefix("--outline=") {
+            outline = n
+                .parse()
+                .map_err(|_| format!("invalid --outline value: {n}"))?;
             continue;
         }
         if let Some(n) = arg.strip_prefix("--split-dispatch=") {
@@ -289,6 +296,7 @@ fn run() -> Result<(), String> {
             (split_dispatch.unwrap_or(0) > 0, "--split-dispatch"),
             (jobs > 0, "--jobs"),
             (hot_funcs.is_some(), "--hot-funcs"),
+            (outline > 0, "--outline"),
             (call_depth_limit.is_some(), "--call-depth-limit"),
             (fuel, "--fuel"),
             (epoch, "--epoch"),
@@ -336,6 +344,7 @@ fn run() -> Result<(), String> {
                 .with_epoch(epoch)
                 .with_split_dispatch(split_dispatch.unwrap_or(defaults.transpile.split_dispatch))
                 .with_hot_funcs(hot_funcs)
+                .with_outline(outline)
                 .with_jobs(jobs),
             external_types: external_types.or(defaults.external_types),
             ..defaults
@@ -428,6 +437,7 @@ fn run() -> Result<(), String> {
         .with_split_dispatch(split_dispatch.unwrap_or(0))
         .with_entry_exports(entry_exports)
         .with_hot_funcs(hot_funcs)
+        .with_outline(outline)
         .with_jobs(jobs)
         .with_named_exports(named_exports)
         .with_named_imports(named_imports)

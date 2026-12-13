@@ -30,6 +30,9 @@ Outcomes: `match`, `skip`, `unsupported` (wasm2rs rejected the module),
 `MISMATCH`, `BROKEN` (does not compile, crashes or hangs). Findings are written to
 `fuzz-diff/findings/seed-N.{wasm,txt}`.
 
+`FUZZ_OUTLINE=N` runs the same modules through `TranspileOptions::outline` (`N = 2` outlines even
+these short bodies), so the closures of `--outline` are checked against wasmtime too.
+
 ## Feature profiles
 
 `cargo run --release -- FIRST COUNT --profile NAME` widens the generator beyond the

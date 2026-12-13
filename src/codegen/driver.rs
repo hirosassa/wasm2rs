@@ -176,6 +176,8 @@ pub(crate) struct ModuleCtx<'a> {
     /// into `ceil(arms / split_dispatch)` sibling part functions over a shared
     /// state struct. `0` (the default) keeps each flattened function whole.
     pub(crate) split_dispatch: usize,
+    /// Lines per outlined closure (see `TranspileOptions::outline`); `0` outlines nothing.
+    pub(crate) outline: usize,
     /// The functions that keep full optimization (see `TranspileOptions::hot_funcs`);
     /// `None` marks none of them cold.
     pub(crate) hot_funcs: Option<HashSet<u32>>,
@@ -189,6 +191,14 @@ impl ModuleCtx<'_> {
             .as_ref()
             .is_some_and(|hot| !u32::try_from(index).is_ok_and(|index| hot.contains(&index)));
         if cold { &COLD_OPT_ATTRS } else { &[] }
+    }
+
+    /// The closure size [`TranspileOptions::outline`](crate::TranspileOptions::outline) applies
+    /// to function `index`: `0` for one `hot_funcs` keeps fully optimized, whose speed at
+    /// `-C opt-level=0` (where a closure is not inlined) matters more than its memory.
+    pub(crate) fn outline_for(&self, index: usize) -> usize {
+        let hot = self.hot_funcs.is_some() && self.cold_attrs(index).is_empty();
+        if hot { 0 } else { self.outline }
     }
 
     /// Every concrete struct/array type index whose declared supertype chain
@@ -696,6 +706,7 @@ pub(crate) fn build_ctx<'a>(
         typed_traps: parts.opts.typed_traps,
         reentrant_imports: parts.reentrant_imports,
         split_dispatch: parts.opts.split_dispatch,
+        outline: parts.opts.outline,
         hot_funcs: parts
             .opts
             .hot_funcs

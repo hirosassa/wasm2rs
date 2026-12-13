@@ -814,3 +814,34 @@ fn hot_funcs_flag_rejects_a_missing_file() {
     assert!(!output.status.success(), "expected a nonzero exit");
     assert!(output.stdout.is_empty());
 }
+
+/// `--outline=N` moves runs of a long function body into closures; without it nothing changes,
+/// and a value that is not a number is a usage error.
+#[test]
+fn outline_flag_moves_long_runs_into_closures() {
+    let (_dir, input) = write_sample_wasm("outline");
+    let stores: String = (0..120)
+        .map(|k| format!("(global.set $g (i32.add (global.get $g) (i32.const {k})))"))
+        .collect();
+    let wat = format!(
+        "(module (global $g (mut i32) (i32.const 0)) (func (export \"f\") (result i32) {stores} (global.get $g)))"
+    );
+    std::fs::write(&input, wat::parse_str(wat).expect("valid wat")).expect("write wasm");
+    let run = |flag: Option<&str>| {
+        let mut cmd = Command::new(wasm2rs_bin());
+        cmd.args(flag).arg(&input);
+        cmd.output().expect("run wasm2rs")
+    };
+
+    let plain = run(None);
+    assert!(plain.status.success(), "{plain:?}");
+    assert!(!String::from_utf8_lossy(&plain.stdout).contains(" = (|| "));
+    let outlined = run(Some("--outline=30"));
+    assert!(outlined.status.success(), "{outlined:?}");
+    assert!(String::from_utf8_lossy(&outlined.stdout).contains(" = (|| "));
+    assert_eq!(run(Some("--outline=0")).stdout, plain.stdout);
+
+    let bad = run(Some("--outline=lots"));
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid --outline value"));
+}

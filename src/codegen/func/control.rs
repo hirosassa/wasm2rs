@@ -738,6 +738,7 @@ impl<'a> super::FuncGen<'a> {
                 label,
                 is_loop,
                 assigns,
+                exit: None,
             });
         }
         self.node(Node::BrTable {

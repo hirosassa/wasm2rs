@@ -365,7 +365,16 @@ pub fn run_wasm2rs(
     has_memory: bool,
     work: &Path,
 ) -> Result<String, Verdict> {
-    let generated = match wasm2rs::transpile(wasm) {
+    // `FUZZ_OUTLINE=N` runs the same modules through `TranspileOptions::outline` (a small N
+    // outlines even these short bodies), so wasmtime checks that the closures change nothing.
+    let outline = std::env::var("FUZZ_OUTLINE")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    let generated = match wasm2rs::transpile_with_options(
+        wasm,
+        &wasm2rs::TranspileOptions::default().with_outline(outline),
+    ) {
         Ok(g) => g,
         // A function-body rejection arrives wrapped in `InFunction`.
         Err(e) => match e.root() {
