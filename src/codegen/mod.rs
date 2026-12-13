@@ -270,6 +270,8 @@ pub(crate) const COLD_OPT_ATTRS: [&str; 2] = [
 ];
 /// The lint-suppression attribute prefixed to generated functions/impls.
 pub(crate) const ALLOW: &str = "#[allow(dead_code, unused_variables, unused_assignments, unused_mut, unused_parens, unconditional_recursion, unconditional_panic)]";
+/// [`ALLOW`] as the inner attribute at the top of a chunk file.
+pub(crate) const ALLOW_INNER: &str = "#![allow(dead_code, unused_variables, unused_assignments, unused_mut, unused_parens, unconditional_recursion, unconditional_panic)]";
 /// The module-scope type name carrying a thrown wasm exception's tag and its
 /// (bit-encoded) payload values.
 const EXC_TYPE: &str = "Wasm2RsException";

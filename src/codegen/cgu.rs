@@ -10,6 +10,8 @@
 /// The name the instance goes by in a free function.
 const INST: &str = "__inst";
 
+use crate::TranspileError;
+
 /// What the free functions of a module are generic over (see `host_generics`).
 #[derive(Debug, Clone)]
 pub(crate) struct CguPlan {
@@ -29,11 +31,25 @@ pub(crate) struct Split {
 }
 
 /// Convert the text of one function, rendered as methods with `line_prefix` of indentation.
-pub(crate) fn split_function(fragment: &str, line_prefix: &str, plan: &CguPlan) -> Split {
+///
+/// The generator's output is relied on to have one shape: a signature on one line, `&mut self`
+/// first, no `Self::path`, no char literal holding a `"`. A signature that does not parse is an
+/// error rather than invalid Rust left for `rustc`.
+pub(crate) fn split_function(
+    fragment: &str,
+    line_prefix: &str,
+    plan: &CguPlan,
+) -> Result<Split, TranspileError> {
     let mut free = String::with_capacity(fragment.len());
     let mut forwarders = String::new();
     for raw in fragment.lines() {
         let line = raw.strip_prefix(line_prefix).unwrap_or(raw);
+        let is_signature = line.starts_with("fn ") || line.starts_with("pub fn ");
+        if is_signature && Header::parse(line).is_none() {
+            return Err(TranspileError::Internal(format!(
+                "--cgu: cannot split the signature `{line}`"
+            )));
+        }
         if let Some(header) = Header::parse(line) {
             if header.public {
                 header.push_forwarder(&mut forwarders);
@@ -46,7 +62,7 @@ pub(crate) fn split_function(fragment: &str, line_prefix: &str, plan: &CguPlan) 
         }
         free.push('\n');
     }
-    Split { free, forwarders }
+    Ok(Split { free, forwarders })
 }
 
 /// Append the free functions of a single-file output to `out`: one `mod cgu_{k}` per `per`
@@ -283,7 +299,7 @@ mod tests {
     #[test]
     fn a_method_becomes_a_free_function_and_a_forwarder() {
         let src = "    pub fn func5(&mut self, mut l0: i32, l1: i64) -> i32 {\n        let v0 = self.func6(l0);\n        self.w32(l0, 0, v0);\n        self.func7()\n    }\n";
-        let split = split_function(src, "    ", &plan());
+        let split = split_function(src, "    ", &plan()).expect("splits");
         assert_eq!(
             split.free,
             "pub fn func5<H: Imports>(__inst: &mut Instance<H>, mut l0: i32, l1: i64) -> i32 {\n    let v0 = func6(__inst, l0);\n    __inst.w32(l0, 0, v0);\n    func7(__inst)\n}\n"
@@ -297,7 +313,7 @@ mod tests {
     #[test]
     fn a_private_part_function_has_no_forwarder_and_a_tc_type_names_the_instance() {
         let src = "fn func5_part0(&mut self, st: &mut S5, __tc: &mut Tc<Self, (i32, i32)>) {\n    self.func5_part1(st, __tc);\n}\n";
-        let split = split_function(src, "", &plan());
+        let split = split_function(src, "", &plan()).expect("splits");
         assert_eq!(split.forwarders, "");
         assert_eq!(
             split.free,
@@ -320,13 +336,18 @@ mod tests {
     }
 
     #[test]
+    fn a_signature_that_does_not_parse_is_an_error() {
+        assert!(split_function("pub fn f(&self) {\n}\n", "", &plan()).is_err());
+    }
+
+    #[test]
     fn a_module_without_a_host_has_no_generics() {
         let plain = CguPlan {
             per: 1,
             bound: String::new(),
             named: "Instance".into(),
         };
-        let split = split_function("pub fn func1(&mut self) {\n}\n", "", &plain);
+        let split = split_function("pub fn func1(&mut self) {\n}\n", "", &plain).expect("splits");
         assert_eq!(split.free, "pub fn func1(__inst: &mut Instance) {\n}\n");
         assert_eq!(
             split.forwarders,

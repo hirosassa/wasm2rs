@@ -1105,7 +1105,7 @@ pub(crate) fn generate_module_split(
     super::parallel::for_each_function(parts, &ctx, line_prefix, |src, meta| {
         if funcs_in_chunk == 0 {
             if cgu {
-                free_chunk.push_str(&ALLOW.replacen("#[", "#![", 1));
+                free_chunk.push_str(ALLOW_INNER);
                 free_chunk.push('\n');
                 free_chunk.push_str(&chunk_imports());
                 chunk.push_str(&chunk_impl_open(parts));
@@ -1216,7 +1216,7 @@ pub(crate) fn generate_function_into(
     // `--cgu`: the functions go to the consumer as free functions through the metadata and
     // only their forwarding methods stay in `out`.
     let fragment = out.split_off(start);
-    let split = super::cgu::split_function(&fragment, line_prefix, plan);
+    let split = super::cgu::split_function(&fragment, line_prefix, plan)?;
     for line in split.forwarders.lines() {
         out.push_str(line_prefix);
         out.push_str(line);
