@@ -116,8 +116,7 @@ when `epoch >= deadline`, like Wasmtime's epoch interruption.
   epoch like it shares fuel; `epoch`, `bump_epoch`, `set_epoch_deadline` and
   `epoch_deadline` are reserved core export names (refused on a clash).
 - **Continuations**: checked like fuel, see "Continuations" below.
-- Interrupting a *blocked* host call (`poll_oneoff`, a blocked read) is not done here: the
-  checkpoint runs only when the call returns.
+- A *blocked* host call is interrupted too, see "Blocking host calls".
 
 ## Leaf functions (entry charge skipped)
 
@@ -197,9 +196,25 @@ the number of step functions). Lifting either needs checkpoints in the step func
 
 `poll_oneoff`, `sleep` and a blocked read do not run guest code, so they consume no fuel
 and fuel cannot interrupt them. This matches Wasmtime (fuel is not a wall-clock bound). The
-epoch mode is the tool for a wall-clock limit: a checkpoint runs only when the host call
-returns, so interrupting a *blocked* call needs the WASI shims to take a timeout, which
-is left to a follow-up.
+epoch mode is the tool for a wall-clock limit, and with `--epoch` the blocking calls are
+cut short by a bump instead of waiting for their own timeout. A bump cannot wake an OS
+sleep, so each wait is **sliced**: it sleeps at most 10 ms at a time and compares the
+epoch with the deadline between slices (latency up to 10 ms, and a wakeup every 10 ms for a
+blocked thread), then traps like a checkpoint (`EpochDeadline`). The deadline is also
+checked before the first slice, so a call made after the deadline traps without sleeping.
+
+| blocked in | interrupted by `--epoch` |
+|---|---|
+| native preview1 `poll_oneoff` (clock subscriptions) | yes: `@SLEEP@` in `wasi_fns.tpl` |
+| `memory.atomic.wait32/64` | yes: `SharedMemory::wait_epoch` (emitted only with `--epoch`); a woken or timed-out waiter is unaffected, an interrupted one leaves the wait queue first |
+| `wasm2rs-wasi` `poll`, `pollable.block`, blocking stream reads (`WasiHost::wait_any`) | yes, if the host is built with `WasiHostBuilder::interrupt_on_epoch(epoch, deadline)`; it unwinds with `WasiTrap::EpochDeadline` (the guest's own checks raise `Wasm2RsTrap::EpochDeadline`), so a host that classifies traps checks both |
+| socket write / flush waits (`flush_until`), HTTP body/response waits | no (follow-up) |
+| native preview1 `fd_read` / `fd_pread` on stdin | **no**: an OS blocking `read` cannot be woken or timed out from Rust; tracked in #506 |
+
+The `WasiHost` deadline is a **separate copy** of the instance's `epoch_deadline` (they are not shared): changing the instance's `set_epoch_deadline` requires updating `WasiHost::set_epoch_deadline` as well, or the host traps at the old value. Sharing one cell is possible later if there is demand.
+
+Without `--epoch` the generated code is unchanged (the plain `wait` and one `sleep`).
+`--fuel` does not interrupt blocking calls (they consume no fuel), as in Wasmtime.
 
 ## Host API
 

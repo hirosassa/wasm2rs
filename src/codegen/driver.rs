@@ -836,6 +836,7 @@ fn generate_module_pieces_with(
     add_shared_memory_traps(&mut deps, &ctx);
     add_gc_traps(&mut deps, &ctx);
     add_cont_traps(&mut deps, &ctx);
+    add_epoch_wasi_traps(&mut deps, &ctx);
 
     // Free-function runtime helpers live at module scope, above the functions
     // (or the `struct Instance`) that call them, in both module shapes.
@@ -913,6 +914,21 @@ fn generate_module_pieces_with(
 fn add_shared_memory_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
     if ctx.typed_traps && ctx.memory.shared {
         deps.rt.extend([Rt::TrapMemoryOob, Rt::TrapUnalignedAtomic]);
+    }
+}
+
+/// The sliced `poll_oneoff` sleep (see `WasiAccess::epoch`) and the shared-memory runtime's
+/// `wait_epoch` check the deadline themselves, so under `--epoch` the trap must exist
+/// whenever either is emitted (the runtime is emitted whole, called or not).
+fn add_epoch_wasi_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
+    if ctx.epoch
+        && (ctx.memory.shared
+            || ctx
+                .imports
+                .iter()
+                .any(|im| im.wasi == Some(WasiFn::PollOneoff)))
+    {
+        deps.rt.insert(Rt::TrapEpochDeadline);
     }
 }
 
@@ -1087,6 +1103,7 @@ pub(crate) fn generate_module_split(
     add_shared_memory_traps(&mut deps, &ctx);
     add_gc_traps(&mut deps, &ctx);
     add_cont_traps(&mut deps, &ctx);
+    add_epoch_wasi_traps(&mut deps, &ctx);
 
     // The root is emitted last, once the used-helper/dispatch sets are complete.
     let root_deps = render::RootDeps {

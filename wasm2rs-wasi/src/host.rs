@@ -211,6 +211,8 @@ pub struct WasiHost {
     http_max_body: usize,
     /// Whether a trap is a `WasiTrap` payload (see `WasiHostBuilder::typed_traps`).
     typed_traps: bool,
+    /// The epoch a blocking wait watches (see `WasiHostBuilder::interrupt_on_epoch`).
+    interrupt: Option<Interrupt>,
     /// The `future-trailers` handed out by `incoming-body.finish`: the trailers of a request the
     /// embedder minted with some, or those the client read after a response body (`none` for
     /// no trailers). `None` once `get` answered.
@@ -485,6 +487,7 @@ impl WasiHost {
             next_outparam: 0,
             http_max_body: DEFAULT_MAX_REQUEST_BODY,
             typed_traps: false,
+            interrupt: None,
             http_trailers: Slab::new(),
         }
     }
@@ -787,6 +790,9 @@ impl WasiHost {
 
     /// `wait_ready` for the conditions themselves (a blocking call has no pollable).
     fn wait_any(&self, waits: &[Wait]) -> Vec<u32> {
+        // A bump has no way to wake the condition variable, so an interruptible host waits
+        // in slices and looks at the epoch between them.
+        const SLICE: Duration = Duration::from_millis(10);
         let (buf, changed) = &*self.stdin;
         let mut buf = lock_stdin(buf);
         loop {
@@ -800,6 +806,11 @@ impl WasiHost {
             if !ready.is_empty() {
                 return ready;
             }
+            if self.interrupt.as_ref().is_some_and(Interrupt::reached) {
+                // Release the lock first: unwinding while holding it would poison it.
+                drop(buf);
+                raise(self.typed_traps, WasiTrap::EpochDeadline);
+            }
             let mut earliest = waits.iter().filter_map(|w| w.deadline()).min();
             let soon = waits
                 .iter()
@@ -808,6 +819,11 @@ impl WasiHost {
                 .flatten();
             if let Some(soon) = soon {
                 earliest = Some(earliest.map_or(soon, |d| d.min(soon)));
+            }
+            if self.interrupt.is_some()
+                && let Some(slice_end) = now.checked_add(SLICE)
+            {
+                earliest = Some(earliest.map_or(slice_end, |d| d.min(slice_end)));
             }
             buf = match earliest {
                 Some(d) => {
@@ -819,6 +835,18 @@ impl WasiHost {
                 None => changed.wait(buf).unwrap_or_else(|e| stdin_poisoned(e)),
             };
         }
+    }
+}
+
+/// The epoch counter and deadline that cut a blocking wait short.
+pub(crate) struct Interrupt {
+    pub(crate) epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) deadline: u64,
+}
+
+impl Interrupt {
+    fn reached(&self) -> bool {
+        self.epoch.load(std::sync::atomic::Ordering::Relaxed) >= self.deadline
     }
 }
 
