@@ -32,8 +32,10 @@ fn straight_line(n: usize) -> String {
     )
 }
 
-/// `wat` with a never-taken self call before the result: fuel and epoch checkpoints skip a
-/// function that has neither a call nor a loop, so a test of the entry checkpoint needs one.
+/// `wat` with a self call guarded by `$sel` before the result: fuel and epoch checkpoints skip a
+/// function that has neither a call nor a loop, so a test of the checkpoint needs one. The
+/// checkpoint sits in the guarded arm, so `f(0)` runs free and `f(1)` pays once (the inner
+/// `f(0)` is free).
 fn with_dead_self_call(wat: &str) -> String {
     let out = wat.replace(
         "(global.get $g)))",
@@ -166,7 +168,7 @@ fn a_br_table_switch_with_many_exits_behaves_the_same() {
 }
 
 #[test]
-fn fuel_is_charged_once_per_entry_with_or_without_outlining() {
+fn fuel_is_charged_once_per_taken_arm_with_or_without_outlining() {
     let wat = with_dead_self_call(&straight_line(300));
     let base = TranspileOptions::default()
         .with_fuel(true)
@@ -175,7 +177,7 @@ fn fuel_is_charged_once_per_entry_with_or_without_outlining() {
         let generated = transpile(&wat, opts);
         let program = format!(
             "{generated}\nfn main() {{ let mut m = Instance::new(); m.set_fuel(1000); \
-             m.f(0); println!(\"{{}}\", m.fuel()); }}"
+             m.f(1); println!(\"{{}}\", m.fuel()); }}"
         );
         let out = Command::new(common::build(name, &program))
             .output()
@@ -231,7 +233,7 @@ fn epoch_typed_traps_and_hot_funcs_combine() {
         .with_outline(40);
     let out = transpile(&wat, &opts);
     assert!(out.contains(CLOSURE), "{out}");
-    // the attribute goes on the function, never on a closure; the epoch check stays at entry
+    // the attribute goes on the function, never on a closure; the epoch check is emitted once (in the guarded arm)
     let lines: Vec<&str> = out.lines().collect();
     let at = lines
         .iter()

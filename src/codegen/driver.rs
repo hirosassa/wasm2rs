@@ -1288,6 +1288,11 @@ fn render_function_into(
         referenced,
     )?;
     func.self_loop = self_loop;
+    // The checkpoint can move into an arm only when the `if` is the body's outermost
+    // frame: no synthetic block/loop wrapper and no trampolined tail calls.
+    if !branches_to_label && self_loop.is_none() && !ctx.has_tc_variant(index) {
+        func.entry_arm = facts.entry_arm;
+    }
     // A step function (a continuation body, or a function reached from one
     // through a suspend-crossing call) is emitted as a resumable
     // `cont_step_func{N}` state machine instead of an ordinary `func{N}`.

@@ -419,3 +419,34 @@ fn main() {
         "stdin epoch child failed"
     );
 }
+
+#[test]
+fn the_epoch_check_moves_into_the_arm_that_calls_or_loops() {
+    let wat = r#"(module
+        (func $fib (export "fib") (param i32) (result i32)
+          (if (result i32) (i32.lt_s (local.get 0) (i32.const 2))
+            (then (local.get 0))
+            (else (i32.add
+              (call $fib (i32.sub (local.get 0) (i32.const 1)))
+              (call $fib (i32.sub (local.get 0) (i32.const 2)))))))
+        (func $forever (export "forever") (param i32) (result i32)
+          (if (result i32) (local.get 0)
+            (then (i32.const 1))
+            (else (call $forever (local.get 0))))))"#;
+    run(
+        "epoch_path",
+        wat,
+        "let mut m = Instance::new();
+         m.set_epoch_deadline(0);
+         // The base case calls nothing, so it runs even past the deadline.
+         assert_eq!(m.fib(1), 1);
+         expect_epoch_trap(|| m.fib(2));
+         expect_epoch_trap(|| m.forever(0));
+         m.set_epoch_deadline(u64::MAX);
+         assert_eq!(m.fib(10), 55);
+         // A bump past the deadline interrupts a recursion that never ends.
+         m.set_epoch_deadline(1);
+         m.bump_epoch();
+         expect_epoch_trap(|| m.forever(0));",
+    );
+}

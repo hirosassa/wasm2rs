@@ -120,9 +120,10 @@ fn a_sufficient_budget_runs_to_completion_and_is_readable() {
         MODULE,
         "let mut m = Instance::new();
          m.set_fuel(100);
-         // The entry of `down` plus one call per level: 4 calls for `down(3)`.
+         // The recursing arm of `down` pays once per level (3 levels); the base case
+         // `down(0)` is free.
          assert_eq!(m.down(3), 7);
-         assert_eq!(m.fuel(), 96);
+         assert_eq!(m.fuel(), 97);
          // 10 iterations plus the function entry.
          m.set_fuel(11);
          assert_eq!(m.sum(10), 55);
@@ -461,4 +462,242 @@ fn a_trap_at_the_resume_entry_leaves_the_continuation_resumable_after_a_refuel()
          m.add_fuel(10);
          assert_eq!(m.next(), 3);",
     );
+}
+
+/// Functions whose body is `<call-free prefix> if .. else .. end` with exactly one arm free
+/// of calls and loops: the entry charge moves into the other arm, so the free arm costs 0.
+const PATH_MODULE: &str = r#"(module
+    (type $t (func (param i32) (result i32)))
+    (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+    (func $fib (export "fib") (param i32) (result i32)
+      (if (result i32) (i32.lt_s (local.get 0) (i32.const 2))
+        (then (local.get 0))
+        (else (i32.add
+          (call $fib (i32.sub (local.get 0) (i32.const 1)))
+          (call $fib (i32.sub (local.get 0) (i32.const 2)))))))
+    ;; `if` without `else`: the implicit else is the free path.
+    (func $count (export "count") (param i32)
+      (if (local.get 0) (then (call $count (i32.sub (local.get 0) (i32.const 1))))))
+    ;; The charged arm is `then` this time.
+    (func $then_arm (export "then_arm") (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (call $then_arm (i32.sub (local.get 0) (i32.const 1))))
+        (else (i32.const 9))))
+    ;; Never terminates: the recursing arm is charged.
+    (func $forever (export "forever") (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (i32.const 1))
+        (else (call $forever (local.get 0)))))
+    ;; Never terminates: a loop in the non-free arm.
+    (func (export "spin_in_arm") (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (i32.const 1))
+        (else (loop $l (br $l)) (i32.const 0))))
+    ;; Both arms call: no free path, the entry stays charged.
+    (func (export "both") (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (call $leaf (i32.const 1)))
+        (else (call $leaf (i32.const 2)))))
+    (func $self_both (export "self_both") (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (call $self_both (local.get 0)))
+        (else (call $self_both (local.get 0)))))
+    ;; The call is in the prefix, so every path runs it: the entry stays charged.
+    (func (export "prefix_call") (param i32) (result i32)
+      (drop (call $leaf (local.get 0)))
+      (if (result i32) (local.get 0) (then (i32.const 1)) (else (call $leaf (i32.const 2)))))
+    ;; Code after the `if` runs on both paths: the entry stays charged.
+    (func (export "after_call") (param i32) (result i32)
+      (if (local.get 0) (then (nop)) (else (nop)))
+      (call $leaf (local.get 0)))
+    ;; An early exit with `br_if` is not the supported shape: the entry stays charged.
+    (func $early (export "early") (param i32)
+      (block (br_if 0 (local.get 0)) (call $early (local.get 0))))
+    ;; `return_call` in the arm: unsupported shape, the entry stays charged.
+    (func $tail (export "tail") (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (i32.const 1))
+        (else (return_call $tail (local.get 0)))))
+    (func (export "indirect_arm") (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (i32.const 1))
+        (else (call_indirect (type $t) (i32.const 0) (i32.const 0)))))
+    (table funcref (elem $leaf)))"#;
+
+#[test]
+fn a_free_arm_is_not_charged_and_the_other_arm_pays_once_per_activation() {
+    run(
+        "fuel_path",
+        PATH_MODULE,
+        "let mut m = Instance::new();
+         // The base case runs on an empty budget.
+         m.set_fuel(0);
+         assert_eq!(m.fib(1), 1);
+         assert_eq!(m.count(0), ());
+         assert_eq!(m.then_arm(0), 9);
+         assert_eq!(m.indirect_arm(1), 1);
+         assert_eq!(m.fuel(), 0);
+         // The indirect call sits in the charged arm.
+         m.set_fuel(10);
+         assert_eq!(m.indirect_arm(0), 1);
+         assert_eq!(m.fuel(), 9);
+         // fib(2) = 1 charged activation + 2 free ones; fib(3) = 2 charged + 3 free.
+         m.set_fuel(10);
+         assert_eq!(m.fib(2), 1);
+         assert_eq!(m.fuel(), 9);
+         m.set_fuel(10);
+         assert_eq!(m.fib(3), 2);
+         assert_eq!(m.fuel(), 8);
+         // 3 charged levels, then a free base case, for an `if` without `else` too.
+         m.set_fuel(10);
+         m.count(3);
+         assert_eq!(m.fuel(), 7);
+         m.set_fuel(10);
+         assert_eq!(m.then_arm(3), 9);
+         assert_eq!(m.fuel(), 7);
+         // The charged arm still traps on an empty budget.
+         m.set_fuel(0);
+         expect_out_of_fuel(|| m.fib(2));
+         m.set_fuel(0);
+         expect_out_of_fuel(|| m.count(1));",
+    );
+}
+
+#[test]
+fn a_budget_still_bounds_recursion_and_loops_that_hide_in_the_charged_arm() {
+    run(
+        "fuel_path_bound",
+        PATH_MODULE,
+        "let mut m = Instance::new();
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.forever(0));
+         assert_eq!(m.fuel(), 0);
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.spin_in_arm(0));
+         assert_eq!(m.fuel(), 0);
+         // The free path never needs fuel, the other path stops at any budget.
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.fib(60));",
+    );
+}
+
+#[test]
+fn shapes_outside_the_supported_pattern_keep_the_entry_charge() {
+    run(
+        "fuel_path_unsupported",
+        PATH_MODULE,
+        "let mut m = Instance::new();
+         // Each pays its entry, even on the path that calls nothing.
+         for (cost, f) in [
+             (1u64, Box::new(|m: &mut Instance| { m.both(1); }) as Box<dyn Fn(&mut Instance)>),
+             (1, Box::new(|m: &mut Instance| { m.prefix_call(1); })),
+             (1, Box::new(|m: &mut Instance| { m.after_call(1); })),
+             (1, Box::new(|m: &mut Instance| { m.early(1); })),
+             // The entry plus the self tail call's loop header.
+             (2, Box::new(|m: &mut Instance| { m.tail(1); })),
+         ] {
+             m.set_fuel(10);
+             f(&mut m);
+             assert_eq!(10 - m.fuel(), cost);
+         }
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.self_both(0));
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.early(0));
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.tail(0));",
+    );
+}
+
+#[test]
+fn only_the_charged_arm_carries_the_charge_in_the_generated_code() {
+    let generated = transpile(PATH_MODULE, true, false);
+    // fib, count, then_arm, forever, spin_in_arm, indirect_arm: one charge each, none at the
+    // entry. spin_in_arm also charges its loop header. both, self_both, prefix_call,
+    // after_call, early, tail keep their entry charge; `leaf` has none. `tail` also charges
+    // the loop header of its self tail call.
+    // (6 arms) + (1 loop header) + (6 entries) + (1 tail loop header) = 14.
+    assert_eq!(
+        generated.matches("self.fuel -= 1;").count(),
+        14,
+        "{generated}"
+    );
+    let fib = generated
+        .split("pub fn func1(")
+        .nth(1)
+        .and_then(|s| s.split("pub fn func2(").next())
+        .expect("fib body");
+    let charge = fib.find("self.fuel -= 1;").expect("fib charges");
+    let else_at = fib.find("} else {").expect("fib has an else");
+    assert!(
+        charge > else_at,
+        "the charge belongs to the else arm:\n{fib}"
+    );
+}
+
+/// The pattern inside continuations: a step function keeps its own checkpoints, and an
+/// ordinary function with the pattern that a continuation calls is bounded through its arm.
+const CONT_PATH_MODULE: &str = r#"(module
+    (elem declare func $gen $recurse)
+    (type $ft (func (result i32)))
+    (type $ct (cont $ft))
+    (tag $y (param i32))
+    (global $zero (mut i32) (i32.const 0))
+    (func $forever (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (i32.const 1))
+        (else (call $forever (local.get 0)))))
+    ;; A suspending step function whose `if` has the pattern's shape.
+    (func $gen (result i32)
+      (if (result i32) (global.get $zero)
+        (then (i32.const 1))
+        (else (i32.const 1) (suspend $y) (loop $l (br $l)) (i32.const 0))))
+    (func $recurse (result i32) (call $forever (i32.const 0)))
+    (func (export "spin_in_step") (result i32) (local $k (ref null $ct))
+      ref.func $gen cont.new $ct local.set $k
+      (block $on (result i32 (ref $ct))
+        local.get $k resume $ct (on $y $on)
+        return)
+      local.set $k
+      drop
+      local.get $k resume $ct)
+    (func (export "recurse_in_cont") (result i32)
+      ref.func $recurse cont.new $ct resume $ct))"#;
+
+#[test]
+fn the_pattern_inside_and_below_continuations_stays_bounded() {
+    run(
+        "fuel_cont_path",
+        CONT_PATH_MODULE,
+        "let mut m = Instance::new();
+         m.set_fuel(1000);
+         expect_out_of_fuel(|| m.spin_in_step());
+         assert_eq!(m.fuel(), 0);
+         m.set_fuel(1000);
+         expect_out_of_fuel(|| m.recurse_in_cont());
+         assert_eq!(m.fuel(), 0);",
+    );
+}
+
+#[test]
+fn a_spawned_child_recursing_in_the_charged_arm_runs_out_of_its_share() {
+    let wat = SPAWN_MODULE
+        .replace(
+            "(func (export \"wasi_thread_start\") (param i32 i32)\n",
+            "(func $forever (param i32) (result i32)
+              (if (result i32) (local.get 0)
+                (then (i32.const 1))
+                (else (call $forever (local.get 0)))))
+             (func (export \"wasi_thread_start\") (param i32 i32)\n      (drop (call $forever (i32.const 0)))\n",
+        );
+    let program = spawn_program(
+        &wat,
+        "let mut m = Instance::new(SharedMemory::new(65536));
+         m.set_fuel(10_000);
+         m.run();",
+    );
+    let bin = common::build("fuel_spawn_path", &program);
+    let out = Command::new(&bin).output().expect("run");
+    assert_eq!(out.status.code(), Some(134), "child must trap, not hang");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("all fuel consumed"));
 }

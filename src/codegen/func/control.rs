@@ -3,9 +3,9 @@ use std::mem;
 use wasmparser::{BlockType, ValType};
 
 use super::super::{
-    BrArm, BranchEscape, CatchArm, CatchKind, EXC_TYPE, Frame, FrameKind, Node, RegionNode, Rt,
-    TableCatch, TryRegionNode, TryState, Val, condition_code, decode_exc_value, default_value,
-    encode_exc_value, index_u32, reachable_after, rust_type,
+    BrArm, BranchEscape, CatchArm, CatchKind, EXC_TYPE, EntryArm, Frame, FrameKind, Node,
+    RegionNode, Rt, TableCatch, TryRegionNode, TryState, Val, condition_code, decode_exc_value,
+    default_value, encode_exc_value, index_u32, reachable_after, rust_type,
 };
 use super::{CatchPhase, EPOCH_CHECK, FUEL_CHARGE, TryBarrier};
 use crate::TranspileError;
@@ -90,7 +90,29 @@ impl<'a> super::FuncGen<'a> {
         // The condition is consumed before the surrounding stack is spilled, so
         // it is popped here rather than inside `push_frame`.
         let cond = self.pop()?;
-        self.push_frame(FrameKind::If, blockty, Some(condition_code(&cond.code)))
+        self.push_frame(FrameKind::If, blockty, Some(condition_code(&cond.code)))?;
+        if self.entry_arm == Some(EntryArm::Then) {
+            self.charge_entry_arm();
+        }
+        Ok(())
+    }
+
+    /// Emit the function's entry checkpoint at the start of the arm being lowered. Only
+    /// the function-level `if` qualifies (`frames.len() == 1`): the facts guarantee it is
+    /// the first control operator, and a wrapped body (extra synthetic frame) never gets
+    /// an `entry_arm`.
+    fn charge_entry_arm(&mut self) {
+        if self.frames.len() != 1 {
+            return;
+        }
+        if self.ctx.fuel {
+            self.node(Node::Line(FUEL_CHARGE.to_string()));
+        }
+        if self.ctx.epoch {
+            self.node(Node::Line(EPOCH_CHECK.to_string()));
+        }
+        self.entry_arm = None;
+        self.entry_arm_charged = true;
     }
 
     /// Spill the operand stack, allocate a label, and push a fresh frame that
@@ -232,6 +254,9 @@ impl<'a> super::FuncGen<'a> {
         self.stack.truncate(parent_height);
         self.stack.extend(entry_params);
         self.reachable = true;
+        if self.entry_arm == Some(EntryArm::Else) {
+            self.charge_entry_arm();
+        }
         Ok(())
     }
 
