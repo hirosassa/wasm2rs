@@ -108,7 +108,11 @@ through a reference, so a *hot* nested function would pay for it; list such a fu
 
 `FUZZ_OUTLINE=N` makes `fuzz-diff` transpile with `--outline=N` (see
 [differential-fuzzing.md](differential-fuzzing.md)); with `N = 2`, which outlines even the short
-bodies `wasm-smith` makes, seeds 0-299 agree with wasmtime (see the PR for the count).
+bodies `wasm-smith` makes, seeds 0-299 agree with wasmtime in the profiles base (279 match, 21 skip),
+exceptions (281, 19), multi-table (277, 23), memory64 (277, 23), simd (281, 19), tail-call (271, 29)
+and multi-memory (276, 24): the same counts as without `--outline`, no mismatch and nothing that
+does not compile. (The first run of `exceptions` found a `try` dispatch split across a closure and
+a name used only inside a `try`; both are fixed and pinned.)
 
 ## What is left (not done here)
 
