@@ -420,6 +420,16 @@ pub struct TranspileOptions {
     /// listed index that names no function is ignored. See `docs/hot-cold-split.md`.
     pub hot_funcs: Option<Vec<u32>>,
 
+    /// Record which functions run, to collect the [`hot_funcs`](TranspileOptions::hot_funcs)
+    /// list without a sampling profiler. Every defined function sets its flag in a module-level
+    /// `static` (one relaxed byte store on entry, shared by all instances and threads), and the
+    /// generated `pub fn wasm2rs_profile_hot_funcs() -> String` returns the functions that ran
+    /// as a `--hot-funcs` file (one function index per line). The host decides when to call it;
+    /// a process that ends through `std::process::exit` needs it from an `atexit` hook. Not
+    /// combinable with `hot_funcs`, which is the second step of the same workflow. `false` (the
+    /// default) emits exactly what it did before. See `docs/hot-cold-split.md`.
+    pub profile_funcs: bool,
+
     /// How many threads generate function bodies. The output is byte-identical
     /// for every value: the per-function pieces are joined in function-index
     /// order. `1` stays on the calling thread; `0` (the default) picks the
@@ -491,6 +501,7 @@ impl Default for TranspileOptions {
             cgu: 0,
             entry_exports: None,
             hot_funcs: None,
+            profile_funcs: false,
             jobs: 0,
             named_exports: false,
             named_imports: false,
@@ -568,6 +579,13 @@ impl TranspileOptions {
     #[must_use]
     pub fn with_hot_funcs(mut self, hot_funcs: Option<Vec<u32>>) -> Self {
         self.hot_funcs = hot_funcs;
+        self
+    }
+
+    /// Set [`TranspileOptions::profile_funcs`].
+    #[must_use]
+    pub fn with_profile_funcs(mut self, profile_funcs: bool) -> Self {
+        self.profile_funcs = profile_funcs;
         self
     }
 

@@ -531,3 +531,67 @@ fn a_repeated_example_run_reuses_the_cached_program() {
     );
     std::fs::remove_dir_all(&cache).ok();
 }
+
+/// `$WASM2RS_PROFILE_OUT` builds the program with `profile_funcs` and writes the functions that
+/// ran as a `--hot-funcs` file when the process ends; the file is accepted by `--hot-funcs`.
+#[test]
+fn the_profile_of_a_run_is_written_at_exit_and_feeds_hot_funcs() {
+    let component = component();
+    let profile = common::scratch_dir("profile").join("hot.txt");
+    let out = example_command(&component, "profile", &["hello"], "1")
+        .env("WASM2RS_PROFILE_OUT", &profile)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&profile).expect("the profile is written at exit");
+    let ran: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert!(!ran.is_empty(), "{text}");
+    assert!(ran.iter().all(|l| l.parse::<u32>().is_ok()), "{text}");
+
+    let wasm = profile.with_extension("wasm");
+    std::fs::write(&wasm, &component).unwrap();
+    let transpiled = Command::new(env!("CARGO_BIN_EXE_wasm2rs"))
+        .arg("--component")
+        .arg(format!("--hot-funcs={}", profile.display()))
+        .arg(&wasm)
+        .output()
+        .unwrap();
+    assert!(
+        transpiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&transpiled.stderr)
+    );
+}
+
+/// A trap ends the process through `exit(134)`; the profile of what ran up to it is still written.
+#[test]
+fn the_profile_is_written_when_the_guest_traps() {
+    let core = r#"
+(module
+  (import "wasi:cli/environment@0.2.0" "get-arguments" (func $args (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) (i32.const 0))
+  (func (export "wasi:cli/run@0.2.0#run") (result i32) unreachable))
+"#;
+    let world = r#"
+package test:t;
+world w {
+  import wasi:cli/environment@0.2.0;
+  export wasi:cli/run@0.2.0;
+}
+"#;
+    let profile = common::scratch_dir("profile-trap").join("hot.txt");
+    let out = example_command(&component_of(world, core), "profile-trap", &[], "1")
+        .env("WASM2RS_PROFILE_OUT", &profile)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(134));
+    let text = std::fs::read_to_string(&profile).expect("the profile is written on a trap");
+    // function 0 is the import and 1 is `cabi_realloc`, which never ran
+    let ran: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(ran, ["2"], "{text}");
+}

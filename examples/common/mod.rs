@@ -18,9 +18,11 @@ pub fn transpile_exporting(
     interface: &str,
     func: &str,
     typed_traps: bool,
+    profile_funcs: bool,
 ) -> Result<(String, String), String> {
     let mut options = ComponentOptions::default();
     options.transpile.typed_traps = typed_traps;
+    options.transpile.profile_funcs = profile_funcs;
     let (code, exports) =
         transpile_component_with_exports(component, &options).map_err(|e| e.to_string())?;
     let Some(found) = exports

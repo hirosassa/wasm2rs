@@ -145,6 +145,21 @@ pub(super) fn render_rt_helpers(used: &HashSet<Rt>, typed: bool) -> String {
     out
 }
 
+/// The flags and the dump function of `TranspileOptions::profile_funcs`: one byte per defined
+/// function, and the `--hot-funcs` text of the ones that ran (by full function index).
+pub(super) fn profile_lines(n_defined: usize, first_index: usize) -> String {
+    format!(
+        "static WASM2RS_PROFILE: [::std::sync::atomic::AtomicU8; {n_defined}] = [const {{ ::std::sync::atomic::AtomicU8::new(0) }}; {n_defined}];\n\
+         /// The functions that ran so far, as a `wasm2rs --hot-funcs` file.\n\
+         pub fn wasm2rs_profile_hot_funcs() -> String {{\n    \
+         let mut out = String::from(\"# functions that ran (wasm2rs --profile-funcs)\\n\");\n    \
+         for (slot, flag) in WASM2RS_PROFILE.iter().enumerate() {{\n        \
+         if flag.load(::std::sync::atomic::Ordering::Relaxed) != 0 {{\n            \
+         out.push_str(&format!(\"{{}}\\n\", slot + {first_index}));\n        }}\n    }}\n    \
+         out\n}}\n"
+    )
+}
+
 /// Whether the typed output defines `Wasm2RsTrap` for these helpers, i.e. whether
 /// generated code outside the helpers may name the type.
 pub(super) fn defines_trap_type(used: &HashSet<Rt>, typed: bool) -> bool {

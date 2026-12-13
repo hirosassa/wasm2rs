@@ -158,6 +158,7 @@ fn run() -> Result<(), String> {
     let mut cgu = 0usize;
     // `None` until `--hot-funcs=<file>` says; see `parse_hot_funcs`.
     let mut hot_funcs: Option<Vec<u32>> = None;
+    let mut profile_funcs = false;
     let mut jobs = 0usize;
     let mut call_depth_limit: Option<u32> = None;
     let mut positional: Vec<String> = Vec::new();
@@ -185,6 +186,9 @@ fn run() -> Result<(), String> {
             continue;
         }
         if let Some(path) = arg.strip_prefix("--hot-funcs=") {
+            if profile_funcs {
+                return Err(PROFILE_HOT_CONFLICT.to_string());
+            }
             let text = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read --hot-funcs file {path}: {e}"))?;
             hot_funcs = Some(
@@ -254,6 +258,12 @@ fn run() -> Result<(), String> {
             "--reentrant-imports" => reentrant_imports = true,
             "--fuel" => fuel = true,
             "--epoch" => epoch = true,
+            "--profile-funcs" => {
+                if hot_funcs.is_some() {
+                    return Err(PROFILE_HOT_CONFLICT.to_string());
+                }
+                profile_funcs = true;
+            }
             "--data-files" | "--no-data-files" => {
                 let on = arg == "--data-files";
                 if data_files_flag.is_some_and(|prev| prev != on) {
@@ -301,6 +311,7 @@ fn run() -> Result<(), String> {
             (split_dispatch.unwrap_or(0) > 0, "--split-dispatch"),
             (jobs > 0, "--jobs"),
             (hot_funcs.is_some(), "--hot-funcs"),
+            (profile_funcs, "--profile-funcs"),
             (outline > 0, "--outline"),
             (cgu > 0, "--cgu"),
             (call_depth_limit.is_some(), "--call-depth-limit"),
@@ -350,6 +361,7 @@ fn run() -> Result<(), String> {
                 .with_epoch(epoch)
                 .with_split_dispatch(split_dispatch.unwrap_or(defaults.transpile.split_dispatch))
                 .with_hot_funcs(hot_funcs)
+                .with_profile_funcs(profile_funcs)
                 .with_outline(outline)
                 .with_cgu(cgu)
                 .with_jobs(jobs),
@@ -444,6 +456,7 @@ fn run() -> Result<(), String> {
         .with_split_dispatch(split_dispatch.unwrap_or(0))
         .with_entry_exports(entry_exports)
         .with_hot_funcs(hot_funcs)
+        .with_profile_funcs(profile_funcs)
         .with_outline(outline)
         .with_cgu(cgu)
         .with_jobs(jobs)
@@ -508,6 +521,8 @@ fn hot_func_index(line: &str) -> Option<u32> {
         .then(|| digits.parse().ok())
         .flatten()
 }
+
+const PROFILE_HOT_CONFLICT: &str = "--profile-funcs and --hot-funcs cannot be combined: collect the profile first, then transpile again with the list";
 
 /// Parse a `--hot-funcs` file: one function per line, either an index (`5836`) or the name a
 /// profile shows (`func5836`, also `func5836_part2` or `func5836_tc`, which name the same
