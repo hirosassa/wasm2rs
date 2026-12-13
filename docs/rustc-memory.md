@@ -205,6 +205,37 @@ the same +3.5%. JS run time was not measured (no benchmark component). **Recomme
 when the `opt-level=1` build time matters more than a few percent of speed; leave it off for a
 build that is run for a long time.**
 
+## Where the JS front end's 8 GB goes (#512)
+
+JS component (jco, `wasip2_run` program, 1 967 147 lines, 117 MB, 13 831 functions), `rustc
++nightly 1.102`, `-Z no-codegen`, footprint, one run each. Text transformations of the generated
+source, none of them is in the generator.
+
+| variant | peak |
+|---|---|
+| as generated | 8.08 GB, 45 s |
+| parse only / no analysis | 2.55 / 3.19 GB |
+| every function body `loop {}` (the floor) | 2.79 GB |
+| 1 function in 2 stubbed (about half the lines) | 5.10 GB |
+| 3 functions in 4 stubbed | 3.65 GB |
+| the 373 053 `self.r32/r8u/r8s/r16u/r16s(..)` calls replaced by `0i32` | 6.49 GB (-1.6 GB) |
+| the 234 118 `self.w32/w16/w8(..)` calls replaced by `()` | 6.76 GB (-1.3 GB) |
+| all 728 439 `self.r*/w*(..)` calls made on a `Copy` unit struct instead of `self` | 7.57 GB (-0.5 GB) |
+| 42 009 adjacent `let vN = e; use(vN)` inlined | 7.72 GB, but 5 871 borrow errors (two-phase borrows) |
+
+- **The cost is the call, not the borrow of `self`.** A memory helper call costs about 4.5 KB;
+  making it not borrow `self` at all (no reborrow, no loan) saves 0.7 KB of that. Fewer `&mut *self`
+  reborrows is not a lever. The calls cannot go away either: a helper is the bounds check.
+- **Inlining the `let vN` temporaries does not work**: the 269 000 `let`s are what keeps nested
+  `self.f(self.r32(..))` from a second mutable borrow; inlining only the adjacent ones (42 000)
+  already breaks 5 871 sites and saves 0.4 GB at best.
+- **The front end is linear in the bodies.** 2.8 GB are the module itself (AST, signatures,
+  dispatch); 5.3 GB is 2.7 KB per body line. Half of the functions give 5.1 GB, a quarter 3.65 GB:
+  a crate with 1/k of the functions needs about `2.8 + 5.3 / k` GB if it also has to read the whole
+  source, less if it holds only its own part.
+- `wrapping_add`/`wrapping_sub` (275 000 calls) were not measured: the replacement by `+` changes
+  the result under `-C overflow-checks` anyway.
+
 ## What is left (not done here)
 
 - The front end keeps 3.5-4.4 KB per line, so the next gain is fewer lines or fewer MIR locals
