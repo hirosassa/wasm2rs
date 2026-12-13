@@ -135,6 +135,8 @@ byte), but only where two types match; a module without such types is as before 
 | `-C opt-level=1`, whole build | 8.97 GB, 171 s | **6.87 GB (-23%)**, 156 s |
 | with `--outline=1000`, analysis only | 6.78 GB | **5.26 GB** |
 
+A forwarding method is one more call (and native stack frame) on an indirect call of a type that is not the first of its group; `-C opt-level=1` inlines it, at `opt-level=0` it is a real frame (run-time cost not measured). With `--call-depth-limit` the counter is entered once, by the forwarder.
+
 JS has 59 types in 44 signatures (12 949 lines, 0.7%): unchanged (7.94 GB analysis).
 
 ## Measured, not done (#503)

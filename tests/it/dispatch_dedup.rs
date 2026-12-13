@@ -68,3 +68,60 @@ fn both_dispatch_methods_still_reach_the_targets_and_trap_on_a_bad_handle() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+// Recursion through the table makes the dispatch guarded (call-depth limit), the
+// `return_call_indirect` makes a `_tc` variant and the import makes the host arm.
+const GUARDED_TC_HOST: &str = r#"
+    (module
+      (type $a (func (param i32) (result i32)))
+      (type $b (func (param i32) (result i32)))
+      (import "env" "h" (func $h (result i32)))
+      (table 2 funcref)
+      (elem (i32.const 0) $rec $g)
+      (func $rec (param i32) (result i32)
+        (if (result i32) (local.get 0)
+          (then (return_call_indirect (type $a)
+                  (i32.sub (local.get 0) (i32.const 1)) (i32.const 1)))
+          (else (call $h))))
+      (func $g (param i32) (result i32)
+        (call_indirect (type $b) (local.get 0) (i32.const 0))))
+    "#;
+
+#[test]
+fn forwarding_composes_with_the_depth_guard_the_tc_variant_and_a_host() {
+    let wasm = wat::parse_str(GUARDED_TC_HOST).expect("valid wat");
+    let generated = wasm2rs::transpile_with_options(
+        &wasm,
+        &wasm2rs::TranspileOptions::default().with_call_depth_limit(Some(1000)),
+    )
+    .expect("transpile ok");
+    let program = format!(
+        "{generated}\n{}",
+        r#"
+        struct H;
+        impl Imports for H {
+            fn import0(&mut self) -> i32 { 7 }
+        }
+        fn main() {
+            let mut inst = Instance::new(H);
+            assert_eq!(inst.func1(5), 7);
+            assert_eq!(inst.call_ref_t1(1, 3), 7);
+        }
+        "#
+    );
+    let bin = crate::common::build("wasm2rs_dispatch_dedup_guarded", &program);
+    let run = Command::new(&bin).output().expect("run generated binary");
+    assert!(
+        run.status.success(),
+        "{:?} {} {}",
+        run.status,
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // both types are guarded and have a `_tc` variant, and the second forwards past the counter
+    assert!(
+        generated.contains("self.call_ref_t0_u(f, a0)"),
+        "{generated}"
+    );
+    assert!(generated.contains("self.call_ref_t0_tc_u(f, a0, __tc)"));
+}
