@@ -261,3 +261,82 @@ fn a_module_with_continuations_is_interruptible() {
          timer.join().unwrap();",
     );
 }
+
+/// A module whose `run` blocks in `poll_oneoff` on a 60 s relative monotonic clock.
+fn blocked_poll_module() -> String {
+    let mut sub = [0u8; 48];
+    sub[16..20].copy_from_slice(&1u32.to_le_bytes());
+    sub[24..32].copy_from_slice(&60_000_000_000u64.to_le_bytes());
+    let bytes: String = sub.iter().map(|b| format!("\\{b:02x}")).collect();
+    format!(
+        r#"(module
+            (import "wasi_snapshot_preview1" "poll_oneoff"
+              (func $poll (param i32 i32 i32 i32) (result i32)))
+            (memory 1)
+            (data (i32.const 0) "{bytes}")
+            (func (export "run") (result i32)
+              i32.const 0 i32.const 512 i32.const 1 i32.const 1024
+              call $poll))"#
+    )
+}
+
+const BUMP_AFTER_50MS: &str = "let handle = m.epoch();
+         let timer = std::thread::spawn(move || {
+             std::thread::sleep(std::time::Duration::from_millis(50));
+             handle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         });
+         let start = std::time::Instant::now();";
+
+#[test]
+fn a_bump_interrupts_a_blocked_poll_oneoff() {
+    run(
+        "epoch_blocked_poll",
+        &blocked_poll_module(),
+        &format!(
+            "let mut m = Instance::new();
+         m.set_epoch_deadline(1);
+         {BUMP_AFTER_50MS}
+         expect_epoch_trap(|| m.run());
+         assert!(start.elapsed() < std::time::Duration::from_secs(10), \"not interrupted\");
+         timer.join().unwrap();"
+        ),
+    );
+}
+
+#[test]
+fn a_bump_interrupts_a_blocked_atomic_wait() {
+    let wat = r#"(module
+        (memory 1 1 shared)
+        (func (export "run") (result i32)
+          i32.const 0 i32.const 0 i64.const -1 memory.atomic.wait32))"#;
+    run(
+        "epoch_blocked_wait",
+        wat,
+        &format!(
+            "let mut m = Instance::new();
+         m.set_epoch_deadline(1);
+         {BUMP_AFTER_50MS}
+         expect_epoch_trap(|| m.run());
+         assert!(start.elapsed() < std::time::Duration::from_secs(10), \"not interrupted\");
+         timer.join().unwrap();"
+        ),
+    );
+}
+
+#[test]
+fn a_wait_that_ends_before_the_deadline_is_unaffected() {
+    let wat = r#"(module
+        (memory 1 1 shared)
+        (func (export "timed_out") (result i32)
+          i32.const 0 i32.const 0 i64.const 30000000 memory.atomic.wait32)
+        (func (export "mismatch") (result i32)
+          i32.const 0 i32.const 1 i64.const -1 memory.atomic.wait32))"#;
+    run(
+        "epoch_wait_unaffected",
+        wat,
+        "let mut m = Instance::new();
+         m.set_epoch_deadline(5);
+         assert_eq!(m.timed_out(), 2);
+         assert_eq!(m.mismatch(), 1);",
+    );
+}

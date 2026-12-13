@@ -32,6 +32,10 @@ pub enum WasiTrap {
         /// The source's [`RandomError`](crate::RandomError), as text.
         message: String,
     },
+    /// A blocking wait (`poll`, `pollable.block`, a blocking stream read) was cut short
+    /// because the epoch reached the deadline set with
+    /// [`WasiHostBuilder::interrupt_on_epoch`](crate::WasiHostBuilder::interrupt_on_epoch).
+    EpochDeadline,
 }
 
 impl fmt::Display for WasiTrap {
@@ -45,6 +49,7 @@ impl fmt::Display for WasiTrap {
             WasiTrap::RandomSourceFailed { message } => {
                 write!(f, "wasi:random: the random source failed: {message}")
             }
+            WasiTrap::EpochDeadline => f.write_str("epoch deadline reached"),
         }
     }
 }

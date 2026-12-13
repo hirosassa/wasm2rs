@@ -809,6 +809,9 @@ pub(super) struct WasiAccess {
     /// `i64`, and the records that hold them are twice as wide (`@PTR@`,
     /// `@UPTR@` and the `wide` fragments of `wasi_parts.tpl`).
     pub(super) wide: bool,
+    /// `--epoch`: a blocking sleep is cut into slices that re-check the deadline
+    /// (`@SLEEP@`), so a bump interrupts it.
+    pub(super) epoch: bool,
 }
 
 impl WasiAccess {
@@ -828,7 +831,13 @@ impl WasiAccess {
         } else {
             ("i32", "u32")
         };
-        line.replace("@MEM_MUT@", mem_mut)
+        let sleep = if self.epoch {
+            "{ let mut left = wait; loop { if self.epoch.load(std::sync::atomic::Ordering::Relaxed) >= self.epoch_deadline { trap_epoch_deadline(); } if left.is_zero() { break; } let slice = left.min(std::time::Duration::from_millis(10)); std::thread::sleep(slice); left -= slice; } }"
+        } else {
+            "std::thread::sleep(wait);"
+        };
+        line.replace("@SLEEP@", sleep)
+            .replace("@MEM_MUT@", mem_mut)
             .replace("@MEM@", mem)
             .replace("@FDS@", fds)
             .replace("@UPTR@", uptr)

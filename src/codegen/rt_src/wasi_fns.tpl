@@ -1112,7 +1112,7 @@ fn wasi_poll_oneoff(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
         std::time::Duration::ZERO
     };
     if !wait.is_zero() {
-        std::thread::sleep(wait);
+        @SLEEP@
     }
     for (userdata, due) in clocks {
         if due <= wait {

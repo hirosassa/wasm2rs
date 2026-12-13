@@ -730,3 +730,66 @@ fn the_stdin_pollable_is_ready_with_bytes_or_at_the_end_not_before() {
         Err(wasm2rs_wasi::wasi_io_streams::StreamError::Closed)
     );
 }
+
+/// A host that interrupts blocking waits once `epoch` reaches the deadline: the epoch is the
+/// one an instance built with `--epoch` exposes (`Instance::epoch`).
+fn interruptible(epoch: &Arc<std::sync::atomic::AtomicU64>, deadline: u64) -> WasiHost {
+    builder()
+        .typed_traps(true)
+        .interrupt_on_epoch(epoch.clone(), deadline)
+        .build()
+        .unwrap()
+}
+
+fn bump_after(epoch: &Arc<std::sync::atomic::AtomicU64>, ms: u64) -> std::thread::JoinHandle<()> {
+    let epoch = epoch.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    })
+}
+
+fn caught<R>(f: impl FnOnce() -> R) -> Box<dyn std::any::Any + Send> {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::panic::set_hook(prev);
+    r.err().expect("expected a trap")
+}
+
+#[test]
+fn an_epoch_bump_interrupts_a_blocking_pollable_wait() {
+    let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut host = interruptible(&epoch, 1);
+    let hour = host.wasi_clocks_monotonic_clock_subscribe_duration(3_600_000_000_000);
+    let timer = bump_after(&epoch, 50);
+    let start = std::time::Instant::now();
+    let payload = caught(|| host.wasi_io_poll_method_pollable_block(hour));
+    assert_eq!(
+        payload.downcast_ref::<wasm2rs_wasi::WasiTrap>(),
+        Some(&wasm2rs_wasi::WasiTrap::EpochDeadline)
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    timer.join().unwrap();
+    // The trap did not poison the host: a later wait still works.
+    let soon = host.wasi_clocks_monotonic_clock_subscribe_duration(1_000_000);
+    host.set_epoch_deadline(u64::MAX);
+    host.wasi_io_poll_method_pollable_block(soon);
+}
+
+#[test]
+fn a_poll_list_is_interrupted_too_and_an_unreached_deadline_changes_nothing() {
+    let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut host = interruptible(&epoch, 5);
+    let short = host.wasi_clocks_monotonic_clock_subscribe_duration(20_000_000);
+    assert_eq!(host.wasi_io_poll_poll(vec![short]), vec![0]);
+    let hour = host.wasi_clocks_monotonic_clock_subscribe_duration(3_600_000_000_000);
+    let timer = bump_after(&epoch, 30);
+    epoch.fetch_add(4, std::sync::atomic::Ordering::Relaxed);
+    let payload = caught(|| host.wasi_io_poll_poll(vec![hour]));
+    assert_eq!(
+        payload.downcast_ref::<wasm2rs_wasi::WasiTrap>(),
+        Some(&wasm2rs_wasi::WasiTrap::EpochDeadline)
+    );
+    timer.join().unwrap();
+}

@@ -65,6 +65,14 @@ generated code raises (both are on by default there); a host that classifies tra
 three. The thread-spawn wrapper of a generated wasi-threads / emscripten program prints a `WasiTrap`
 that ends a spawned thread.
 
+## Interrupting blocking waits
+
+`WasiHost::builder().interrupt_on_epoch(instance.epoch(), deadline)` makes `poll`,
+`pollable.block` and blocking stream reads trap with `WasiTrap::EpochDeadline` once the epoch
+of a module transpiled with `--epoch` reaches `deadline` (checked every 10 ms; a string panic,
+`epoch deadline reached`, without `typed_traps`). `WasiHost::set_epoch_deadline` changes the
+deadline. A blocked socket write or flush is not interrupted.
+
 ## HTTP client (feature `http-client`)
 
 `wasi:http` requests go through an `HttpClient` given with `.http_client(..)`. The feature

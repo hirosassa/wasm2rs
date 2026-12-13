@@ -200,7 +200,7 @@ pub(super) fn render_module_head(
     // A shared module emits the thread-shareable `SharedMemory` runtime once,
     // at module scope, ahead of the `Instance` type that stores it.
     if ctx.memory.shared {
-        lines.extend(shared_memory_runtime_lines(ctx.typed_traps));
+        lines.extend(shared_memory_runtime_lines(ctx.typed_traps, ctx.epoch));
         lines.push(String::new());
     }
     // Module-scope statics backing the data and element segments.
@@ -243,6 +243,7 @@ pub(super) fn render_module_head(
         ctx.memory.shared,
         parts.memories.first().is_some_and(|m| m.memory64),
         typed_trap_type,
+        ctx.epoch,
     ));
     inner.extend(helper_method_lines(
         used,

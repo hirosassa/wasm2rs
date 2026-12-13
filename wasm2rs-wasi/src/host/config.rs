@@ -1,6 +1,6 @@
 //! Configuration of a [`WasiHost`]: [`WasiHostBuilder`] and the types it takes.
 
-use super::{Clock, HttpClient, OpenDescriptor, Preopen, RandomSource, WasiHost};
+use super::{Clock, HttpClient, Interrupt, OpenDescriptor, Preopen, RandomSource, WasiHost};
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -90,6 +90,7 @@ pub struct WasiHostBuilder {
     stdout: Option<Box<dyn Write + Send>>,
     stderr: Option<Box<dyn Write + Send>>,
     typed_traps: bool,
+    interrupt: Option<Interrupt>,
 }
 
 impl WasiHostBuilder {
@@ -183,6 +184,24 @@ impl WasiHostBuilder {
         self
     }
 
+    /// Cuts a blocking wait short once `epoch` reaches `deadline`, as the guest's own checks do
+    /// for a module transpiled with `--epoch`: pass the `Arc<AtomicU64>` of
+    /// `Instance::epoch()` and the deadline given to `set_epoch_deadline` (a timer thread
+    /// bumping the counter then interrupts a guest blocked in `poll`, `pollable.block` or a
+    /// blocking stdin read). The wait unwinds with [`WasiTrap::EpochDeadline`](crate::WasiTrap::EpochDeadline)
+    /// (a string panic, `epoch deadline reached`, without [`typed_traps`](Self::typed_traps)).
+    /// The check runs in slices of at most 10 ms, so the latency is that long. A wait on a
+    /// socket write or flush, and an OS-level blocking read, are not interrupted. The
+    /// deadline is a snapshot; [`WasiHost::set_epoch_deadline`] changes it later.
+    pub fn interrupt_on_epoch(
+        mut self,
+        epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        deadline: u64,
+    ) -> Self {
+        self.interrupt = Some(Interrupt { epoch, deadline });
+        self
+    }
+
     /// Whether a trap the host raises (an unknown handle, an exhausted handle table, a missing
     /// or failing random source) unwinds with a [`WasiTrap`](crate::WasiTrap) payload instead
     /// of a message string (off by default). See [`WasiTrap`](crate::WasiTrap) for what is
@@ -201,6 +220,7 @@ impl WasiHostBuilder {
         host.stdout = self.stdout;
         host.stderr = self.stderr;
         host.typed_traps = self.typed_traps;
+        host.interrupt = self.interrupt;
         if let Some(clock) = self.clock {
             host.clock = clock;
         }
@@ -222,6 +242,14 @@ impl WasiHostBuilder {
 }
 
 impl WasiHost {
+    /// Sets the deadline of [`WasiHostBuilder::interrupt_on_epoch`]; without that call there
+    /// is no epoch to compare with and this does nothing.
+    pub fn set_epoch_deadline(&mut self, deadline: u64) {
+        if let Some(interrupt) = self.interrupt.as_mut() {
+            interrupt.deadline = deadline;
+        }
+    }
+
     /// A builder for a host with the guest's arguments, environment, preopens and network
     /// policy.
     pub fn builder() -> WasiHostBuilder {

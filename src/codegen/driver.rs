@@ -928,6 +928,15 @@ fn add_cont_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
             deps.rt.insert(Rt::TrapEpochDeadline);
         }
     }
+    // The sliced `poll_oneoff` sleep of `--epoch` checks the deadline itself.
+    if ctx.epoch
+        && ctx
+            .imports
+            .iter()
+            .any(|im| im.wasi == Some(WasiFn::PollOneoff))
+    {
+        deps.rt.insert(Rt::TrapEpochDeadline);
+    }
     if ctx.typed_traps && !ctx.cont.bodies.is_empty() {
         deps.rt.extend([
             Rt::TrapConsumedContinuation,

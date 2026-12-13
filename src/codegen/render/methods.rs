@@ -15,12 +15,14 @@ pub(super) fn wasi_method_lines(
     shared: bool,
     memory64: bool,
     typed_trap_type: bool,
+    epoch: bool,
 ) -> Vec<String> {
     let wasi_files = layout.wasi_files;
     let access = WasiAccess {
         shared_memory: shared,
         locked_fds: layout.wasi_threads && wasi_files,
         wide: memory64,
+        epoch,
     };
     let mut inner: Vec<String> = Vec::new();
     let mut wasi_emitted: Vec<WasiFn> = Vec::new();

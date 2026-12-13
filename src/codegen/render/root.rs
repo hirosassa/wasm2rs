@@ -20,8 +20,16 @@ use std::collections::HashSet;
 /// in wasm, two threads racing on the same bytes see unspecified values, which
 /// Rust formally calls a data race. Atomic operations are real atomic
 /// instructions (sequentially consistent) and trap on a misaligned address.
-pub(super) fn shared_memory_runtime_lines(typed: bool) -> Vec<String> {
-    let lines = crate::codegen::runtime::source_lines(include_str!("../rt_src/shared_memory.rs"));
+pub(super) fn shared_memory_runtime_lines(typed: bool, epoch: bool) -> Vec<String> {
+    let mut lines =
+        crate::codegen::runtime::source_lines(include_str!("../rt_src/shared_memory.rs"));
+    if epoch {
+        // The interruptible `wait` of `--epoch`, kept out of the plain runtime so the
+        // output without the option is unchanged.
+        lines.extend(crate::codegen::runtime::source_lines(include_str!(
+            "../rt_src/shared_wait_epoch.rs"
+        )));
+    }
     if typed {
         typed_shared_memory_lines(lines)
     } else {
