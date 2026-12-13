@@ -18,7 +18,7 @@ interruption (`--epoch`, #497) is the second mode, see "Epoch interruption".
 A back-edge to a loop header and a call are the only ways for execution to be unbounded,
 so charging 1 unit at each loop-header entry (once per iteration, since every
 `br`/`br_if` to the loop lands on the header) and at the entry of each defined function
-that has a loop or a call bounds the run (see "Leaf functions" below for the ones left out). Charging per basic block would make fuel closer to an instruction count, but a
+that has a loop or a call bounds the run (see "Leaf functions" and "Entry arm" below for the ones left out or moved). Charging per basic block would make fuel closer to an instruction count, but a
 block's cost would be a compile-time constant added to the same decrement, so it can be
 layered on later without changing the API: the first version charges `1`.
 
@@ -150,14 +150,75 @@ charge at `$add`'s entry added back:
 | workload | off (ms) | fuel before | fuel after | epoch before | epoch after |
 |---|---|---|---|---|---|
 | `fibhelp` (leaf helper per call) | 188 | 3.00x | **2.01x** | 1.32x | **1.08x** |
-| `fib` (self-recursive, no leaf) | 191 | 2.03x | 2.03x | 1.12x | 1.12x |
+| `fib` (self-recursive, no leaf) | 191 | 2.03x | 2.03x (leaf rule alone; 1.03x with the entry arm below) | 1.12x | 1.12x (1.02x) |
 
-**This does not speed up a plain recursive `fib`**: `fib` calls itself, so it is not a
-leaf and every activation must stay charged (each trip around a recursion is the only thing
-that bounds it). The 2.1x of the issue is therefore not reduced by this rule; only the
-helper-heavy shape above is. Cutting the cost of the remaining entry charge would need a
-different mechanism (e.g. checking every k-th activation), which gives up the exact
-"one unit per recursion" count.
+**A plain recursive `fib` is not a leaf**: it calls itself, so every activation that can
+recurse must stay charged. That is what the next section addresses.
+
+## Entry arm (the charge moves onto the path that needs it, #507)
+
+`fib(n) = if n < 2 { n } else { fib(n-1) + fib(n-2) }` has a base case that calls nothing
+and loops nowhere, and about 62% of its activations take it. Charging the entry pays for
+those too; the exact fuel is the one thing the leaf rule cannot skip.
+
+**The shape.** A body that is `<plain prefix> if .. [else ..] end <plain suffix>`, where the
+prefix and suffix contain no control operator (`block`, `loop`, `try`, a second `if`...),
+no call and no `resume`/`switch`/`suspend`, and **exactly one arm** of that `if` contains a
+`loop` or a call (`FuncFacts::entry_arm`, a syntactic fact like `has_loop_or_call`). An
+`if` without `else` qualifies when its `then` arm has the call (the implicit `else` is the
+free path).
+
+**The rule.** The entry charge (fuel and epoch alike) is emitted at the start of that arm
+instead of at the function entry. A path through the free arm charges nothing; a path
+through the other arm charges exactly once, before its first loop or call. Loop headers
+are charged as before.
+
+**Why the bound survives.** Same argument as the leaf rule, per path: a free path runs each
+instruction at most once, so it executes at most `size` steps; any trip around a loop or a
+recursion goes through a loop header or a call, and every call or loop is inside the
+charged arm, behind its charge. Infinite recursion (`f` calling itself from the charged
+arm) and infinite loops in the charged arm still stop, and so does a body whose arm hides
+both. Tests: `tests/it/fuel.rs` (`a_budget_still_bounds_recursion_and_loops_that_hide_in_the_charged_arm`,
+the continuation and wasi-threads variants) and `tests/it/epoch.rs`.
+
+**What changes.**
+
+- *Fewer units, never more.* A function in the shape now costs 1 per activation that takes
+  the charged arm and 0 for one that takes the free arm (before: 1 for each). `fib(3)`: 5
+  activations, 2 of them take the `else` arm, so 2 units instead of 5; `down(3)` in the
+  tests costs 3 instead of 4. A budget calibrated against the old counts goes further;
+  fuel is still a checkpoint count, not an instruction count (first section).
+- *Where `OutOfFuel` / `EpochDeadline` is raised.* At the start of the charged arm, not at
+  the entry. An activation that takes only the free arm succeeds on an empty budget or past
+  the deadline (it did trap at entry before). Whatever it would have run is bounded and
+  call-free.
+- *Remaining fuel after the trap* is still 0, and a trap leaves the instance usable.
+
+**Not covered (still charged at the entry, by design of the first version).**
+
+- both arms with a call or loop; a call, loop or other control operator in the prefix; any
+  operator after the `if` that calls or branches structurally (code after the `if` runs on
+  both paths);
+- an early exit written as `block` + `br_if` (the structured shape is different, a later
+  extension);
+- a function with a trampolined tail call (`return_call`) or a `br` to the function label
+  (the body is wrapped in a synthetic frame), and step functions of continuations, which
+  have their own per-resume charge. If the `if` is never lowered (dead code) the entry
+  keeps the charge, so a missed pattern can only cost fuel, never lose a checkpoint.
+
+Measured, same setup as below (`fib(40)`, `--no-typed-traps`, `rustc -O -C target-cpu=native`,
+M4 Max, median of 5):
+
+| workload | off (ms) | fuel before | fuel after | epoch before | epoch after |
+|---|---|---|---|---|---|
+| `fib` (self-recursive) | 173 | 2.07x | **1.03x** | 1.10x | **1.02x** |
+
+Things measured and rejected for `fib` (#507): charging every k-th activation with a `u32`
+counter (1.99x: the counter is itself a load, a decrement and a store on `self`, so it keeps
+the dependency chain it was meant to remove); `overflowing_sub` instead of compare and
+decrement (2.05x); caching the epoch word's address or the deadline in a local (matmul
+`--epoch` unchanged, 1.27x); and charging only a feedback set of the call graph (`fib` is
+its own cycle, so nothing drops out; it would only help acyclic non-leaf callers).
 
 ## Continuations (stack-switching)
 
@@ -233,7 +294,7 @@ Max, median of 7 runs (the workloads of `benches/memory/` plus a recursive `fib(
 | matmul | 1032.8 | 1149.7 | 1.113 |
 | random | 841.9 | 846.4 | 1.005 |
 | divrem | 173.7 | 179.4 | 1.033 |
-| fib (call-bound) | 171.7 | 359.8 | 2.096 |
+| fib (call-bound) | 171.7 | 359.8 | 2.096 (1.03 with the entry arm, #507) |
 
 Loop-bound code pays 0.5-11%; the worst case is code that is nothing but calls. Without
 `--fuel` there is no cost and no trace in the output (`tests/it/fuel.rs` pins the output
@@ -251,7 +312,7 @@ load through the instance's `Arc` plus a compare at every checkpoint, never trig
 | matmul | 1016.0 | 1.105 | 1.326 |
 | random | 752.4 | 1.026 | 1.026 |
 | divrem | 156.8 | 1.026 | 1.034 |
-| fib (call-bound) | 157.5 | 2.182 | **1.200** |
+| fib (call-bound) | 157.5 | 2.182 | **1.200** (fuel 1.03, epoch 1.02 with the entry arm, #507) |
 
 Epoch is cheaper than fuel where the entry check dominates (`fib`: no store, no
 dependency chain between calls) and dearer on `matmul`, whose inner loop is short and
@@ -266,5 +327,6 @@ first version. Without `--epoch` there is no cost and no trace in the output
 - A module that has no state otherwise becomes stateful when `--fuel` is on (the field
   lives on the `Instance`).
 - A spawn that fails to start its thread gives the child's share back to the parent.
-- Function entries of leaves are not charged, see "Leaf functions".
+- Function entries of leaves are not charged, see "Leaf functions"; the charge of a function
+  of the `if` shape sits in its charged arm, see "Entry arm".
 - `fuel`, `set_fuel` and `add_fuel` are reserved names for `--named-exports`.

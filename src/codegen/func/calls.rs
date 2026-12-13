@@ -636,6 +636,8 @@ impl<'a> super::FuncGen<'a> {
         }
         // A loop implies an entry checkpoint, so this also covers the loop headers.
         let entry_checkpoint = ctx.has_entry_checkpoint(index);
+        // A checkpoint moved into an arm still needs the trap helpers, but not the entry.
+        let entry_charge = entry_checkpoint && !self.entry_arm_charged;
         if ctx.fuel && entry_checkpoint {
             self.used_rt.insert(Rt::TrapOutOfFuel);
         }
@@ -798,10 +800,10 @@ impl<'a> super::FuncGen<'a> {
                 line_prefix,
             );
         }
-        if ctx.fuel && entry_checkpoint {
+        if ctx.fuel && entry_charge {
             push_body_line(out, FUEL_CHARGE, 0, line_prefix);
         }
-        if ctx.epoch && entry_checkpoint {
+        if ctx.epoch && entry_charge {
             push_body_line(out, EPOCH_CHECK, 0, line_prefix);
         }
 

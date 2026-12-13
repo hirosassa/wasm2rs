@@ -135,6 +135,117 @@ pub(crate) struct FuncFacts {
     /// `switch`. A function with none of them runs a bounded number of steps, so the
     /// fuel/epoch checkpoint at its entry can be skipped.
     pub(crate) needs_entry_checkpoint: bool,
+    /// Set when the body is `<prefix> if .. [else ..] end` with nothing but plain code
+    /// around the `if` and exactly one arm that can run unbounded guest code. The
+    /// entry checkpoint then moves to the start of that arm (see [`EntryArm`]).
+    pub(crate) entry_arm: Option<EntryArm>,
+}
+
+/// The arm of a function-level `if` that holds every loop and call of the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntryArm {
+    Then,
+    Else,
+}
+
+/// Whether `op` can run unbounded guest code (the operators that make
+/// `needs_entry_checkpoint`, plus `suspend`, which is conservatively treated alike).
+fn runs_guest_code(op: &Operator<'_>) -> bool {
+    matches!(
+        op,
+        Operator::Loop { .. }
+            | Operator::Call { .. }
+            | Operator::CallIndirect { .. }
+            | Operator::CallRef { .. }
+            | Operator::ReturnCall { .. }
+            | Operator::ReturnCallIndirect { .. }
+            | Operator::ReturnCallRef { .. }
+            | Operator::Resume { .. }
+            | Operator::ResumeThrow { .. }
+            | Operator::ResumeThrowRef { .. }
+            | Operator::Switch { .. }
+            | Operator::Suspend { .. }
+    )
+}
+
+/// Recognises the [`FuncFacts::entry_arm`] shape while the operators stream past.
+#[derive(Default)]
+struct EntryArmScan {
+    phase: EntryArmPhase,
+    /// Nesting depth inside the function-level `if` (1 = directly in one of its arms).
+    depth: u32,
+    in_else: bool,
+    then_runs: bool,
+    else_runs: bool,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum EntryArmPhase {
+    /// Plain code before the `if`.
+    #[default]
+    Prefix,
+    InIf,
+    /// Plain code after the `if`'s `end`, up to the function's `end`.
+    After,
+    /// Not the supported shape.
+    Rejected,
+}
+
+impl EntryArmScan {
+    fn observe(&mut self, op: &Operator<'_>) {
+        let opens = matches!(
+            op,
+            Operator::Block { .. }
+                | Operator::Loop { .. }
+                | Operator::If { .. }
+                | Operator::Try { .. }
+                | Operator::TryTable { .. }
+        );
+        match self.phase {
+            EntryArmPhase::Rejected => {}
+            EntryArmPhase::Prefix | EntryArmPhase::After => {
+                let is_if = matches!(op, Operator::If { .. });
+                if self.phase == EntryArmPhase::Prefix && is_if {
+                    self.phase = EntryArmPhase::InIf;
+                    self.depth = 1;
+                } else if opens || runs_guest_code(op) {
+                    self.phase = EntryArmPhase::Rejected;
+                }
+            }
+            EntryArmPhase::InIf => {
+                if opens {
+                    self.depth = self.depth.saturating_add(1);
+                } else if matches!(op, Operator::End | Operator::Delegate { .. }) {
+                    self.depth = self.depth.saturating_sub(1);
+                    if self.depth == 0 {
+                        self.phase = EntryArmPhase::After;
+                        return;
+                    }
+                } else if self.depth == 1 && matches!(op, Operator::Else) {
+                    self.in_else = true;
+                    return;
+                }
+                if runs_guest_code(op) {
+                    if self.in_else {
+                        self.else_runs = true;
+                    } else {
+                        self.then_runs = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(self) -> Option<EntryArm> {
+        if self.phase != EntryArmPhase::After {
+            return None;
+        }
+        match (self.then_runs, self.else_runs) {
+            (true, false) => Some(EntryArm::Then),
+            (false, true) => Some(EntryArm::Else),
+            _ => None,
+        }
+    }
 }
 
 /// A per-function flag for each local index, a dense replacement for a
@@ -248,6 +359,7 @@ struct FuncScan {
     has_return: bool,
     has_tail_call: bool,
     has_loop: bool,
+    entry_arm: EntryArmScan,
     calls: Vec<u32>,
     indirect_types: Vec<u32>,
     resumes: bool,
@@ -278,6 +390,7 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
     for op in input.body.get_operators_reader()? {
         let op = op?;
         label_branch.observe(&op)?;
+        scan.entry_arm.observe(&op);
         scan.has_return |= matches!(op, Operator::Return);
         scan.has_tail_call |= matches!(
             op,
@@ -415,6 +528,7 @@ pub(crate) fn scan_bodies(
                 || f.resumes
                 || !f.calls.is_empty()
                 || !f.indirect_types.is_empty(),
+            entry_arm: f.entry_arm.finish(),
         });
         scan.cont_bodies.extend(f.cont_bodies);
         scan.suspends.push(f.suspends);

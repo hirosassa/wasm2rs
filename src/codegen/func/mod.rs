@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use wasmparser::{FunctionBody, Operator, ValType};
 
 use super::{
-    Frame, FrameKind, Helper, LocalFlags, ModuleCtx, Node, Rt, Val, default_value, index_u32,
-    rust_type,
+    EntryArm, Frame, FrameKind, Helper, LocalFlags, ModuleCtx, Node, Rt, Val, default_value,
+    index_u32, rust_type,
 };
 use crate::TranspileError;
 
@@ -214,6 +214,12 @@ pub(super) struct FuncGen<'a> {
     /// `switch` handling does not honour dead code, so it may still read a
     /// region's result variable even when no path leaves that region.
     pub(super) cont_step: bool,
+    /// The arm of the function-level `if` that is to carry the entry checkpoint instead
+    /// of the function entry (see `FuncFacts::entry_arm`). Cleared once the arm is lowered.
+    pub(super) entry_arm: Option<EntryArm>,
+    /// The checkpoint was emitted into `entry_arm` already, so the entry skips it. A body
+    /// whose `if` was never lowered (dead code) leaves this unset and keeps the entry charge.
+    pub(super) entry_arm_charged: bool,
 }
 
 impl<'a> FuncGen<'a> {
@@ -309,6 +315,8 @@ impl<'a> FuncGen<'a> {
             tc_enabled: false,
             self_loop: None,
             cont_step: false,
+            entry_arm: None,
+            entry_arm_charged: false,
         })
     }
 
