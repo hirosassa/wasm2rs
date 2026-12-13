@@ -1,6 +1,6 @@
 //! Tests for the opt-in `TranspileOptions::fuel` instruction budget.
 //!
-//! Every defined function entry and every loop iteration consumes one unit from a
+//! Every loop iteration and the entry of every defined function with a loop or a call consumes one unit from a
 //! `u64` on the `Instance`; running out raises the `OutOfFuel` trap. The option is
 //! off by default, so the plain output must not mention fuel at all.
 
@@ -227,7 +227,7 @@ fn an_export_named_like_the_fuel_api_is_renamed_only_with_fuel() {
     );
     let program = format!(
         "{fueled}\nfn main() {{ let mut m = Instance::new(); m.set_fuel(10); \
-         assert_eq!(m.fuel_(), 5); assert_eq!(m.fuel(), 9); }}"
+         assert_eq!(m.fuel_(), 5); assert_eq!(m.fuel(), 10); }}"
     );
     let bin = common::build("fuel_renamed_export", &program);
     assert!(Command::new(&bin).status().expect("run").success());
@@ -267,4 +267,60 @@ fn a_module_with_continuations_is_rejected() {
     let err = wasm2rs::transpile_with_options(&wasm, &TranspileOptions::default().with_fuel(true))
         .expect_err("fuel with continuations must be refused");
     assert!(err.to_string().contains("continuations"), "{err}");
+}
+
+/// `leaf` has no call and no loop, so its entry is not charged: it always terminates
+/// in a number of steps bounded by its size, and whoever calls it is charged anyway.
+const LEAF_MODULE: &str = r#"(module
+    (type $t (func (param i32) (result i32)))
+    (table funcref (elem $leaf))
+    (func $leaf (export "leaf") (param i32) (result i32)
+      (i32.add (local.get 0) (i32.const 1)))
+    (func (export "once") (param i32) (result i32)
+      (call $leaf (local.get 0)))
+    (func (export "indirect") (param i32) (result i32)
+      (call_indirect (type $t) (local.get 0) (i32.const 0)))
+    (func $tail (export "tail") (param i32) (result i32)
+      (return_call $leaf (local.get 0)))
+    (func (export "repeat") (param i32) (result i32) (local i32)
+      (loop $l
+        (local.set 1 (call $leaf (local.get 1)))
+        (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+        (br_if $l (local.get 0)))
+      local.get 1))"#;
+
+#[test]
+fn a_call_free_loop_free_function_has_no_entry_charge() {
+    let generated = transpile(LEAF_MODULE, true, false);
+    // once, indirect, tail, repeat (entry), repeat (loop header); `leaf` has none.
+    assert_eq!(generated.matches("self.fuel -= 1;").count(), 5);
+}
+
+#[test]
+fn skipping_leaf_entries_keeps_every_other_call_and_iteration_charged() {
+    run(
+        "fuel_leaf",
+        LEAF_MODULE,
+        "let mut m = Instance::new();
+         // A leaf is free, so it runs even on an empty budget.
+         m.set_fuel(0);
+         assert_eq!(m.leaf(1), 2);
+         assert_eq!(m.fuel(), 0);
+         // A caller pays for its own entry and for nothing the leaf does.
+         m.set_fuel(10);
+         assert_eq!(m.once(1), 2);
+         assert_eq!(m.fuel(), 9);
+         assert_eq!(m.indirect(1), 2);
+         assert_eq!(m.fuel(), 8);
+         assert_eq!(m.tail(1), 2);
+         assert_eq!(m.fuel(), 7);
+         // Entry plus one unit per iteration; the leaf called each time is free.
+         m.set_fuel(6);
+         assert_eq!(m.repeat(5), 5);
+         assert_eq!(m.fuel(), 0);
+         // The budget still bounds a caller that loops over a leaf.
+         m.set_fuel(100);
+         expect_out_of_fuel(|| m.repeat(1_000_000));
+         assert_eq!(m.fuel(), 0);",
+    );
 }

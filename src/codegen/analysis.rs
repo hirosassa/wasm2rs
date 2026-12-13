@@ -130,6 +130,10 @@ pub(crate) struct FuncFacts {
     /// Whether its body contains a `return_call`/`return_call_indirect`/
     /// `return_call_ref`.
     pub(crate) has_tail_call: bool,
+    /// Whether its body contains a `loop`, or any call (`call`, `call_indirect`,
+    /// `call_ref`, and the `return_` forms). A function with neither runs a bounded
+    /// number of steps, so the fuel budget need not charge its entry.
+    pub(crate) has_loop_or_call: bool,
 }
 
 /// A per-function flag for each local index, a dense replacement for a
@@ -242,6 +246,7 @@ struct FuncScan {
     branches_to_function_label: bool,
     has_return: bool,
     has_tail_call: bool,
+    has_loop: bool,
     calls: Vec<u32>,
     indirect_types: Vec<u32>,
     resumes: bool,
@@ -282,6 +287,7 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
         if !scan.uses_abstract_gc && creates_abstract_gc(&op) {
             scan.uses_abstract_gc = true;
         }
+        scan.has_loop |= matches!(op, Operator::Loop { .. });
         match op {
             Operator::RefFunc { function_index } => {
                 scan.ref_funcs.push(function_index);
@@ -402,6 +408,8 @@ pub(crate) fn scan_bodies(
             branches_to_function_label: f.branches_to_function_label,
             has_return: f.has_return,
             has_tail_call: f.has_tail_call,
+            // `calls` and `indirect_types` cover every call form, tail calls included.
+            has_loop_or_call: f.has_loop || !f.calls.is_empty() || !f.indirect_types.is_empty(),
         });
         scan.cont_bodies.extend(f.cont_bodies);
         scan.suspends.push(f.suspends);

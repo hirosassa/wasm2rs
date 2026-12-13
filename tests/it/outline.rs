@@ -32,6 +32,17 @@ fn straight_line(n: usize) -> String {
     )
 }
 
+/// `wat` with a never-taken self call before the result: fuel and epoch checkpoints skip a
+/// function that has neither a call nor a loop, so a test of the entry checkpoint needs one.
+fn with_dead_self_call(wat: &str) -> String {
+    let out = wat.replace(
+        "(global.get $g)))",
+        "(if (local.get $sel) (then (drop (call 0 (i32.const 0)))))\n(global.get $g)))",
+    );
+    assert_ne!(out, wat, "pattern to insert the call before not found");
+    out
+}
+
 /// `f(sel)`: `sections` blocks of control flow whose exits cross the chunk boundaries: a branch
 /// out of the section, a `br_table` to the section and to an outer block, a branch two levels
 /// out, an early `return`, and a loop with a back edge. Locals and the global carry state from
@@ -156,7 +167,7 @@ fn a_br_table_switch_with_many_exits_behaves_the_same() {
 
 #[test]
 fn fuel_is_charged_once_per_entry_with_or_without_outlining() {
-    let wat = straight_line(300);
+    let wat = with_dead_self_call(&straight_line(300));
     let base = TranspileOptions::default()
         .with_fuel(true)
         .with_named_exports(true);
@@ -212,7 +223,7 @@ fn a_loop_charges_fuel_per_iteration_inside_a_chunk() {
 
 #[test]
 fn epoch_typed_traps_and_hot_funcs_combine() {
-    let wat = straight_line(300);
+    let wat = with_dead_self_call(&straight_line(300));
     let opts = TranspileOptions::default()
         .with_epoch(true)
         .with_typed_traps(true)
