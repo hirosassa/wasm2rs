@@ -114,12 +114,56 @@ and multi-memory (276, 24): the same counts as without `--outline`, no mismatch 
 does not compile. (The first run of `exceptions` found a `try` dispatch split across a closure and
 a name used only inside a `try`; both are fixed and pinned.)
 
+## One dispatch `match` per signature (#503)
+
+`call_ref_t{ti}` (the `call_indirect` dispatcher of function type `ti`) is a `match` with one arm
+per function of that signature in the table. A language runtime has hundreds of types of one
+signature: componentize-py has 457 `call_ref_t` in 48 signatures, each of the 148 `(i32, i32) ->
+i32` ones with the same 2 146 arms, **443 000 of the 1.89 M lines**. Arms cost about 6 KB of
+`rustc` memory each (typeck and MIR of a `match` with thousands of calls), more than the 3.5 KB of
+an average line. Types with the same signature and the same targets (and the same call-depth
+guard / `_tc` variant) now share the arms: the first keeps them, the others keep only their own
+host arm (it names its own type) and forward everything else to it. The `Imports` trait and the
+public `call_ref_t{ti}` methods are unchanged. This changes the default output (not byte for
+byte), but only where two types match; a module without such types is as before (pinned by
+`tests/it/dispatch_targets.rs`, `tests/it/dispatch_dedup.rs`).
+
+| Python component (`rustc +nightly`, footprint) | before | after |
+|---|---|---|
+| lines of the generated source | 1 890 812 | 1 456 570 (-23%) |
+| analysis only (`-Z no-codegen`) | 8.94 GB, 36 s | **6.36 GB (-29%)**, 27 s |
+| `-C opt-level=1`, whole build | 8.97 GB, 171 s | **6.87 GB (-23%)**, 156 s |
+| with `--outline=1000`, analysis only | 6.78 GB | **5.26 GB** |
+
+JS has 59 types in 44 signatures (12 949 lines, 0.7%): unchanged (7.94 GB analysis).
+
+## Measured, not done (#503)
+
+Estimated with text transformations of the generated source of the two components (footprint, one
+run each); none of them is in the generator.
+
+- **Flattened state machines (JS).** Replacing the 89 functions with a `'sm: loop` (278 531 lines,
+  14%) by `loop {}` takes the analysis from 7.94 to 6.60 GB: 4.8 KB per line, the same as any other
+  line, so chunking them could win a third of that at best (about 0.5 GB), not the 3-4 GB the
+  1 000+ line functions' 12 KB/line suggested. Not worth a design of its own.
+- **Several `mod`s do not give several codegen units.** One `mod` per 1 000 functions, Python
+  `-C opt-level=1`: 163 s against 171 s, 8.97 GB. `rustc` names the codegen unit of a method after
+  the module of its *self type* (`Instance`), so every method lands in one unit wherever its
+  `impl` is written (a `pub fn` in a sibling `mod` does land in its own unit). Free functions
+  `fn funcN<H: Imports>(s: &mut Instance<H>, ..)` in 500-function `mod`s (the helpers `r32`.. marked
+  `#[inline]`, the `self.funcN(..)` calls rewritten) do: Python 156 s -> **44 s** (CPU time the
+  same, 6.87 -> 6.89 GB), JS 311 s -> **82 s** and 13.05 -> **11.6 GB**. Run-time cost unmeasured
+  (calls across units do not inline).
+- **Fewer MIR locals per line** is mostly what the compiler adds (`&*self` autoref, the call result
+  and the block each `wrapping_add` / `r32` ends): the generated text is 3 statements per
+  wasm instruction at most, and the only source-level removal that keeps the semantics for any
+  `-C overflow-checks` (`a + b` instead of `.wrapping_add`) does not exist.
+- **Front end in other crates**: by the stub tables above a crate with half of the functions needs
+  about half of the front end; not tried.
+
 ## What is left (not done here)
 
 - The front end keeps 3.5-4.4 KB per line, so the next gain is fewer lines or fewer MIR locals
-  per line (the `let vN` temporaries, the `&mut *self` reborrow per call), or running the front
-  end for part of the code in another process.
+  per line, or running the front end for part of the code in another process (crate).
 - JS's 13 GB at `opt-level=1` is 8-9 GB of front end plus LLVM on a single module (one codegen
-  unit). Emitting the functions in several `mod`s would let LLVM run in parallel (time) and
-  free each module's IR early (memory); not measured.
-- Chunking flattened dispatch arms and bodies with long-lived `let`s.
+  unit): see the free-function experiment above.
