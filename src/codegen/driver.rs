@@ -186,18 +186,25 @@ impl ModuleCtx<'_> {
     /// The attributes of function `index` beyond the lint suppression: [`COLD_OPT_ATTRS`] when
     /// it is left out of `TranspileOptions::hot_funcs`, none otherwise.
     pub(crate) fn cold_attrs(&self, index: usize) -> &'static [&'static str] {
-        let cold = self
-            .hot_funcs
+        if self.is_cold(index) {
+            &COLD_OPT_ATTRS
+        } else {
+            &[]
+        }
+    }
+
+    /// Whether `TranspileOptions::hot_funcs` is set and leaves function `index` out.
+    fn is_cold(&self, index: usize) -> bool {
+        self.hot_funcs
             .as_ref()
-            .is_some_and(|hot| !u32::try_from(index).is_ok_and(|index| hot.contains(&index)));
-        if cold { &COLD_OPT_ATTRS } else { &[] }
+            .is_some_and(|hot| !u32::try_from(index).is_ok_and(|index| hot.contains(&index)))
     }
 
     /// The closure size [`TranspileOptions::outline`](crate::TranspileOptions::outline) applies
     /// to function `index`: `0` for one `hot_funcs` keeps fully optimized, whose speed at
     /// `-C opt-level=0` (where a closure is not inlined) matters more than its memory.
     pub(crate) fn outline_for(&self, index: usize) -> usize {
-        let hot = self.hot_funcs.is_some() && self.cold_attrs(index).is_empty();
+        let hot = self.hot_funcs.is_some() && !self.is_cold(index);
         if hot { 0 } else { self.outline }
     }
 

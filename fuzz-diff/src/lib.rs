@@ -367,10 +367,10 @@ pub fn run_wasm2rs(
 ) -> Result<String, Verdict> {
     // `FUZZ_OUTLINE=N` runs the same modules through `TranspileOptions::outline` (a small N
     // outlines even these short bodies), so wasmtime checks that the closures change nothing.
-    let outline = std::env::var("FUZZ_OUTLINE")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0);
+    let outline = std::env::var("FUZZ_OUTLINE").map_or(0, |n| {
+        n.parse()
+            .unwrap_or_else(|_| panic!("FUZZ_OUTLINE is not a number: {n}"))
+    });
     let generated = match wasm2rs::transpile_with_options(
         wasm,
         &wasm2rs::TranspileOptions::default().with_outline(outline),

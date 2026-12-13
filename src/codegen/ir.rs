@@ -796,7 +796,7 @@ pub(crate) fn can_flatten(nodes: &[Node]) -> bool {
             // A `try` region relies on Rust's `catch_unwind` scaffolding, which
             // has no flat-dispatch lowering, so a body containing one stays
             // nested.
-            if matches!(node, Node::Try(_)) {
+            if matches!(node, Node::Try(_) | Node::Outlined(_)) {
                 return false;
             }
             let Node::Region(region) = node else { continue };

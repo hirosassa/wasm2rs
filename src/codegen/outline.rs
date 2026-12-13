@@ -55,7 +55,8 @@ fn chunk(nodes: Vec<Node>, t: usize, ret: &str, tail: &str) -> Vec<Node> {
     let names: HashSet<&str> = decls.iter().flatten().map(String::as_str).collect();
     // The last node (`n` for the tail expression) that mentions a name a `let` declares.
     let mut last_use: HashMap<&str, usize> = HashMap::new();
-    for (i, node) in nodes.iter().enumerate() {
+    // (with no `let` at this level there is nothing to look for)
+    for (i, node) in nodes.iter().enumerate().filter(|_| !names.is_empty()) {
         visit_text(node, &mut |text| {
             idents(text, &mut |id| {
                 if let Some(name) = names.get(id) {
@@ -213,9 +214,12 @@ fn retarget(
                     retarget(els, inside, exits, returns);
                 }
             }
-            Node::Term(text) if text.starts_with("return") => {
+            Node::Term(text) if return_operand(text).is_some() => {
                 *returns = true;
-                let value = text["return".len()..].trim().trim_end_matches(';').trim();
+                let value = return_operand(text)
+                    .unwrap_or_default()
+                    .trim_end_matches(';')
+                    .trim();
                 *text = if value.is_empty() {
                     "return Err(());".to_string()
                 } else {
@@ -258,6 +262,9 @@ fn labels(nodes: &[Node], into: &mut HashSet<usize>) {
 /// Whether `node` can sit in a closure (see the module docs).
 fn is_outlinable(node: &Node) -> bool {
     let mut inside = HashSet::new();
+    if matches!(node, Node::Line(_) | Node::Term(_)) {
+        return outlinable(node, &inside);
+    }
     labels(std::slice::from_ref(node), &mut inside);
     outlinable(node, &inside)
 }
@@ -270,7 +277,7 @@ fn outlinable(node: &Node, inside: &HashSet<usize>) -> bool {
         Node::Term(text) => {
             balanced(text)
                 && jumps_stay_inside(text, inside)
-                && (text.starts_with("return") || !has_ident(text, "return"))
+                && (return_operand(text).is_some() || !has_ident(text, "return"))
         }
         Node::Br { .. } | Node::BrIf { .. } | Node::BrTable { .. } => true,
         Node::Region(region) => {
@@ -285,6 +292,13 @@ fn outlinable(node: &Node, inside: &HashSet<usize>) -> bool {
             false
         }
     }
+}
+
+/// What follows `return` when `text` is a `return` statement of the function.
+fn return_operand(text: &str) -> Option<&str> {
+    text.strip_prefix("return")
+        .filter(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+        .map(str::trim)
 }
 
 /// Whether the braces of `text` close: a statement that opens a block another node closes (the
@@ -391,9 +405,13 @@ fn idents<'a>(text: &'a str, f: &mut dyn FnMut(&'a str)) {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            // not a field, method or path segment: `self.l1` is not the local `l1`
-            let after_dot = start > 0 && matches!(bytes[start - 1], b'.' | b':');
-            if !after_dot {
+            // not a field, method or path segment (`self.l1`, `Foo::l1`), but the end of a
+            // range (`0..l1`) is a use
+            let at = |back: usize| start.checked_sub(back).and_then(|p| bytes.get(p)).copied();
+            let (p1, p2) = (at(1), at(2));
+            let member =
+                (p1 == Some(b'.') && p2 != Some(b'.')) || (p1 == Some(b':') && p2 == Some(b':'));
+            if !member && &text[start..i] != "_" {
                 f(&text[start..i]);
             }
         } else {
@@ -422,4 +440,47 @@ fn size(node: &Node) -> usize {
 
 fn total(nodes: &[Node]) -> usize {
     nodes.iter().map(size).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(text: &str) -> Vec<&str> {
+        let mut ids = Vec::new();
+        idents(text, &mut |id| ids.push(id));
+        ids
+    }
+
+    #[test]
+    fn a_field_or_path_segment_is_not_a_local_but_the_end_of_a_range_is() {
+        assert_eq!(found("self.l1 = Foo::l2(v3)"), ["self", "Foo", "v3"]);
+        assert_eq!(found("0..l1"), ["l1"]);
+        assert_eq!(found("a..=b"), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_discarded_let_declares_nothing() {
+        let discard = Node::Line("let _ = self.r32(l0, 0);".into());
+        assert!(declared_names(&discard).is_empty());
+        let tuple = Node::Line("let (mut l1, l2): (i32, i32) = (0, 0);".into());
+        assert_eq!(declared_names(&tuple), ["l1", "l2"]);
+        assert_eq!(found("_ => {}"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn only_a_return_statement_is_a_return() {
+        assert!(return_operand("return;").is_some());
+        assert!(return_operand("return 5i32;").is_some());
+        assert!(return_operand("return (a, b);").is_some());
+        assert!(return_operand("return_call_thing();").is_none());
+        assert!(return_operand("panic!(\"x\");").is_none());
+    }
+
+    #[test]
+    fn a_line_that_opens_a_block_is_not_balanced() {
+        assert!(balanced("if x { y(); }"));
+        assert!(!balanced("if __out == 1u32 {"));
+        assert!(!balanced("}"));
+    }
 }

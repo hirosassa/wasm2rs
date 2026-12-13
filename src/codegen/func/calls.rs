@@ -574,6 +574,18 @@ impl<'a> super::FuncGen<'a> {
         Ok(parts.join(", "))
     }
 
+    /// The Rust type of a function's result (`None` for no result, a tuple for several).
+    fn result_type(&self, results: &[ValType]) -> Result<Option<String>, TranspileError> {
+        Ok(match results {
+            [] => None,
+            [ty] => Some(rust_type(*ty, self.ctx.type_kinds)?.to_string()),
+            many => Some(format!(
+                "({})",
+                rust_types(many, self.ctx.type_kinds)?.join(", ")
+            )),
+        })
+    }
+
     pub(super) fn end_function(&mut self) -> Result<(), TranspileError> {
         // If control falls off the end, the remaining stack values are the
         // results; otherwise a `return`/`br`/`unreachable` already produced them.
@@ -685,6 +697,7 @@ impl<'a> super::FuncGen<'a> {
         // state struct must live at module scope: a free function's chunk already
         // is module scope, but a method's `impl` block is not — so a method's
         // struct is bubbled up through `GenMeta` and emitted at the crate root.
+        let outline = ctx.outline_for(index);
         let (body, trailing, split) = if flatten {
             let plan = SplitPlan {
                 max_arms: self.ctx.split_dispatch,
@@ -696,14 +709,7 @@ impl<'a> super::FuncGen<'a> {
                     .enumerate()
                     .map(|(i, ty)| Ok((i, rust_type(*ty, self.ctx.type_kinds)?.to_string())))
                     .collect::<Result<Vec<_>, TranspileError>>()?,
-                ret: match results {
-                    [] => None,
-                    [ty] => Some(rust_type(*ty, self.ctx.type_kinds)?.to_string()),
-                    many => Some(format!(
-                        "({})",
-                        rust_types(many, self.ctx.type_kinds)?.join(", ")
-                    )),
-                },
+                ret: self.result_type(results)?,
             };
             let artifacts = flatten_body(self.cur, self.trailing, !results.is_empty(), Some(plan));
             (
@@ -711,14 +717,12 @@ impl<'a> super::FuncGen<'a> {
                 None,
                 Some((artifacts.siblings, artifacts.state_struct)),
             )
-        } else if ctx.outline_for(index) > 0 && !tc_body && !self.uses_ret_escape {
-            let ret_ty = match results {
-                [] => "()".to_string(),
-                [ty] => rust_type(*ty, self.ctx.type_kinds)?.to_string(),
-                many => format!("({})", rust_types(many, self.ctx.type_kinds)?.join(", ")),
-            };
+        } else if outline > 0 && !tc_body && !self.uses_ret_escape {
+            let ret_ty = self
+                .result_type(results)?
+                .unwrap_or_else(|| "()".to_string());
             let tail = self.trailing.as_deref().unwrap_or("");
-            let body = outline_body(self.cur, ctx.outline_for(index), &ret_ty, tail);
+            let body = outline_body(self.cur, outline, &ret_ty, tail);
             (body, self.trailing, None)
         } else {
             (self.cur, self.trailing, None)
