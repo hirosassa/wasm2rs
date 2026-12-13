@@ -255,18 +255,115 @@ fn a_loop_in_a_flattened_function_is_still_charged() {
     assert!(Command::new(&bin).status().expect("run").success());
 }
 
-#[test]
-fn a_module_with_continuations_is_rejected() {
-    let wat = r#"(module
-        (type $f (func))
-        (type $c (cont $f))
-        (func $g)
+const CONT_MODULE: &str = r#"(module
         (elem declare func $g)
-        (func (export "run") (drop (cont.new $c (ref.func $g)))))"#;
-    let wasm = wat::parse_str(wat).expect("valid wat");
-    let err = wasm2rs::transpile_with_options(&wasm, &TranspileOptions::default().with_fuel(true))
-        .expect_err("fuel with continuations must be refused");
-    assert!(err.to_string().contains("continuations"), "{err}");
+        (type $ft (func (result i32)))
+        (type $ct (cont $ft))
+        (func $g (result i32) i32.const 7)
+        (func (export "once") (result i32)
+          ref.func $g cont.new $ct resume $ct)
+        (tag $y (param i32))
+        (func $gen (result i32)
+          i32.const 1 suspend $y
+          (loop $l (br $l))
+          i32.const 0)
+        (elem declare func $gen)
+        (func (export "spin") (result i32) (local $k (ref null $ct))
+          ref.func $gen cont.new $ct local.set $k
+          (block $on (result i32 (ref $ct))
+            local.get $k resume $ct (on $y $on)
+            return)
+          local.set $k
+          drop
+          local.get $k resume $ct))"#;
+
+#[test]
+fn a_module_with_continuations_is_metered() {
+    run(
+        "fuel_continuations",
+        CONT_MODULE,
+        "let mut m = Instance::new();
+         // `once` is charged on entry (it has a `resume`), and each `cont_step` is
+         // charged once more: 2 units for a continuation that returns at once.
+         m.set_fuel(2);
+         assert_eq!(m.once(), 7);
+         assert_eq!(m.fuel(), 0);
+         m.set_fuel(1);
+         expect_out_of_fuel(|| m.once());
+         assert_eq!(m.fuel(), 0);
+         // A loop inside a resumed step function is charged like any other.
+         m.set_fuel(1000);
+         expect_out_of_fuel(|| m.spin());
+         assert_eq!(m.fuel(), 0);",
+    );
+}
+
+#[test]
+fn switching_and_suspending_inside_a_loop_run_under_a_budget() {
+    // The two shapes whose control flow bypasses a function entry: a `switch` driven by
+    // the `'drive` trampoline, and a `suspend` inside a loop (the `pc` state machine).
+    let switch = r#"(module
+        (elem declare func $b $a)
+        (type $ht (func (result i32)))
+        (tag $t (type $ht))
+        (type $fa (func (result i32)))
+        (type $ca (cont $fa))
+        (rec
+          (type $fb (func (param i32) (param (ref $ca2)) (result i32)))
+          (type $cb (cont $fb))
+          (type $fa2 (func (param i32) (param (ref $cb)) (result i32)))
+          (type $ca2 (cont $fa2)))
+        (func $a (type $fa)
+          i32.const 10
+          ref.func $b cont.new $cb
+          switch $cb $t
+          drop
+          i32.const 100 i32.add)
+        (func $b (type $fb)
+          local.get 0 i32.const 2 i32.add
+          local.get 1
+          switch $ca2 $t
+          drop)
+        (func (export "run") (type $fa)
+          ref.func $a cont.new $ca
+          resume $ca (on $t switch)))"#;
+    let generator = r#"(module
+        (elem declare func $gen)
+        (type $ft (func (result i32)))
+        (type $ct (cont $ft))
+        (tag $yield (param i32))
+        (func $gen (result i32)
+          (local $i i32)
+          (loop $l
+            local.get $i i32.const 1 i32.add local.set $i
+            local.get $i suspend $yield
+            local.get $i i32.const 3 i32.lt_s br_if $l)
+          i32.const 99)
+        (func (export "run") (result i32)
+          (local $acc i32) (local $k (ref null $ct))
+          ref.func $gen cont.new $ct local.set $k
+          (loop $again
+            (block $on_yield (result i32 (ref $ct))
+              local.get $k resume $ct (on $yield $on_yield)
+              local.get $acc i32.add return)
+            local.set $k
+            local.get $acc i32.add local.set $acc
+            br $again)
+          unreachable))"#;
+    let body = |expected: i32| {
+        format!(
+            "let mut m = Instance::new();
+             m.set_fuel(1000);
+             assert_eq!(m.run(), {expected});
+             let spent = 1000 - m.fuel();
+             assert!(spent > 0 && spent < 100, \"spent {{spent}}\");
+             // A budget below what the run needs traps instead of finishing.
+             m.set_fuel(1);
+             expect_out_of_fuel(|| m.run());"
+        )
+    };
+    run("fuel_cont_switch", switch, &body(112));
+    run("fuel_cont_generator", generator, &body(105));
 }
 
 /// `leaf` has no call and no loop, so its entry is not charged: it always terminates
@@ -322,5 +419,46 @@ fn skipping_leaf_entries_keeps_every_other_call_and_iteration_charged() {
          m.set_fuel(100);
          expect_out_of_fuel(|| m.repeat(1_000_000));
          assert_eq!(m.fuel(), 0);",
+    );
+}
+
+/// A generator parked in a global between calls: `start` runs it to its first yield,
+/// `next` resumes it (yielding 1, then 2, then returning 3).
+const CONT_PARKED: &str = r#"(module
+    (elem declare func $gen)
+    (type $ft (func (result i32)))
+    (type $ct (cont $ft))
+    (tag $y (param i32))
+    (global $k (mut (ref null $ct)) (ref.null $ct))
+    (func $gen (result i32)
+      i32.const 1 suspend $y
+      i32.const 2 suspend $y
+      i32.const 3)
+    (func $step (result i32)
+      (block $on (result i32 (ref $ct))
+        global.get $k resume $ct (on $y $on)
+        return)
+      global.set $k)
+    (func (export "start") (result i32)
+      ref.func $gen cont.new $ct global.set $k
+      call $step)
+    (func (export "next") (result i32) call $step))"#;
+
+#[test]
+fn a_trap_at_the_resume_entry_leaves_the_continuation_resumable_after_a_refuel() {
+    run(
+        "fuel_cont_refuel",
+        CONT_PARKED,
+        "let mut m = Instance::new();
+         assert_eq!(m.start(), 1);
+         // `next` and `$step` pay one unit each on entry; the continuation's step is the
+         // third, so a budget of 2 runs dry exactly there.
+         m.set_fuel(3);
+         assert_eq!(m.next(), 2);
+         assert_eq!(m.fuel(), 0);
+         m.set_fuel(2);
+         expect_out_of_fuel(|| m.next());
+         m.add_fuel(10);
+         assert_eq!(m.next(), 3);",
     );
 }

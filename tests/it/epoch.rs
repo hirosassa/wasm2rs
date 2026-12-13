@@ -218,16 +218,46 @@ fn a_loop_in_a_flattened_function_is_still_checked() {
     assert!(Command::new(&bin).status().expect("run").success());
 }
 
-#[test]
-fn a_module_with_continuations_is_rejected() {
-    let wat = r#"(module
-        (type $f (func))
-        (type $c (cont $f))
-        (func $g)
+const CONT_MODULE: &str = r#"(module
         (elem declare func $g)
-        (func (export "run") (drop (cont.new $c (ref.func $g)))))"#;
-    let wasm = wat::parse_str(wat).expect("valid wat");
-    let err = wasm2rs::transpile_with_options(&wasm, &TranspileOptions::default().with_epoch(true))
-        .expect_err("epoch with continuations must be refused");
-    assert!(err.to_string().contains("continuations"), "{err}");
+        (type $ft (func (result i32)))
+        (type $ct (cont $ft))
+        (func $g (result i32) i32.const 7)
+        (func (export "once") (result i32)
+          ref.func $g cont.new $ct resume $ct)
+        (tag $y (param i32))
+        (func $gen (result i32)
+          i32.const 1 suspend $y
+          (loop $l (br $l))
+          i32.const 0)
+        (elem declare func $gen)
+        (func (export "spin") (result i32) (local $k (ref null $ct))
+          ref.func $gen cont.new $ct local.set $k
+          (block $on (result i32 (ref $ct))
+            local.get $k resume $ct (on $y $on)
+            return)
+          local.set $k
+          drop
+          local.get $k resume $ct))"#;
+
+#[test]
+fn a_module_with_continuations_is_interruptible() {
+    run(
+        "epoch_continuations",
+        CONT_MODULE,
+        "let mut m = Instance::new();
+         m.set_epoch_deadline(1);
+         assert_eq!(m.once(), 7);
+         m.bump_epoch();
+         expect_epoch_trap(|| m.once());
+         // A timer thread interrupts a loop inside a resumed step function.
+         m.set_epoch_deadline(2);
+         let handle = m.epoch();
+         let timer = std::thread::spawn(move || {
+             std::thread::sleep(std::time::Duration::from_millis(50));
+             handle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         });
+         expect_epoch_trap(|| m.spin());
+         timer.join().unwrap();",
+    );
 }

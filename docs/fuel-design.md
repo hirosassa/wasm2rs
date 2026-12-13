@@ -115,8 +115,7 @@ when `epoch >= deadline`, like Wasmtime's epoch interruption.
 - **`--component`**: the glue calls core exports of the same instance, so it shares the
   epoch like it shares fuel; `epoch`, `bump_epoch`, `set_epoch_deadline` and
   `epoch_deadline` are reserved core export names (refused on a clash).
-- **Continuations**: refused with `--epoch` for the same reason as `--fuel` (step functions
-  carry no checkpoint). Lifting that is the #497 continuation item.
+- **Continuations**: checked like fuel, see "Continuations" below.
 - Interrupting a *blocked* host call (`poll_oneoff`, a blocked read) is not done here: the
   checkpoint runs only when the call returns.
 
@@ -160,6 +159,39 @@ that bounds it). The 2.1x of the issue is therefore not reduced by this rule; on
 helper-heavy shape above is. Cutting the cost of the remaining entry charge would need a
 different mechanism (e.g. checking every k-th activation), which gives up the exact
 "one unit per recursion" count.
+
+## Continuations (stack-switching)
+
+A continuation body, and any function it reaches across a `suspend`, is compiled to a
+step function `cont_step_func{N}` that `cont_step` re-enters, so it has no function entry
+to charge. The model still bounds every execution, because step functions never drive other
+continuations and a cycle in the call graph must pass through an ordinary function. The
+checkpoints are:
+
+- every `loop` header, in step functions as in ordinary ones (the generic loop lowering);
+- **one charge per resume step**, at the top of `cont_step`, before the continuation is
+  taken out of its slot. This is *per drive*, not per frame: a step that re-drives a nested
+  checkpoint callee frame is charged once, whereas the same call chain in ordinary
+  functions is charged once per function. A trap here leaves the continuation parked, so it
+  can be resumed after a refuel;
+- the `'drive` trampoline of `resume ... (on $t switch)` needs none of its own: each trip
+  calls `cont_step`, so two continuations that switch back and forth pay one unit per hop;
+- an ordinary function with a `resume`/`switch` counts as having a call (it runs guest
+  code), so the leaf rule above does not skip it. Without this, `f -> resume -> step -> f`
+  would be an unmetered cycle.
+
+**A continuation that traps is not resumable.** An unwind out of a step function (an
+out-of-fuel or epoch trap at a loop header inside it, or any other trap) drops the object
+that `cont_step` had taken out of its slot, so a later resume of that handle traps as a
+consumed continuation. With `--fuel`/`--epoch` `cont_step` catches the unwind, frees the
+slot (so repeated traps cannot exhaust the continuation table) and re-raises it. Only a
+trap at the `cont_step` entry charge leaves the continuation intact and resumable.
+
+The argument above depends on two restrictions the transpiler enforces today: a step
+function never contains `resume` (or `try`/`return_call` across a continuation), and the
+chain of `checkpoint_callee` frames a step re-drives is acyclic (so its length is at most
+the number of step functions). Lifting either needs checkpoints in the step functions. Tests: `tests/it/fuel.rs`,
+`tests/it/epoch.rs`.
 
 ## Blocking host calls
 
@@ -218,8 +250,6 @@ first version. Without `--epoch` there is no cost and no trace in the output
 
 - A module that has no state otherwise becomes stateful when `--fuel` is on (the field
   lives on the `Instance`).
-- A module with stack-switching continuations is refused (`Unsupported`): their step
-  functions carry no entry charge, so a recursion through one would go unmetered.
 - A spawn that fails to start its thread gives the child's share back to the parent.
 - Function entries of leaves are not charged, see "Leaf functions".
 - `fuel`, `set_fuel` and `add_fuel` are reserved names for `--named-exports`.

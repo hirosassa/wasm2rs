@@ -577,6 +577,7 @@ impl<'a> super::FuncGen<'a> {
         if has_switch {
             self.line(format!("let mut {cur_var}: u32 = {handle_var};"));
             self.line("'drive: loop {");
+            // Every trip goes through `cont_step`, which is a checkpoint.
             self.line(format!("match self.cont_step({cur_var}, &{args_var}) {{"));
         } else {
             self.line(format!(

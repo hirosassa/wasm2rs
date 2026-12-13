@@ -6,6 +6,7 @@
 //! per-function `cont_step_func{N}` state machines that these types feed are
 //! lowered separately (in the `func` submodule).
 
+use super::func::{EPOCH_CHECK, FUEL_CHARGE};
 use super::runtime::rt_name;
 use super::{ModuleCtx, Rt, default_value, rust_type};
 use crate::TranspileError;
@@ -258,10 +259,29 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         // parameter-less body simply ignores the (empty) slice.
         "pub fn cont_step(&mut self, __h: u32, __args: &[i64]) -> StepResult {".to_string(),
         format!("    let __i = {};", cont_slot_call(ctx, "resume")),
+    ]);
+    // One checkpoint per step, before the object is taken out of its slot: a trap
+    // here leaves the continuation parked, so it can be resumed after a refuel.
+    if ctx.fuel {
+        lines.push(format!("    {FUEL_CHARGE}"));
+    }
+    if ctx.epoch {
+        lines.push(format!("    {EPOCH_CHECK}"));
+    }
+    lines.push(
         "    let mut __obj = self.conts[__i].obj.take().expect(\"resume of a consumed continuation\");"
             .to_string(),
-        "    let __r = match &mut *__obj {".to_string(),
-    ]);
+    );
+    // A trap inside the step unwinds past the re-parking below, which would leak the
+    // slot (the object is already taken), and fuel/epoch make such traps routine. Free it
+    // on the way out; the handle is then a consumed continuation.
+    let metered = ctx.fuel || ctx.epoch;
+    lines.push(if metered {
+        "    let __r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut *__obj {"
+            .to_string()
+    } else {
+        "    let __r = match &mut *__obj {".to_string()
+    });
     for n in &ctx.cont.bodies {
         // A continuation carrying `cont.bind`-supplied arguments delivers them
         // ahead of this resume's own `__args`; `bound` is non-empty only until the
@@ -279,8 +299,13 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         lines.push("            }".to_string());
         lines.push("        }".to_string());
     }
+    lines.push(if metered {
+        "    })).unwrap_or_else(|__e| { self.cont_release(__i); std::panic::resume_unwind(__e) });"
+            .to_string()
+    } else {
+        "    };".to_string()
+    });
     lines.extend([
-        "    };".to_string(),
         // A one-shot continuation is kept only while still live: both a suspend
         // and a switch park it (it may be resumed/switched-to again), while a
         // return consumes it and recycles the slot.
