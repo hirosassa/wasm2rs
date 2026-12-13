@@ -273,6 +273,16 @@ impl ModuleCtx<'_> {
             && u32::try_from(fidx).is_ok_and(|f| self.cont.step_set.binary_search(&f).is_err())
     }
 
+    /// Whether the defined function at full index `fidx` runs a checkpoint (fuel
+    /// charge, epoch check) on entry. One with no loop and no call executes a bounded
+    /// number of steps and is always reached through a call that is itself charged
+    /// (or from the host), so skipping it cannot let an execution run unbounded.
+    pub(crate) fn has_entry_checkpoint(&self, fidx: usize) -> bool {
+        fidx.checked_sub(self.imports.len())
+            .and_then(|d| self.func_facts.get(d))
+            .is_none_or(|f| f.has_loop_or_call)
+    }
+
     /// Whether the defined function at full index `fidx` carries the call-depth
     /// guard: a limit is set and the function can lie on a call-graph cycle.
     pub(crate) fn has_call_depth_guard(&self, fidx: usize) -> bool {

@@ -634,10 +634,12 @@ impl<'a> super::FuncGen<'a> {
         if has_tc_variant {
             self.used_rt.insert(Rt::Tc);
         }
-        if ctx.fuel {
+        // A loop implies an entry checkpoint, so this also covers the loop headers.
+        let entry_checkpoint = ctx.has_entry_checkpoint(index);
+        if ctx.fuel && entry_checkpoint {
             self.used_rt.insert(Rt::TrapOutOfFuel);
         }
-        if ctx.epoch {
+        if ctx.epoch && entry_checkpoint {
             self.used_rt.insert(Rt::TrapEpochDeadline);
         }
         let guarded = ctx.has_call_depth_guard(index);
@@ -781,10 +783,10 @@ impl<'a> super::FuncGen<'a> {
             );
         }
 
-        if ctx.fuel {
+        if ctx.fuel && entry_checkpoint {
             push_body_line(out, FUEL_CHARGE, 0, line_prefix);
         }
-        if ctx.epoch {
+        if ctx.epoch && entry_checkpoint {
             push_body_line(out, EPOCH_CHECK, 0, line_prefix);
         }
 

@@ -1,7 +1,7 @@
 //! Tests for the opt-in `TranspileOptions::epoch` interruption.
 //!
-//! The host bumps a shared atomic; every defined function entry and loop iteration
-//! compares it to the instance's deadline and raises `EpochDeadline` once
+//! The host bumps a shared atomic; every loop iteration and the entry of every defined function
+//! with a loop or a call compares it to the instance's deadline and raises `EpochDeadline` once
 //! `epoch >= deadline`. Off by default, so the plain output must not mention it.
 
 use std::process::Command;
@@ -11,7 +11,8 @@ use crate::common;
 
 const MODULE: &str = r#"(module
     (func (export "spin") (loop $l (br $l)))
-    (func (export "answer") (result i32) i32.const 42)
+    (func $answer (export "answer") (result i32) i32.const 42)
+    (func (export "ask") (result i32) (call $answer))
     (func (export "sum") (param i32) (result i32) (local i32)
       (loop $l
         (local.set 1 (i32.add (local.get 1) (local.get 0)))
@@ -87,11 +88,13 @@ fn a_reached_deadline_traps_at_the_next_checkpoint() {
         MODULE,
         "let mut m = Instance::new();
          assert_eq!(m.epoch_deadline(), u64::MAX);
-         assert_eq!(m.answer(), 42);
+         assert_eq!(m.ask(), 42);
          m.set_epoch_deadline(1);
-         assert_eq!(m.answer(), 42, \"epoch 0 is before deadline 1\");
+         assert_eq!(m.ask(), 42, \"epoch 0 is before deadline 1\");
          m.bump_epoch();
-         expect_epoch_trap(|| m.answer());
+         expect_epoch_trap(|| m.ask());
+         // A function with no call and no loop has no checkpoint and always finishes.
+         assert_eq!(m.answer(), 42);
          expect_epoch_trap(|| m.sum(10));
          // Raising the deadline resumes a fresh call.
          m.set_epoch_deadline(2);

@@ -11,9 +11,9 @@ fn wasm2rs_bin() -> &'static str {
 /// returned alongside its containing directory.
 fn write_sample_wasm(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let wat = r#"(module
-        (func (export "a") (result i32) i32.const 1)
+        (func $a (export "a") (result i32) i32.const 1)
         (func (export "b") (result i32) i32.const 2)
-        (func (export "c") (result i32) i32.const 3))"#;
+        (func (export "c") (result i32) (i32.add (call $a) (i32.const 2))))"#;
     let wasm = wat::parse_str(wat).expect("valid wat");
     let dir = crate::common::scratch_dir(&format!("wasm2rs_cli_{name}"));
     let input = dir.join("in.wasm");

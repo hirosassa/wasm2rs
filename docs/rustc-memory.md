@@ -59,7 +59,7 @@ default) is the output as before, byte for byte (pinned by a test).
   there, which `rustc` would no longer see through a closure).
 - Not applied to a flattened dispatch (a `loop { match pc }`, its parts), a function with tail
   calls, a continuation step function, or a function `--hot-funcs` keeps fully optimized.
-- Fuel and epoch checks stay at function entry (once) and at each loop iteration; both are
+- Fuel and epoch checks stay at function entry (once; skipped for a function with no loop and no call) and at each loop iteration; both are
   ordinary statements of the body. Typed traps, `--split-dispatch` and the other options are
   unaffected (tests: `tests/it/outline.rs`).
 

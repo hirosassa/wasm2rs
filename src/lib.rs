@@ -301,8 +301,8 @@ pub struct TranspileOptions {
     /// existing output is unchanged.
     pub call_depth_limit: Option<u32>,
 
-    /// Opt-in instruction budget ("fuel"). Each defined function entry and each
-    /// loop iteration consumes one unit from a `u64` on the `Instance`; running
+    /// Opt-in instruction budget ("fuel"). Each loop iteration and each entry of a
+    /// defined function that has a loop or a call (a leaf is not charged) consumes one unit from a `u64` on the `Instance`; running
     /// out raises the `OutOfFuel` trap (typed under `typed_traps`). The `Instance`
     /// gains `set_fuel`, `add_fuel` (saturating) and `fuel`, and starts with
     /// `u64::MAX`. Fuel counts checkpoints, not exact wasm instructions. A
@@ -310,8 +310,8 @@ pub struct TranspileOptions {
     /// existing output is unchanged. See `docs/fuel-design.md`.
     pub fuel: bool,
 
-    /// Opt-in epoch interruption, a wall-clock bound driven by the host. Each defined
-    /// function entry and loop iteration compares a shared `AtomicU64` (a relaxed load)
+    /// Opt-in epoch interruption, a wall-clock bound driven by the host. Each loop iteration and each entry of a
+    /// defined function that has a loop or a call compares a shared `AtomicU64` (a relaxed load)
     /// to the instance's deadline and raises the `EpochDeadline` trap (typed under
     /// `typed_traps`) once `epoch >= deadline`. The `Instance` gains `epoch()` (the shared
     /// `Arc<AtomicU64>`, for a timer thread), `bump_epoch`, `set_epoch_deadline` and

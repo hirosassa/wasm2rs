@@ -15,10 +15,10 @@ interruption (`--epoch`, #497) is the second mode, see "Epoch interruption".
 
 ## Checkpoints
 
-A back-edge to a loop header and a function entry are the only ways for execution to be
-unbounded, so charging 1 unit at each loop-header entry (once per iteration, since every
-`br`/`br_if` to the loop lands on the header) and at each defined function's entry bounds
-the run. Charging per basic block would make fuel closer to an instruction count, but a
+A back-edge to a loop header and a call are the only ways for execution to be unbounded,
+so charging 1 unit at each loop-header entry (once per iteration, since every
+`br`/`br_if` to the loop lands on the header) and at the entry of each defined function
+that has a loop or a call bounds the run (see "Leaf functions" below for the ones left out). Charging per basic block would make fuel closer to an instruction count, but a
 block's cost would be a compile-time constant added to the same decrement, so it can be
 layered on later without changing the API: the first version charges `1`.
 
@@ -85,7 +85,7 @@ trap. A test pins that the child's and parent's budgets sum to the original.
 
 Fuel bounds *work*; an epoch bounds *wall-clock time*, because the host decides when time
 passes. The host bumps a shared atomic from any thread; the guest compares it to a deadline
-at the same checkpoints as fuel (every defined function entry and loop header) and traps
+at the same checkpoints as fuel (every loop header and the entry of every defined function with a loop or a call) and traps
 when `epoch >= deadline`, like Wasmtime's epoch interruption.
 
 - State on the `Instance`: `epoch: Arc<AtomicU64>` (shared) and `epoch_deadline: u64`
@@ -119,6 +119,47 @@ when `epoch >= deadline`, like Wasmtime's epoch interruption.
   carry no checkpoint). Lifting that is the #497 continuation item.
 - Interrupting a *blocked* host call (`poll_oneoff`, a blocked read) is not done here: the
   checkpoint runs only when the call returns.
+
+## Leaf functions (entry charge skipped)
+
+A defined function whose body has **no `loop` and no call** (`call`, `call_indirect`,
+`call_ref` and the `return_` forms) charges nothing on entry, for fuel and epoch alike.
+It is a syntactic fact of the body (`FuncFacts::has_loop_or_call`), so it does not depend
+on inlining or on the call graph.
+
+Why the bound survives. Without a loop the body executes each instruction at most once, so
+one invocation runs at most `size` steps. An invocation comes from the host (bounded by the
+host, who also sets the budget) or from a `call*` in a caller, and that caller is a
+function with a call, so it is itself charged on entry (or is reached through one, by
+induction on the chain of callers, which must end at a charged function or the host).
+Therefore an execution that takes `N` charged checkpoints performs at most
+`N * (largest leaf body + 1)` steps between checkpoints plus the charged work: every
+unbounded execution still needs a loop or a recursion, and each trip around either passes
+a charge. In particular infinite recursion is still stopped, because a recursive function
+contains a call and is charged.
+
+What changes. The *count*, not the guarantee: a call to a leaf used to cost one unit and
+now costs none, so a budget calibrated against the old numbers goes further (fuel was
+never an instruction count; the first section says so). A caller that calls a leaf in a
+loop is still charged per iteration. Tests pin the exact counts (`tests/it/fuel.rs`,
+`skipping_leaf_entries_keeps_every_other_call_and_iteration_charged`).
+
+Measured, same setup as the tables below (`--no-typed-traps`, `rustc -O`, M4 Max, median
+of 7). `fibhelp` is `fib(40)` whose addition is a separate leaf function `$add`
+(`(call $add (call $fib ..) (call $fib ..))`); "before" is the same output with the old
+charge at `$add`'s entry added back:
+
+| workload | off (ms) | fuel before | fuel after | epoch before | epoch after |
+|---|---|---|---|---|---|
+| `fibhelp` (leaf helper per call) | 188 | 3.00x | **2.01x** | 1.32x | **1.08x** |
+| `fib` (self-recursive, no leaf) | 191 | 2.03x | 2.03x | 1.12x | 1.12x |
+
+**This does not speed up a plain recursive `fib`**: `fib` calls itself, so it is not a
+leaf and every activation must stay charged (each trip around a recursion is the only thing
+that bounds it). The 2.1x of the issue is therefore not reduced by this rule; only the
+helper-heavy shape above is. Cutting the cost of the remaining entry charge would need a
+different mechanism (e.g. checking every k-th activation), which gives up the exact
+"one unit per recursion" count.
 
 ## Blocking host calls
 
@@ -180,7 +221,5 @@ first version. Without `--epoch` there is no cost and no trace in the output
 - A module with stack-switching continuations is refused (`Unsupported`): their step
   functions carry no entry charge, so a recursion through one would go unmetered.
 - A spawn that fails to start its thread gives the child's share back to the parent.
-- Function entries are charged even for leaves: fuel is a budget, so a call costs one unit
-  whatever it does. Skipping call-free, loop-free functions would be cheaper (`fib` is the
-  worst case) but makes the count depend on inlining-like analysis; a possible follow-up.
+- Function entries of leaves are not charged, see "Leaf functions".
 - `fuel`, `set_fuel` and `add_fuel` are reserved names for `--named-exports`.
