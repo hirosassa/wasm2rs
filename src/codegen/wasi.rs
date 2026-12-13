@@ -667,8 +667,10 @@ impl WasiFn {
 pub(super) fn iov_loop_lines(files: bool, access: WasiAccess) -> Vec<String> {
     let src = include_str!("rt_src/wasi_fns.tpl");
     let io = if files { "IovIo files" } else { "IovIo" };
+    let stdin = access.epoch.then_some("StdinEpoch");
     [io, "IovLoops"]
         .into_iter()
+        .chain(stdin)
         .flat_map(|name| {
             let Some(body) = tpl_section(src, &format!("//# {name}\n")) else {
                 unreachable!("wasi_fns.tpl has no `{name}` section")
@@ -836,7 +838,13 @@ impl WasiAccess {
         } else {
             "std::thread::sleep(wait);"
         };
+        let stdin = if self.epoch {
+            "self.wasi_stdin_epoch(buf)"
+        } else {
+            "std::io::Read::read(&mut std::io::stdin(), buf)"
+        };
         line.replace("@SLEEP@", sleep)
+            .replace("@STDIN_READ@", stdin)
             .replace("@MEM_MUT@", mem_mut)
             .replace("@MEM@", mem)
             .replace("@FDS@", fds)

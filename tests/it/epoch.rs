@@ -352,3 +352,70 @@ fn a_shared_memory_module_that_never_waits_still_builds_with_epoch() {
         "let mut m = Instance::new(); assert_eq!(m.load(), 0);",
     );
 }
+
+/// A module whose `run` reads fd 0 into offset 16 (capacity 9) and returns the errno; the
+/// byte count is stored at offset 8.
+const READ_STDIN: &str = r#"(module
+    (import "wasi_snapshot_preview1" "fd_read"
+      (func $read (param i32 i32 i32 i32) (result i32)))
+    (memory 1)
+    (data (i32.const 0) "\10\00\00\00\09\00\00\00")
+    (func (export "run") (result i32)
+      (call $read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8))))"#;
+
+#[test]
+fn a_bump_interrupts_a_blocked_stdin_read_without_losing_data() {
+    use std::io::{BufRead, Write};
+    use std::process::Stdio;
+
+    let helper = r#"
+fn expect_epoch_trap<R>(f: impl FnOnce() -> R) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::panic::set_hook(prev);
+    assert!(r.is_err(), "expected an epoch trap");
+}
+fn main() {
+    let mut m = Instance::new();
+    m.set_epoch_deadline(1);
+    let handle = m.epoch();
+    let timer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        handle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    let start = std::time::Instant::now();
+    expect_epoch_trap(|| m.run());
+    assert!(start.elapsed() < std::time::Duration::from_secs(10), "not interrupted");
+    timer.join().unwrap();
+    println!("trapped");
+    // The read the trap abandoned still owns stdin: the next call gets its bytes.
+    m.set_epoch_deadline(2);
+    assert_eq!(m.run(), 0);
+    let n = u32::from_le_bytes([m.mem()[8], m.mem()[9], m.mem()[10], m.mem()[11]]) as usize;
+    assert_eq!(&m.mem()[16..16 + n], b"hello\nwor");
+    // The rest is read afresh, in order.
+    assert_eq!(m.run(), 0);
+    let n = u32::from_le_bytes([m.mem()[8], m.mem()[9], m.mem()[10], m.mem()[11]]) as usize;
+    assert_eq!(&m.mem()[16..16 + n], b"ld\n");
+}
+"#;
+    let generated = transpile(READ_STDIN, true, false, true);
+    let bin = common::build("epoch_stdin_read", &format!("{generated}\n{helper}"));
+    let mut child = Command::new(&bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn generated binary");
+    let mut stdin = child.stdin.take().expect("child stdin");
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("child stdout"));
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read stdout");
+    assert_eq!(line, "trapped\n");
+    stdin.write_all(b"hello\nworld\n").expect("write stdin");
+    drop(stdin);
+    assert!(
+        child.wait().expect("wait").success(),
+        "stdin epoch child failed"
+    );
+}

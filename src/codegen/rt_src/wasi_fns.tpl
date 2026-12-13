@@ -425,7 +425,7 @@ fn wasi_iov_read_once(&mut self, fd: i32, off: Option<u64>, buf: &mut [u8]) -> R
     use std::io::Read;
     use std::os::unix::fs::FileExt;
     match (fd, off) {
-        (0, None) => Ok(std::io::stdin().read(buf)),
+        (0, None) => Ok(@STDIN_READ@),
         (0..=2, Some(_)) => Err(70),
         (3, _) => Err(31),
         _ => {
@@ -462,9 +462,8 @@ fn wasi_iov_write_once(&mut self, fd: i32, off: Option<u64>, chunk: &[u8]) -> Re
 
 //# IovIo
 fn wasi_iov_read_once(&mut self, fd: i32, off: Option<u64>, buf: &mut [u8]) -> Result<std::io::Result<usize>, i32> {
-    use std::io::Read;
     match (fd, off) {
-        (0, None) => Ok(std::io::stdin().read(buf)),
+        (0, None) => Ok(@STDIN_READ@),
         (0..=2, Some(_)) => Err(70),
         _ => Err(8),
     }
@@ -476,6 +475,75 @@ fn wasi_iov_write_once(&mut self, fd: i32, off: Option<u64>, chunk: &[u8]) -> Re
         (2, None) => Ok(std::io::stderr().write(chunk)),
         (0..=2, Some(_)) => Err(70),
         _ => Err(8),
+    }
+}
+
+// `fd_read` on stdin for a module built with `--epoch`. An OS read cannot be woken from
+// another thread, so one helper thread does the blocking read (of at most the requested
+// size, so nothing is read ahead of the guest) and the caller waits for it in 10 ms
+// slices, checking the deadline between them. A read the guest abandoned by trapping
+// stays in the bridge and answers the next call, so no byte is lost or reordered.
+//# StdinEpoch
+fn wasi_stdin_epoch(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+    use std::io::Read;
+    use std::sync::{Condvar, Mutex, OnceLock};
+    enum Slot {
+        Idle,
+        Pending,
+        Ready(std::io::Result<Vec<u8>>),
+    }
+    static BRIDGE: OnceLock<(Mutex<Slot>, Condvar)> = OnceLock::new();
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    let (slot, cvar) = BRIDGE.get_or_init(|| (Mutex::new(Slot::Idle), Condvar::new()));
+    let mut cur = slot.lock().unwrap();
+    loop {
+        // Bytes already read are returned even past the deadline; only a wait traps.
+        if !matches!(*cur, Slot::Ready(_))
+            && self.epoch.load(std::sync::atomic::Ordering::Relaxed) >= self.epoch_deadline
+        {
+            // Unwinding with the lock held would poison it for the other threads.
+            drop(cur);
+            trap_epoch_deadline();
+        }
+        match std::mem::replace(&mut *cur, Slot::Pending) {
+            Slot::Ready(Ok(mut data)) => {
+                let n = data.len().min(buf.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                *cur = if n < data.len() {
+                    data.drain(..n);
+                    Slot::Ready(Ok(data))
+                } else {
+                    Slot::Idle
+                };
+                return Ok(n);
+            }
+            Slot::Ready(Err(e)) => {
+                *cur = Slot::Idle;
+                return Err(e);
+            }
+            Slot::Idle => {
+                // A short read is legal, so the helper's buffer stays small for a huge guest iovec.
+                let want = buf.len().min(1 << 16);
+                let spawned = std::thread::Builder::new().spawn(move || {
+                    let mut tmp = vec![0u8; want];
+                    let r = std::io::stdin().read(&mut tmp).map(|k| {
+                        tmp.truncate(k);
+                        tmp
+                    });
+                    let (slot, cvar) = BRIDGE.get().unwrap();
+                    *slot.lock().unwrap() = Slot::Ready(r);
+                    cvar.notify_all();
+                });
+                if let Err(e) = spawned {
+                    *cur = Slot::Idle;
+                    return Err(e);
+                }
+            }
+            Slot::Pending => {}
+        }
+        cur = cvar.wait_timeout(cur, std::time::Duration::from_millis(10)).unwrap().0;
     }
 }
 

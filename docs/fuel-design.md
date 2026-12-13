@@ -209,7 +209,7 @@ checked before the first slice, so a call made after the deadline traps without 
 | `memory.atomic.wait32/64` | yes: `SharedMemory::wait_epoch` (emitted only with `--epoch`); a woken or timed-out waiter is unaffected, an interrupted one leaves the wait queue first |
 | `wasm2rs-wasi` `poll`, `pollable.block`, blocking stream reads (`WasiHost::wait_any`) | yes, if the host is built with `WasiHostBuilder::interrupt_on_epoch(epoch, deadline)`; it unwinds with `WasiTrap::EpochDeadline` (the guest's own checks raise `Wasm2RsTrap::EpochDeadline`), so a host that classifies traps checks both |
 | socket write / flush waits (`flush_until`), HTTP body/response waits | no (follow-up) |
-| native preview1 `fd_read` / `fd_pread` on stdin | **no**: an OS blocking `read` cannot be woken or timed out from Rust; tracked in #506 |
+| native preview1 `fd_read` on stdin | yes: `wasi_stdin_epoch` (emitted only with `--epoch`). An OS `read` cannot be woken, so a detached helper thread does the blocking read (of at most the requested size, nothing is read ahead) and the caller waits for it in 10 ms slices. A read abandoned by the trap stays pending in a process-wide bridge and answers the next `fd_read`, so no byte is lost or reordered; if the guest never reads again, that one chunk is consumed from the process's stdin. std-only, so it works on Windows too. Other fds are regular files and do not block indefinitely |
 
 The `WasiHost` deadline is a **separate copy** of the instance's `epoch_deadline` (they are not shared): changing the instance's `set_epoch_deadline` requires updating `WasiHost::set_epoch_deadline` as well, or the host traps at the old value. Sharing one cell is possible later if there is demand.
 
