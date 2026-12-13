@@ -154,10 +154,10 @@ run each); none of them is in the generator.
   `#[inline]`, the `self.funcN(..)` calls rewritten) do: Python 156 s -> **44 s** (CPU time the
   same, 6.87 -> 6.89 GB), JS 311 s -> **82 s** and 13.05 -> **11.6 GB**. Run-time cost unmeasured
   (calls across units do not inline).
-- **Fewer MIR locals per line** is mostly what the compiler adds (`&*self` autoref, the call result
-  and the block each `wrapping_add` / `r32` ends): the generated text is 3 statements per
-  wasm instruction at most, and the only source-level removal that keeps the semantics for any
-  `-C overflow-checks` (`a + b` instead of `.wrapping_add`) does not exist.
+- **Fewer MIR locals per line**: not measured. Most of them are the compiler's (the `&*self`
+  autoref, the result and the block of each `wrapping_add` / `r32` call), not the `let vN` of the
+  text (198 000 of 1.9 M lines). Replacing `.wrapping_add(..)` by `+` would remove calls from the
+  MIR but changes the result under `-C overflow-checks`, which the user of the output sets.
 - **Front end in other crates**: by the stub tables above a crate with half of the functions needs
   about half of the front end; not tried.
 
