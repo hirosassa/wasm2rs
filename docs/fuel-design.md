@@ -211,6 +211,8 @@ checked before the first slice, so a call made after the deadline traps without 
 | socket write / flush waits (`flush_until`), HTTP body/response waits | no (follow-up) |
 | native preview1 `fd_read` / `fd_pread` on stdin | **no**: an OS blocking `read` cannot be woken or timed out from Rust; tracked in #506 |
 
+The `WasiHost` deadline is a **separate copy** of the instance's `epoch_deadline` (they are not shared): changing the instance's `set_epoch_deadline` requires updating `WasiHost::set_epoch_deadline` as well, or the host traps at the old value. Sharing one cell is possible later if there is demand.
+
 Without `--epoch` the generated code is unchanged (the plain `wait` and one `sleep`).
 `--fuel` does not interrupt blocking calls (they consume no fuel), as in Wasmtime.
 

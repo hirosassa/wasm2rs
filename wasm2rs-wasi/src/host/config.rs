@@ -192,8 +192,9 @@ impl WasiHostBuilder {
     /// (a string panic, `epoch deadline reached`, without [`typed_traps`](Self::typed_traps)).
     /// The check runs in slices of at most 10 ms, so the latency is that long. A wait on a
     /// socket write or flush, and an OS-level blocking read, are not interrupted. The
-    /// deadline is a snapshot kept apart from the instance's own: when you call
-    /// `Instance::set_epoch_deadline`, call [`WasiHost::set_epoch_deadline`] with the same
+    /// deadline is a **separate copy** of the instance's `set_epoch_deadline`, not shared with
+    /// it: whenever you change one you must update both
+    /// ([`WasiHost::set_epoch_deadline`] and `Instance::set_epoch_deadline`) with the same
     /// value, or the host keeps trapping at (or ignoring) the old one. Waits on an HTTP body
     /// or response are not interrupted either.
     pub fn interrupt_on_epoch(
@@ -246,7 +247,9 @@ impl WasiHostBuilder {
 
 impl WasiHost {
     /// Sets the deadline of [`WasiHostBuilder::interrupt_on_epoch`]; without that call there
-    /// is no epoch to compare with and this does nothing.
+    /// is no epoch to compare with and this does nothing. The host's deadline is a separate
+    /// copy of the instance's: when the instance's `set_epoch_deadline` changes, call this too
+    /// with the same value.
     pub fn set_epoch_deadline(&mut self, deadline: u64) {
         if let Some(interrupt) = self.interrupt.as_mut() {
             interrupt.deadline = deadline;
