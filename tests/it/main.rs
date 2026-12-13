@@ -133,6 +133,7 @@ mod nan_rounding;
 mod outline;
 mod parallel_codegen;
 mod passive;
+mod profile_funcs;
 mod programs;
 mod redundant_parens;
 mod reentrant_imports;

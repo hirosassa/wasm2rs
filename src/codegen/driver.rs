@@ -183,6 +183,8 @@ pub(crate) struct ModuleCtx<'a> {
     /// The functions that keep full optimization (see `TranspileOptions::hot_funcs`);
     /// `None` marks none of them cold.
     pub(crate) hot_funcs: Option<HashSet<u32>>,
+    /// Whether every defined function records that it ran (`TranspileOptions::profile_funcs`).
+    pub(crate) profile_funcs: bool,
 }
 impl ModuleCtx<'_> {
     /// The attributes of function `index` beyond the lint suppression: [`COLD_OPT_ATTRS`] when
@@ -192,6 +194,16 @@ impl ModuleCtx<'_> {
             &COLD_OPT_ATTRS
         } else {
             &[]
+        }
+    }
+
+    /// The recorder static and dump function of `TranspileOptions::profile_funcs`; empty when
+    /// the option is off.
+    pub(crate) fn profile_lines(&self) -> String {
+        if self.profile_funcs {
+            super::runtime::profile_lines(self.funcs.len(), self.imports.len())
+        } else {
+            String::new()
         }
     }
 
@@ -459,6 +471,13 @@ pub(crate) fn build_ctx<'a>(
     {
         return Err(TranspileError::Unsupported(
             "native WASI memory access without a linear memory".into(),
+        ));
+    }
+    if parts.opts.profile_funcs && parts.opts.hot_funcs.is_some() {
+        return Err(TranspileError::Unsupported(
+            "profile_funcs and hot_funcs cannot be combined: collect the profile first, then \
+             transpile again with the list"
+                .into(),
         ));
     }
     // `wasi::thread-spawn` starts each thread as a sibling instance over the
@@ -731,6 +750,7 @@ pub(crate) fn build_ctx<'a>(
             .hot_funcs
             .as_ref()
             .map(|funcs| funcs.iter().copied().collect()),
+        profile_funcs: parts.opts.profile_funcs,
     };
     let mut ctx = ctx;
     if let Some(guest_targets) = &guest_targets {
@@ -878,6 +898,7 @@ fn generate_module_pieces_with(
         out.push('\n');
     }
     out.push_str(&rt_helpers);
+    out.push_str(&ctx.profile_lines());
     out.push_str(&simd_helpers);
     if !out.is_empty() {
         out.push('\n');

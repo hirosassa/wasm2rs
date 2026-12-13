@@ -845,3 +845,38 @@ fn outline_flag_moves_long_runs_into_closures() {
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid --outline value"));
 }
+
+/// `--profile-funcs` emits the recorder; with `--hot-funcs` it is a usage error, and without it
+/// the output has no recorder at all.
+#[test]
+fn profile_funcs_flag_emits_the_recorder_and_excludes_hot_funcs() {
+    let (dir, input) = write_sample_wasm("profile_funcs");
+    let run = |args: &[&str]| {
+        Command::new(wasm2rs_bin())
+            .args(args)
+            .arg(&input)
+            .output()
+            .expect("run wasm2rs")
+    };
+    let plain = run(&[]);
+    let with = run(&["--profile-funcs"]);
+    assert!(with.status.success(), "{with:?}");
+    assert!(!String::from_utf8_lossy(&plain.stdout).contains("WASM2RS_PROFILE"));
+    assert!(String::from_utf8_lossy(&with.stdout).contains("pub fn wasm2rs_profile_hot_funcs"));
+
+    let list = dir.join("hot.txt");
+    std::fs::write(&list, "0\n").expect("write list");
+    let both = run(&[
+        "--profile-funcs",
+        &format!("--hot-funcs={}", list.display()),
+    ]);
+    assert!(!both.status.success(), "expected a nonzero exit");
+    assert!(String::from_utf8_lossy(&both.stderr).contains("cannot be combined"));
+    // rejected before the list is read when `--profile-funcs` comes first
+    let missing = dir.join("nope.txt");
+    let early = run(&[
+        "--profile-funcs",
+        &format!("--hot-funcs={}", missing.display()),
+    ]);
+    assert!(String::from_utf8_lossy(&early.stderr).contains("cannot be combined"));
+}

@@ -142,6 +142,11 @@ pub(in crate::codegen) fn render_lib_root(
         out.push_str(&rt_helpers);
         out.push('\n');
     }
+    let profile = ctx.profile_lines();
+    if !profile.is_empty() {
+        out.push_str(&profile);
+        out.push('\n');
+    }
     let simd_helpers = crate::codegen::render_simd_helpers(deps.simd, ctx.simd_intrinsics);
     if !simd_helpers.is_empty() {
         out.push_str(&simd_helpers);

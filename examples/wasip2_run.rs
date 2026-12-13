@@ -47,6 +47,18 @@ fn export_method(interface: &str, func: &str) -> String {
     format!("export_{}_{}", ident(interface), ident(func))
 }
 
+/// Registers the dump of `wasm2rs_profile_hot_funcs()` with C's `atexit`: the guest ends through
+/// `std::process::exit` (`proc_exit`, a trap's exit code, the end of `main`), which runs it, and
+/// Rust has no exit hook of its own. The running program reads `$WASM2RS_PROFILE_OUT` itself.
+const PROFILE_HOOK: &str = r#"unsafe extern "C" { fn atexit(callback: extern "C" fn()) -> i32; }
+    extern "C" fn dump_profile() {
+        let Some(path) = std::env::var_os("WASM2RS_PROFILE_OUT") else { return };
+        if let Err(err) = std::fs::write(&path, wasm2rs_profile_hot_funcs()) {
+            eprintln!("wasip2_run: cannot write the profile {}: {err}", path.to_string_lossy());
+        }
+    }
+    if unsafe { atexit(dump_profile) } != 0 { eprintln!("wasip2_run: cannot register the profile dump"); }"#;
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let input = args
@@ -60,22 +72,37 @@ fn main() {
     std::fs::create_dir_all(&dir).expect("create work dir");
 
     let component = std::fs::read(&input).expect("read component");
+    // `$WASM2RS_PROFILE_OUT=<file>` builds the program with `profile_funcs` and writes the
+    // functions that ran, as a `--hot-funcs` file, when the process ends (see `profile_hook`).
+    let profile_out = std::env::var_os("WASM2RS_PROFILE_OUT");
     // `wasm2rs::transpile_component` picks the program module and generates the glue.
     // The default `ComponentOptions` (`exports: true`) make a method for every export of the
     // component, not only `run`: one the glue cannot lower or lift fails here too.
-    let (generated, run_interface) =
-        common::transpile_exporting(&component, RUN_INTERFACE, "run", true).unwrap_or_else(|err| {
-            eprintln!("wasip2_run: {err}");
-            std::process::exit(2);
-        });
+    let (generated, run_interface) = common::transpile_exporting(
+        &component,
+        RUN_INTERFACE,
+        "run",
+        true,
+        profile_out.is_some(),
+    )
+    .unwrap_or_else(|err| {
+        eprintln!("wasip2_run: {err}");
+        std::process::exit(2);
+    });
     let run_method = export_method(&run_interface, "run");
     // argv[0] goes in at run time, not into the source: the same component then builds to the
     // same program wherever it lies (see `$WASM2RS_EXAMPLE_CACHE_DIR`)
     let report_trap = common::report_typed_trap(&generated, "wasip2_run");
+    let profile_hook = if profile_out.is_some() {
+        PROFILE_HOOK
+    } else {
+        ""
+    };
     let main = format!(
         "fn main() {{\n    \
          let args = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();\n    \
          let env = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect();\n    \
+         {profile_hook}\n    \
          let mut host = wasm2rs_wasi::WasiHost::new(env).with_arguments(args);\n    \
          if let Some(dir) = std::env::var_os(\"WASIP2_PREOPEN\") {{\n        \
          let writable = std::env::var_os(\"WASIP2_PREOPEN_WRITABLE\").is_some_and(|v| v == \"1\");\n        \

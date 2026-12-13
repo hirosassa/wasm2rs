@@ -783,6 +783,21 @@ impl<'a> super::FuncGen<'a> {
             );
         }
 
+        // Unlike a checkpoint, every function records: a call-free leaf that ran is not cold.
+        if ctx.profile_funcs
+            && let Some(slot) = index.checked_sub(ctx.imports.len())
+        {
+            push_body_line(
+                out,
+                // A plain store, not load-then-store: measured +30-50% on a call-bound `fib`
+                // against none for the store (#500).
+                &format!(
+                    "WASM2RS_PROFILE[{slot}].store(1, ::std::sync::atomic::Ordering::Relaxed);"
+                ),
+                0,
+                line_prefix,
+            );
+        }
         if ctx.fuel && entry_checkpoint {
             push_body_line(out, FUEL_CHARGE, 0, line_prefix);
         }

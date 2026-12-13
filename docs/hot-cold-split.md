@@ -95,9 +95,45 @@ An opt-in profile, PGO style, and no static heuristic (none of them selects enou
 
 ### Getting the list
 
-The list is the functions that run in your workload; the rest is cold. One way that needs no
-new tooling (macOS `sample`; on Linux use `perf record` + `perf report`, or any profiler that
-prints the symbols):
+The list is the functions that run in your workload; the rest is cold.
+
+#### Exact profile: `--profile-funcs` (#500)
+
+Transpile the program once with `--profile-funcs` (`TranspileOptions::profile_funcs`). Every
+defined function then sets a flag on entry (one relaxed byte store into a module-level `static`,
+shared by every instance and thread; also for a module without state), and the generated
+`pub fn wasm2rs_profile_hot_funcs() -> String` returns the functions that ran as a `--hot-funcs`
+file (one full function index per line). It is exact (a function that ran for a microsecond is
+in it), needs no symbols, so the build can use any `-C opt-level` and any platform, and costs
+nothing measurable: a recursive `fib(42)` through `call_indirect` (433 M calls) ran in the same
+time with and without it at `opt-level` 1 and 3 (0.86 s and 0.75 s, within noise).
+
+- With `wasip2_run`, set `WASM2RS_PROFILE_OUT=<file>`: the program is built with the flag and
+  writes the list when the process ends, however it ends (`proc_exit`, a trap's exit code 134,
+  the end of `main`):
+  `WASM2RS_PROFILE_OUT=hot.txt cargo run --release --example wasip2_run -- app.wasm`.
+  `wasip2_serve` does not have it yet.
+- In your own program, call `wasm2rs_profile_hot_funcs()` where the workload is done. A guest
+  that ends through `std::process::exit` (the generated `wasi_proc_exit`, and a host's
+  `wasi:cli/exit`) never returns to your code: register the dump with C's `atexit` (see
+  `PROFILE_HOOK` in `examples/wasip2_run.rs`), which `exit` runs.
+- Several workloads: `cat a.txt b.txt | sort -u > hot.txt`; duplicate lines are fine.
+- **`--profile-funcs` and `--hot-funcs` cannot be combined** (transpile fails): the first
+  makes the list, the second uses it, in a second transpile of the same input. Function indices
+  must come from the same input and the same linking, so profile the exact `.wasm` you give
+  to `--hot-funcs`.
+- Threads: the flags are shared, so threads that run the same function write the same cache
+  line; a threaded profile run can be slower than the real one. It is a collection run, not a
+  timing run. Checking the flag before storing was measured and is worse (+30-50% on a
+  call-bound `fib`, single-threaded) than the plain store.
+- Not recorded: the `cont_step_func*` functions of stack-switching output (they are not marked
+  cold either).
+
+#### With a sampling profiler
+
+Needs no new transpile option (macOS `sample`; on Linux use `perf record` + `perf report`, or
+any profiler that prints the symbols), but only sees functions that were on a stack when
+sampled:
 
 1. Build the program once without optimization so the symbols survive and it builds in a minute:
    `WASM2RS_EXAMPLE_OPT_LEVEL=0 WASIP2_WORK_DIR=work cargo run --release --example wasip2_run -- app.wasm`
@@ -111,8 +147,7 @@ prints the symbols):
    `rustc +nightly --cfg wasm2rs_cold_opt -C opt-level=1 ...`.
 
 A workload that misses a path leaves its functions at `optimize(size)` speed (slower, never
-wrong), so profile everything that has to be fast. Automating the collection (a counter build
-that writes the list) is not part of this change.
+wrong), so profile everything that has to be fast.
 
 Not marked: the `cont_step_func*` functions of stack-switching (typed continuations) output, which
 are emitted on their own path.
