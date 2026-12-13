@@ -178,6 +178,8 @@ pub(crate) struct ModuleCtx<'a> {
     pub(crate) split_dispatch: usize,
     /// Lines per outlined closure (see `TranspileOptions::outline`); `0` outlines nothing.
     pub(crate) outline: usize,
+    /// Set under `--cgu` for a stateful module: its functions are free functions in `mod`s.
+    pub(crate) cgu: Option<super::cgu::CguPlan>,
     /// The functions that keep full optimization (see `TranspileOptions::hot_funcs`);
     /// `None` marks none of them cold.
     pub(crate) hot_funcs: Option<HashSet<u32>>,
@@ -716,6 +718,14 @@ pub(crate) fn build_ctx<'a>(
         reentrant_imports: parts.reentrant_imports,
         split_dispatch: parts.opts.split_dispatch,
         outline: parts.opts.outline,
+        cgu: (stateful && parts.opts.cgu > 0).then(|| {
+            let (decl, named) = super::render::host_generics(parts);
+            super::cgu::CguPlan {
+                per: parts.opts.cgu,
+                bound: decl.trim_matches(['<', '>']).to_string(),
+                named: format!("Instance{named}"),
+            }
+        }),
         hot_funcs: parts
             .opts
             .hot_funcs
@@ -817,12 +827,20 @@ fn generate_module_pieces_with(
         usize::try_from(code_bytes.saturating_mul(OUTPUT_PER_CODE_BYTE_X2) / 2).unwrap_or(0);
     let mut funcs_buf = String::with_capacity(reserve);
     let mut ends = Vec::with_capacity(parts.funcs.len());
+    // Under `--cgu` the free functions of each function, in their own buffer.
+    let mut free_buf = String::new();
+    let mut free_ends = Vec::new();
     let mut deps = ModuleDeps::default();
     super::parallel::for_each_function(parts, &ctx, line_prefix, |src, meta| {
         if stateful {
             funcs_buf.push('\n');
         }
         funcs_buf.push_str(src);
+        if ctx.cgu.is_some() {
+            free_buf.push('\n');
+            free_buf.push_str(&meta.free_fns);
+            free_ends.push(free_buf.len());
+        }
         deps.merge(meta);
         ends.push(funcs_buf.len());
         Ok(())
@@ -900,6 +918,9 @@ fn generate_module_pieces_with(
         )?;
         let mut tail = String::new();
         render::render_module_tail(&mut tail, parts, &ctx, &deps.dispatch_sigs)?;
+        if let Some(plan) = &ctx.cgu {
+            super::cgu::render_mods(&free_buf, &free_ends, plan.per, &mut tail);
+        }
         Ok(crate::SourcePieces {
             head: out,
             body: funcs_buf,
@@ -1055,43 +1076,64 @@ pub(crate) fn generate_module_split(
     // chunk (plus the parallel look-ahead window of finished functions), not the
     // whole program.
     let mut chunk = String::new();
+    // Under `--cgu` the chunk is a module of free functions followed by the `impl` of their
+    // forwarding methods; the free functions are collected apart and put in front at the flush.
+    let cgu = ctx.cgu.is_some();
+    let mut free_chunk = String::new();
     let mut funcs_in_chunk = 0usize;
     let mut chunk_index = 0usize;
+    let mut flush = |chunk: &mut String,
+                     free_chunk: &mut String,
+                     chunk_index: &mut usize|
+     -> Result<(), TranspileError> {
+        if stateful {
+            chunk.push_str("}\n");
+        }
+        let text = if cgu {
+            let mut text = std::mem::take(free_chunk);
+            text.push('\n');
+            text.push_str(chunk);
+            chunk.clear();
+            text
+        } else {
+            std::mem::take(chunk)
+        };
+        emit(OutputFile::text(format!("funcs_{chunk_index}.rs"), text))?;
+        *chunk_index += 1;
+        Ok(())
+    };
     super::parallel::for_each_function(parts, &ctx, line_prefix, |src, meta| {
         if funcs_in_chunk == 0 {
-            chunk.push_str(&chunk_prelude(parts, stateful));
+            if cgu {
+                free_chunk.push_str(ALLOW_INNER);
+                free_chunk.push('\n');
+                free_chunk.push_str(&chunk_imports());
+                chunk.push_str(&chunk_impl_open(parts));
+            } else {
+                chunk.push_str(&chunk_prelude(parts, stateful));
+            }
         }
         // A blank line separates each function from the prelude or its
         // predecessor, matching the single-file rendering.
         chunk.push('\n');
         chunk.push_str(src);
+        if cgu {
+            free_chunk.push('\n');
+            free_chunk.push_str(&meta.free_fns);
+        }
         deps.merge(meta);
         funcs_in_chunk += 1;
 
         // Flush at the function count cap or once the chunk's own bytes reach
         // the byte cap (both act only here, at a function boundary).
-        if funcs_in_chunk >= per || chunk.len() >= byte_cap {
-            if stateful {
-                chunk.push_str("}\n");
-            }
-            emit(OutputFile::text(
-                format!("funcs_{chunk_index}.rs"),
-                std::mem::take(&mut chunk),
-            ))?;
-            chunk_index += 1;
+        if funcs_in_chunk >= per || chunk.len() + free_chunk.len() >= byte_cap {
+            flush(&mut chunk, &mut free_chunk, &mut chunk_index)?;
             funcs_in_chunk = 0;
         }
         Ok(())
     })?;
     if funcs_in_chunk > 0 {
-        if stateful {
-            chunk.push_str("}\n");
-        }
-        emit(OutputFile::text(
-            format!("funcs_{chunk_index}.rs"),
-            std::mem::take(&mut chunk),
-        ))?;
-        chunk_index += 1;
+        flush(&mut chunk, &mut free_chunk, &mut chunk_index)?;
     }
     let n_chunks = chunk_index;
     // Every rendered dispatch method (`call_ref_t{ti}`) carries the type-mismatch
@@ -1168,7 +1210,22 @@ pub(crate) fn generate_function_into(
     let meta = render_function_into(index, input, ctx, line_prefix, out)?;
     // Redundant parentheses are what makes `rustc` quadratic on huge sources.
     super::parens::strip_redundant_parens_from(out, start);
-    Ok(meta)
+    let Some(plan) = &ctx.cgu else {
+        return Ok(meta);
+    };
+    // `--cgu`: the functions go to the consumer as free functions through the metadata and
+    // only their forwarding methods stay in `out`.
+    let fragment = out.split_off(start);
+    let split = super::cgu::split_function(&fragment, line_prefix, plan)?;
+    for line in split.forwarders.lines() {
+        out.push_str(line_prefix);
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(GenMeta {
+        free_fns: split.free,
+        ..meta
+    })
 }
 
 fn render_function_into(

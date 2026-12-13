@@ -87,7 +87,7 @@ pub(crate) fn needs_host_trait(parts: &ModuleParts<'_>) -> bool {
 /// The generic-parameter fragments for the `Instance` type: `<H: Imports>` where
 /// the parameter is bound (struct/impl headers) and `<H>` where the type is
 /// merely named (`Instance<H>`), or empty strings when no host is needed.
-pub(super) fn host_generics(parts: &ModuleParts<'_>) -> (&'static str, &'static str) {
+pub(crate) fn host_generics(parts: &ModuleParts<'_>) -> (&'static str, &'static str) {
     if !needs_host_trait(parts) {
         return ("", "");
     }

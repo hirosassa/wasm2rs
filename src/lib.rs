@@ -387,6 +387,17 @@ pub struct TranspileOptions {
     /// `docs/rustc-memory.md`.
     pub outline: usize,
 
+    /// Emit each function of a stateful module as a free function
+    /// `fn funcN<H: Imports>(__inst: &mut Instance<H>, ..)` in a `mod` of this many functions
+    /// (in a split output, in its chunk file), and keep `Instance::funcN` as a thin `#[inline]`
+    /// forwarder. `rustc` puts a method in the codegen unit of its self type, so every method
+    /// of `Instance` shares one unit and LLVM runs on one thread; free functions in several
+    /// `mod`s get a codegen unit each. A huge module then builds several times faster (see
+    /// `docs/rustc-memory.md`), at the price of calls that no longer inline across units.
+    /// `0` (the default) emits exactly what it did before; a module without state (whose
+    /// functions are free already) is not changed.
+    pub cgu: usize,
+
     /// Emit only the functions reachable from these exported functions, plus the
     /// start function and the entry points the generated code itself calls
     /// (`wasi_thread_start` and the emscripten thread start-up exports).
@@ -477,6 +488,7 @@ impl Default for TranspileOptions {
             typed_traps: DEFAULT_TYPED_TRAPS,
             split_dispatch: 0,
             outline: 0,
+            cgu: 0,
             entry_exports: None,
             hot_funcs: None,
             jobs: 0,
@@ -528,6 +540,13 @@ impl TranspileOptions {
     #[must_use]
     pub fn with_epoch(mut self, epoch: bool) -> Self {
         self.epoch = epoch;
+        self
+    }
+
+    /// Set [`TranspileOptions::cgu`].
+    #[must_use]
+    pub fn with_cgu(mut self, cgu: usize) -> Self {
+        self.cgu = cgu;
         self
     }
 

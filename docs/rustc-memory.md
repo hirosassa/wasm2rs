@@ -151,11 +151,8 @@ run each); none of them is in the generator.
 - **Several `mod`s do not give several codegen units.** One `mod` per 1 000 functions, Python
   `-C opt-level=1`: 163 s against 171 s, 8.97 GB. `rustc` names the codegen unit of a method after
   the module of its *self type* (`Instance`), so every method lands in one unit wherever its
-  `impl` is written (a `pub fn` in a sibling `mod` does land in its own unit). Free functions
-  `fn funcN<H: Imports>(s: &mut Instance<H>, ..)` in 500-function `mod`s (the helpers `r32`.. marked
-  `#[inline]`, the `self.funcN(..)` calls rewritten) do: Python 156 s -> **44 s** (CPU time the
-  same, 6.87 -> 6.89 GB), JS 311 s -> **82 s** and 13.05 -> **11.6 GB**. Run-time cost unmeasured
-  (calls across units do not inline).
+  `impl` is written (a free function in a sibling `mod` does land in its own unit). This is what
+  `--cgu=N` below works around.
 - **Fewer MIR locals per line**: not measured. Most of them are the compiler's (the `&*self`
   autoref, the result and the block of each `wrapping_add` / `r32` call), not the `let vN` of the
   text (198 000 of 1.9 M lines). Replacing `.wrapping_add(..)` by `+` would remove calls from the
@@ -163,9 +160,54 @@ run each); none of them is in the generator.
 - **Front end in other crates**: by the stub tables above a crate with half of the functions needs
   about half of the front end; not tried.
 
+## `--cgu=N`: one codegen unit per `mod` (#503)
+
+Opt-in (`TranspileOptions::cgu`); `0`, the default, is the output as before, byte for byte
+(`tests/it/cgu.rs`). A stateful module's functions are emitted as free functions
+`fn funcN<H: Imports>(__inst: &mut Instance<H>, ..)` in `mod cgu_{k}` of `N` functions (in a split
+output each chunk file already is a module and holds its functions this way), and `Instance::funcN`
+stays as an `#[inline]` forwarder, so the API, the dispatch methods and the exports do not change.
+The memory helpers (`r32`, `w32`, the table and memory accessors) are `#[inline]` too, so each unit
+gets a copy instead of a call into the one unit that holds them. A function's `--hot-funcs`
+attributes, `--fuel`/`--epoch` checkpoints, typed traps, tail calls (`_tc`), flattened and split
+dispatches (`_partK`), `--outline` and continuations are as without it (tests in `tests/it/cgu.rs`;
+`FUZZ_CGU=2` in `fuzz-diff`, seeds 0-299 of the seven profiles: the same match/skip counts as without
+it, no mismatch). A stateless module is not changed (its functions are free already).
+
+Build, Apple Silicon, `rustc +nightly`, footprint, one run each (the dispatch dedup above is in both):
+
+| | plain | `--cgu=500` |
+|---|---|---|
+| Python, `-C opt-level=1` | 155 s, 6.92 GB | **46 s (-70%)**, 6.62 GB |
+| Python, `-C opt-level=0` | 34.5 s, 6.39 GB | 31.3 s, 6.57 GB (+3% memory) |
+| JS, `-C opt-level=1` | 313 s, 12.6 GB | **82 s (-74%)**, 11.7 GB |
+| JS, `-C opt-level=0` | 55.7 s, 8.85 GB | 47.7 s, 8.74 GB |
+
+The CPU time is the same (Python O1: 161 s user plain, 148 s with `--cgu`): LLVM runs on the cores
+that were idle. The front end is not changed, so the Python peak (6.9 GB) is still the front end
+plus LLVM, and a machine with fewer cores gains less. `N` hardly matters because `rustc` merges the
+modules into `-C codegen-units` (16) units: Python O1 build 43.9 s at `N = 100` (7.17 GB), 45.7 s at
+500, 54.6 s at 2 000 (6.64 GB).
+
+Run time, Python `fib(27)` and a 3 M-iteration loop (`componentize-py` 0.25.1, median of 5
+interleaved runs, the same source with and without `--cgu=500`):
+
+| | plain | `--cgu=500` |
+|---|---|---|
+| `-C opt-level=1` `fib(27)` | 0.145 s | 0.146 s (+0.7%) |
+| `-C opt-level=1` loop | 0.765 s | **0.789 s (+3.1%)**, ranges do not overlap |
+| `-C opt-level=0` `fib(27)` | 2.184 s | 2.187 s (+0.1%) |
+| `-C opt-level=0` loop | 12.30 s | 12.37 s (+0.6%, inside the noise) |
+
+A call across two units does not inline, so a hot path that spans units pays: 3% on the CPython
+loop at `opt-level=1`, the same cost class as `--split-dispatch` (5-6%). `N = 100` and `2 000` give
+the same +3.5%. JS run time was not measured (no benchmark component). **Recommended: `--cgu=500`
+when the `opt-level=1` build time matters more than a few percent of speed; leave it off for a
+build that is run for a long time.**
+
 ## What is left (not done here)
 
 - The front end keeps 3.5-4.4 KB per line, so the next gain is fewer lines or fewer MIR locals
   per line, or running the front end for part of the code in another process (crate).
-- JS's 13 GB at `opt-level=1` is 8-9 GB of front end plus LLVM on a single module (one codegen
-  unit): see the free-function experiment above.
+- JS's 11.7 GB at `opt-level=1` with `--cgu` is still 8 GB of front end plus the LLVM of 16 units:
+  the front end for part of the code in another crate is the next step (not tried).

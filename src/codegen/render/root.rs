@@ -89,17 +89,24 @@ fn typed_trap_call(indent: &str, panic_stmt: &str) -> String {
 /// live on the root's impl and are visible here because a chunk module is a
 /// descendant of the crate root that defines them.
 pub(in crate::codegen) fn chunk_prelude(parts: &ModuleParts<'_>, stateful: bool) -> String {
-    // A chunk that happens to call nothing from the root leaves the glob unused,
-    // which `-D warnings` rejects, so the import is unconditionally allowed.
-    let mut out = String::from("#[allow(unused_imports)]\nuse super::*;\n");
+    let mut out = chunk_imports();
     if stateful {
-        let (decl_generics, type_generics) = host_generics(parts);
         out.push('\n');
-        out.push_str(ALLOW);
-        out.push('\n');
-        out.push_str(&format!("impl{decl_generics} Instance{type_generics} {{\n"));
+        out.push_str(&chunk_impl_open(parts));
     }
     out
+}
+
+/// The `use super::*;` of a chunk. A chunk that happens to call nothing from the root leaves
+/// the glob unused, which `-D warnings` rejects, so the import is unconditionally allowed.
+pub(in crate::codegen) fn chunk_imports() -> String {
+    String::from("#[allow(unused_imports)]\nuse super::*;\n")
+}
+
+/// The opening of the `impl Instance` block of a stateful chunk.
+pub(in crate::codegen) fn chunk_impl_open(parts: &ModuleParts<'_>) -> String {
+    let (decl_generics, type_generics) = host_generics(parts);
+    format!("{ALLOW}\nimpl{decl_generics} Instance{type_generics} {{\n")
 }
 
 /// Render the `lib.rs` root of a multi-file module: the module-scope runtime
@@ -159,6 +166,13 @@ pub(in crate::codegen) fn render_lib_root(
 
     for i in 0..n_chunks {
         out.push_str(&format!("mod funcs_{i};\n"));
+    }
+    // Under `--cgu` each chunk holds its functions as free functions: the others see them
+    // through the root's glob.
+    if ctx.cgu.is_some() {
+        for i in 0..n_chunks {
+            out.push_str(&format!("#[allow(unused_imports)]\nuse funcs_{i}::*;\n"));
+        }
     }
     // A stateless module exposes free functions at the crate root, so the chunks
     // must be re-exported to preserve that public shape.

@@ -377,6 +377,7 @@ mod tests {
             dispatch_sigs: HashSet::new(),
             uses_eh: false,
             state_structs: Vec::new(),
+            free_fns: String::new(),
         }
     }
 
