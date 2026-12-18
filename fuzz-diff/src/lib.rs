@@ -380,11 +380,16 @@ pub fn run_wasm2rs(
     let split_crates = number("FUZZ_SPLIT_CRATES");
     let cgu = number("FUZZ_CGU");
     let cgu = if split_crates > 0 && cgu == 0 { 2 } else { cgu };
+    // `FUZZ_FUEL=1` turns on `--fuel` and `--epoch` (default budget: unlimited), so wasmtime
+    // checks that the moved entry checkpoints change nothing observable.
+    let metered = std::env::var_os("FUZZ_FUEL").is_some();
     let generated = match wasm2rs::transpile_with_options(
         wasm,
         &wasm2rs::TranspileOptions::default()
             .with_outline(outline)
-            .with_cgu(cgu),
+            .with_cgu(cgu)
+            .with_fuel(metered)
+            .with_epoch(metered),
     ) {
         Ok(g) => g,
         // A function-body rejection arrives wrapped in `InFunction`.

@@ -199,8 +199,8 @@ the continuation and wasi-threads variants) and `tests/it/epoch.rs`.
 - both arms with a call or loop; a call, loop or other control operator in the prefix; any
   operator after the `if` that calls or branches structurally (code after the `if` runs on
   both paths);
-- an early exit written as `block` + `br_if` (the structured shape is different, a later
-  extension);
+- an early exit written as `block` + `br_if` whose *own body* calls (nothing to sink past; the
+  leading-construct rule above covers the call-free ones);
 - a function with a trampolined tail call (`return_call`) or a `br` to the function label
   (the body is wrapped in a synthetic frame), and step functions of continuations, which
   have their own per-resume charge. If the `if` is never lowered (dead code) the entry
@@ -212,6 +212,61 @@ M4 Max, median of 5):
 | workload | off (ms) | fuel before | fuel after | epoch before | epoch after |
 |---|---|---|---|---|---|
 | `fib` (self-recursive) | 173 | 2.07x | **1.03x** | 1.10x | **1.02x** |
+
+### Early exit behind leading constructs (`EntryArm::After`, #507)
+
+Measured first (`googlesql.wasm`, a 13 MB C++/emscripten module, 40k defined functions, static
+census of the entry shape): 49% start with a call and 25% with a loop (the charge sits right
+before the first call or loop anyway, nothing to move), 4% are leaves, 4% are the `if` shape
+above. **A body whose calls sit in both arms of its `if` has no free path, so no placement of
+the charge can save anything there**; that part of #507 is closed as not worth doing. What is
+left is the LLVM form of a base case: `block; cond; br_if 0; ..; return; end; <recursion>`,
+8% of the functions (and the common shape of a hand-optimised recursive function). The
+`fib(40)` written that way (`fibblk`, below) paid 2.2x for fuel, because the `if` rule does not
+see a `block`.
+
+**The shape.** `<plain> (block|if)+ <rest>`: the body starts with one or more top-level `block`
+or `if` constructs that contain no `loop`, call, `try` or `resume`/`switch`/`suspend`, and the
+first thing after them (an operator, or a construct that does contain one of those) runs guest
+code. `FuncFacts::entry_arm = Some(EntryArm::After(n))` with `n` the number of leading
+constructs; the `if` rule above wins when both match (they are disjoint: it needs its first
+construct to run guest code).
+
+**The rule.** The checkpoint (fuel and epoch alike) is emitted right after the `n`-th leading
+construct's `end`, at function level. A path that leaves the function from inside them
+(`return`; a `br` to the function label wraps the body, which is excluded) charges nothing.
+A path that falls out of, or branches to the end of, the constructs charges once, before `<rest>`.
+
+**Why the bound survives.** Every loop and call is in `<rest>` (or in a construct after it),
+and structured control flow reaches `<rest>` only by falling out of the last leading construct,
+where the charge sits: the constructs run in order at function level, and a branch out of one
+of them targets either its own `end` or an enclosing label, and the only enclosing label is the
+function's (a `return`, no way back). The leading constructs have no loop, so each runs its
+instructions at most once per activation (at most `size` steps, the leaf argument), and no
+call, so they cannot recurse. Hence an unbounded execution passes the charge once per
+activation that reaches a call or loop, and one that never reaches it is bounded.
+Infinite recursion and loops behind the constructs still stop (`tests/it/fuel.rs`,
+`a_budget_still_bounds_what_hides_behind_a_leading_construct`; `tests/it/epoch.rs`).
+
+**What changes.** Fewer units, never more: the free exits cost 0 where they cost 1 (`fib(3)` in
+that form: 2 units, was 5). `OutOfFuel`/`EpochDeadline` is raised after the leading
+constructs, not at the entry, so an activation that leaves from inside them succeeds on an empty
+budget or past the deadline, and a trap in a leading construct (a division, a bounds check)
+is reported ahead of an exhausted budget. Not covered, they keep the entry charge: a `try` or a
+call in a leading construct (the construct is not leading then), constructs that never fall out
+(the code after them is dead, the entry keeps the charge), wrapped bodies and step
+functions, as for the `if` shape.
+
+Measured with `rustc -O -C target-cpu=native`, `--no-typed-traps`, M4 Max, median of 5 (a noisier
+harness than the tables below: the "off" time includes process start), `fibblk(42)`:
+
+| workload | fuel before | fuel after | epoch before | epoch after |
+|---|---|---|---|---|
+| `fibblk` (`block`/`br_if`/`return` base case) | 2.18x | **1.21x** | 1.31x | **1.23x** |
+| `fib` (`if` form, unchanged) | 1.09x | 1.09x | 1.05x | 1.05x |
+
+Output without `--fuel`/`--epoch` is byte-identical (checked on `googlesql.wasm`);
+`fuzz-diff` with `FUZZ_FUEL=1` (fuel and epoch on, unlimited budget) matches wasmtime.
 
 Things measured and rejected for `fib` (#507): charging every k-th activation with a `u32`
 counter (1.99x: the counter is itself a load, a decrement and a store on `self`, so it keeps

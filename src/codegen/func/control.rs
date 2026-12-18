@@ -105,6 +105,23 @@ impl<'a> super::FuncGen<'a> {
         if self.frames.len() != 1 {
             return;
         }
+        self.emit_entry_charge();
+    }
+
+    /// Count a closed function-level construct for `EntryArm::After`, and emit the
+    /// checkpoint behind the last one the facts name. Nothing is emitted when no path
+    /// leaves that construct (the code after it is dead): the entry keeps the charge.
+    fn count_leading_construct(&mut self) {
+        let Some(EntryArm::After(n)) = self.entry_arm else {
+            return;
+        };
+        self.leading_constructs = self.leading_constructs.saturating_add(1);
+        if self.leading_constructs == n && self.reachable {
+            self.emit_entry_charge();
+        }
+    }
+
+    fn emit_entry_charge(&mut self) {
         if self.ctx.fuel {
             self.node(Node::Line(FUEL_CHARGE.to_string()));
         }
@@ -360,6 +377,9 @@ impl<'a> super::FuncGen<'a> {
         self.reachable = next_reachable;
         if !self.reachable {
             self.dead_nesting = 0;
+        }
+        if self.frames.is_empty() {
+            self.count_leading_construct();
         }
         Ok(())
     }

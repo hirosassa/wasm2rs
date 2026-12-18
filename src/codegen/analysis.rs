@@ -135,17 +135,24 @@ pub(crate) struct FuncFacts {
     /// `switch`. A function with none of them runs a bounded number of steps, so the
     /// fuel/epoch checkpoint at its entry can be skipped.
     pub(crate) needs_entry_checkpoint: bool,
-    /// Set when the body is `<prefix> if .. [else ..] end` with nothing but plain code
-    /// around the `if` and exactly one arm that can run unbounded guest code. The
-    /// entry checkpoint then moves to the start of that arm (see [`EntryArm`]).
+    /// Set when the entry checkpoint can move off the function entry onto a later point
+    /// that every path running guest code passes first (see [`EntryArm`]).
     pub(crate) entry_arm: Option<EntryArm>,
 }
 
-/// The arm of a function-level `if` that holds every loop and call of the body.
+/// Where the entry checkpoint goes when it is not at the function entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EntryArm {
+    /// The body is `<prefix> if .. [else ..] end <suffix>` with plain code around the `if`
+    /// and exactly one arm that can run unbounded guest code: that arm holds every loop and
+    /// call of the body, and the checkpoint is its first statement.
     Then,
     Else,
+    /// The body starts with this many (at least one) top-level `block`/`if` constructs
+    /// that contain no loop, call, `try` or `resume`, and the first top-level operator or
+    /// construct after them runs guest code. The checkpoint goes right after the last of
+    /// them, so a path that leaves the function from inside them is free.
+    After(u32),
 }
 
 /// Whether `op` can run unbounded guest code (the operators that make
@@ -165,6 +172,18 @@ fn runs_guest_code(op: &Operator<'_>) -> bool {
             | Operator::ResumeThrowRef { .. }
             | Operator::Switch { .. }
             | Operator::Suspend { .. }
+    )
+}
+
+/// Whether `op` opens a control construct that a matching `end` (or `delegate`) closes.
+fn opens_construct(op: &Operator<'_>) -> bool {
+    matches!(
+        op,
+        Operator::Block { .. }
+            | Operator::Loop { .. }
+            | Operator::If { .. }
+            | Operator::Try { .. }
+            | Operator::TryTable { .. }
     )
 }
 
@@ -193,14 +212,7 @@ enum EntryArmPhase {
 
 impl EntryArmScan {
     fn observe(&mut self, op: &Operator<'_>) {
-        let opens = matches!(
-            op,
-            Operator::Block { .. }
-                | Operator::Loop { .. }
-                | Operator::If { .. }
-                | Operator::Try { .. }
-                | Operator::TryTable { .. }
-        );
+        let opens = opens_construct(op);
         match self.phase {
             EntryArmPhase::Rejected => {}
             EntryArmPhase::Prefix | EntryArmPhase::After => {
@@ -245,6 +257,57 @@ impl EntryArmScan {
             (false, true) => Some(EntryArm::Else),
             _ => None,
         }
+    }
+}
+
+/// Recognises the [`EntryArm::After`] shape while the operators stream past.
+#[derive(Default)]
+struct EntrySinkScan {
+    /// Nesting depth inside the current top-level construct (0 = function level).
+    depth: u32,
+    /// The current top-level construct holds a loop, a call, a `try` or the like.
+    runs: bool,
+    /// Completed call-free top-level constructs before the first one that runs.
+    done: u32,
+    /// The first operator or construct that runs guest code was seen.
+    stopped: bool,
+}
+
+impl EntrySinkScan {
+    fn observe(&mut self, op: &Operator<'_>) {
+        if self.stopped {
+            return;
+        }
+        let opens = opens_construct(op);
+        let plain_construct = matches!(op, Operator::Block { .. } | Operator::If { .. });
+        if self.depth == 0 {
+            if plain_construct {
+                self.depth = 1;
+                self.runs = false;
+            } else if opens || runs_guest_code(op) {
+                self.stopped = true;
+            }
+            return;
+        }
+        if opens {
+            self.depth = self.depth.saturating_add(1);
+        } else if matches!(op, Operator::End | Operator::Delegate { .. }) {
+            self.depth = self.depth.saturating_sub(1);
+            if self.depth == 0 {
+                if self.runs {
+                    self.stopped = true;
+                } else {
+                    self.done = self.done.saturating_add(1);
+                }
+            }
+        }
+        // A `try` also disqualifies the construct, wherever it is nested.
+        self.runs |=
+            runs_guest_code(op) || matches!(op, Operator::Try { .. } | Operator::TryTable { .. });
+    }
+
+    fn finish(self) -> Option<EntryArm> {
+        (self.stopped && self.done > 0).then_some(EntryArm::After(self.done))
     }
 }
 
@@ -360,6 +423,7 @@ struct FuncScan {
     has_tail_call: bool,
     has_loop: bool,
     entry_arm: EntryArmScan,
+    entry_sink: EntrySinkScan,
     calls: Vec<u32>,
     indirect_types: Vec<u32>,
     resumes: bool,
@@ -391,6 +455,7 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
         let op = op?;
         label_branch.observe(&op)?;
         scan.entry_arm.observe(&op);
+        scan.entry_sink.observe(&op);
         scan.has_return |= matches!(op, Operator::Return);
         scan.has_tail_call |= matches!(
             op,
@@ -528,7 +593,7 @@ pub(crate) fn scan_bodies(
                 || f.resumes
                 || !f.calls.is_empty()
                 || !f.indirect_types.is_empty(),
-            entry_arm: f.entry_arm.finish(),
+            entry_arm: f.entry_arm.finish().or_else(|| f.entry_sink.finish()),
         });
         scan.cont_bodies.extend(f.cont_bodies);
         scan.suspends.push(f.suspends);

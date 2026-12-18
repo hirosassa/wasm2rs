@@ -220,6 +220,8 @@ pub(super) struct FuncGen<'a> {
     /// The checkpoint was emitted into `entry_arm` already, so the entry skips it. A body
     /// whose `if` was never lowered (dead code) leaves this unset and keeps the entry charge.
     pub(super) entry_arm_charged: bool,
+    /// Function-level constructs closed so far, for `EntryArm::After`.
+    pub(super) leading_constructs: u32,
 }
 
 impl<'a> FuncGen<'a> {
@@ -317,6 +319,7 @@ impl<'a> FuncGen<'a> {
             cont_step: false,
             entry_arm: None,
             entry_arm_charged: false,
+            leading_constructs: 0,
         })
     }
 

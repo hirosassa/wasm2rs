@@ -450,3 +450,40 @@ fn the_epoch_check_moves_into_the_arm_that_calls_or_loops() {
          expect_epoch_trap(|| m.forever(0));",
     );
 }
+
+#[test]
+fn a_path_that_leaves_through_a_leading_block_is_not_checked_and_the_rest_still_is() {
+    let wat = r#"(module
+        (func $fib (export "fib") (param i32) (result i32)
+          (block
+            (br_if 0 (i32.ge_s (local.get 0) (i32.const 2)))
+            (return (local.get 0)))
+          (i32.add
+            (call $fib (i32.sub (local.get 0) (i32.const 1)))
+            (call $fib (i32.sub (local.get 0) (i32.const 2)))))
+        (func $forever (export "forever") (param i32) (result i32)
+          (block
+            (br_if 0 (local.get 0))
+            (return (i32.const 1)))
+          (call $forever (local.get 0))))"#;
+    run(
+        "epoch_sink",
+        wat,
+        "let mut m = Instance::new();
+         m.set_epoch_deadline(1);
+         m.bump_epoch();
+         // The base case runs past the deadline; the recursing path traps.
+         assert_eq!(m.fib(1), 1);
+         expect_epoch_trap(|| m.fib(2));
+         m.set_epoch_deadline(u64::MAX);
+         assert_eq!(m.fib(10), 55);
+         let handle = m.epoch();
+         m.set_epoch_deadline(1);
+         let timer = std::thread::spawn(move || {
+             std::thread::sleep(std::time::Duration::from_millis(50));
+             handle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         });
+         expect_epoch_trap(|| m.forever(1));
+         timer.join().unwrap();",
+    );
+}
