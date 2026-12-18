@@ -26,8 +26,9 @@ const WORKER_STACK: usize = 256 << 20;
 /// How many functions a worker may run ahead of the consumer, per job. Wide on
 /// purpose: function cost varies by orders of magnitude, and a narrow window
 /// leaves workers idle behind one slow piece (googlesql, 8 jobs: 32 -> 190 ms,
-/// 256 -> 126 ms of generation).
-const WINDOW_PER_JOB: usize = 256;
+/// 256 -> 126 ms of generation; 12 jobs: 256 -> 768 is 102 -> 95 ms, 1024 is 91 ms but
+/// adds ~6% peak memory to `--split-crates`, 2048 gains nothing more).
+const WINDOW_PER_JOB: usize = 768;
 /// Generated source a job may have parked, unconsumed, before it is throttled
 /// regardless of the window. Keeps the memory in flight proportional to the
 /// thread count even when single functions are megabytes. A throttle point, not
@@ -311,7 +312,14 @@ where
                 // A worker panicked; the scope re-raises it on join.
                 return Ok(());
             };
-            if let Err(e) = piece.and_then(|(src, meta)| consume(&src, meta)) {
+            let consumed = piece.and_then(|(src, meta)| {
+                let out = consume(&src, meta);
+                let span = crate::timing::Span::start();
+                drop(src);
+                span.end_hot(crate::timing::Hot::PieceDrop);
+                out
+            });
+            if let Err(e) = consumed {
                 abort(&shared);
                 return Err(e);
             }
@@ -839,7 +847,7 @@ mod tests {
     fn limits_scale_with_the_job_count() {
         // The documented per-job figures, not whatever the constants happen to hold.
         let one = Limits::for_jobs(1);
-        assert_eq!(one.window, 256);
+        assert_eq!(one.window, 768);
         assert_eq!(one.byte_budget, 16 * 1024 * 1024);
         let four = Limits::for_jobs(4);
         assert_eq!(four.window, 4 * one.window);
