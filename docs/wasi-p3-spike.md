@@ -102,7 +102,7 @@ callback ABI never suspends there.
 | `wasm-tools` | CLI 1.255.0 validates and prints these components (`--features all`); the 1.263.0 crates wasm2rs uses parse the types (M0 tests build them) |
 | `wasip3` crate | 0.10.0+wasi-0.3.2 on crates.io |
 | `wasm32-wasip3` | Tier 2, first on stable in Rust 1.100.0 (not installable on 1.99.1) |
-| Wasmtime | 46.0.0 and later exist (v51 is in rc); its 0.3.0 support was not tested here |
+| Wasmtime | 46.0.0 and later exist (v51 was in rc when the spike was written; 51 has since been released); its 0.3.0 support was not tested here |
 
 Versions checked for the 0.3.3 follow-up (#523, 2026-12): Wasmtime 51, wit-bindgen 0.64,
 wasm-tools 1.264, componentize-py 0.26, componentize-js 0.25, jco 1.44. These were recorded as
