@@ -378,11 +378,8 @@ pub fn run_wasm2rs(
     // functions), so wasmtime checks that free functions in modules change nothing.
     // `FUZZ_SPLIT_CRATES=N` builds them as `N` crates (`wasm2rs::split_crates`; it implies `--cgu`).
     let split_crates = number("FUZZ_SPLIT_CRATES");
-    let cgu = if split_crates > 0 && number("FUZZ_CGU") == 0 {
-        2
-    } else {
-        number("FUZZ_CGU")
-    };
+    let cgu = number("FUZZ_CGU");
+    let cgu = if split_crates > 0 && cgu == 0 { 2 } else { cgu };
     let generated = match wasm2rs::transpile_with_options(
         wasm,
         &wasm2rs::TranspileOptions::default()
@@ -432,15 +429,11 @@ pub fn run_wasm2rs(
         let main = program
             .strip_prefix(generated.as_str())
             .ok_or_else(|| Verdict::Skip("rust_program no longer starts with the source".into()))?;
-        let mut libs: Vec<String> = Vec::new();
         for (i, c) in crates.iter().enumerate() {
             if i + 1 == crates.len() {
-                compile("top", &format!("{}{main}", c.source), &libs, false)?;
+                compile("top", &format!("{}{main}", c.source), &c.deps, false)?;
             } else {
-                // the parts depend on the core only
-                let deps: Vec<String> = libs.iter().take(1).cloned().collect();
-                compile(&c.name, &c.source, &deps, true)?;
-                libs.push(c.name.clone());
+                compile(&c.name, &c.source, &c.deps, true)?;
             }
         }
     } else {

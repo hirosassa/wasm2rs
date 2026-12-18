@@ -23,7 +23,7 @@
 //! is an error.
 
 use crate::TranspileError;
-use crate::codegen::{Header, matching_paren, split_top_level};
+use crate::codegen::{Header, is_ident_byte, matching_paren, split_top_level};
 
 /// One crate of the split output, in build order (the core, the parts, the top).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +32,9 @@ pub struct CrateSource {
     pub name: String,
     /// Its `lib.rs`.
     pub source: String,
+    /// The crates it needs (`--extern`): none for the core, the core for a part, all the others
+    /// for the top.
+    pub deps: Vec<String>,
 }
 
 /// The name of the first crate (`wasm2rs_core`), the one every other crate depends on.
@@ -112,6 +115,7 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
         return Ok(vec![CrateSource {
             name: TOP_CRATE.into(),
             source: source.into(),
+            deps: Vec::new(),
         }]);
     };
     let generics = if lines.get(inst).is_some_and(|l| l.contains("<H: Imports>")) {
@@ -172,30 +176,39 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
                 || item.lines.iter().any(|l| calls_function(l))
         })
         .collect();
-    loop {
-        let moved: Vec<usize> = items
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !in_top.get(*i).copied().unwrap_or(true))
-            .filter(|(_, item)| {
-                items
-                    .iter()
-                    .zip(&in_top)
-                    .filter(|(_, top)| **top)
-                    .any(|(t, _)| {
-                        let call = format!("self.{}(", t.name);
-                        item.lines.iter().any(|l| l.contains(&call))
-                    })
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if moved.is_empty() {
-            break;
-        }
-        for i in moved {
-            if let Some(flag) = in_top.get_mut(i) {
-                *flag = true;
+    // the methods each item calls on `self`, found once
+    let callees: Vec<Vec<&str>> = items
+        .iter()
+        .map(|item| {
+            let mut names = Vec::new();
+            for l in item.lines {
+                for (at, _) in l.match_indices("self.") {
+                    let rest = l.get(at + 5..).unwrap_or_default();
+                    let len = rest.bytes().take_while(|&b| is_ident_byte(b)).count();
+                    if rest.get(len..).is_some_and(|r| r.starts_with('(')) {
+                        names.push(rest.get(..len).unwrap_or_default());
+                    }
+                }
             }
+            names
+        })
+        .collect();
+    loop {
+        let top_names: std::collections::HashSet<&str> = items
+            .iter()
+            .zip(&in_top)
+            .filter(|(_, top)| **top)
+            .map(|(item, _)| item.name)
+            .collect();
+        let mut moved = false;
+        for (flag, names) in in_top.iter_mut().zip(&callees) {
+            if !*flag && names.iter().any(|n| top_names.contains(n)) {
+                *flag = true;
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
         }
     }
     let mut top_items: Vec<&Item> = Vec::new();
@@ -226,6 +239,7 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
     let mut out = Vec::with_capacity(parts + 2);
     out.push(CrateSource {
         name: CORE_CRATE.into(),
+        deps: Vec::new(),
         source: render_core(
             &CoreText {
                 header: slice(0, hdr_end),
@@ -257,14 +271,17 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
     for (k, body) in bodies.into_iter().enumerate() {
         out.push(CrateSource {
             name: part_crate(k),
+            deps: vec![CORE_CRATE.to_string()],
             source: format!(
                 "#![allow(warnings)]\nextern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n{body}"
             ),
         });
     }
 
+    let deps = out.iter().map(|c| c.name.clone()).collect();
     out.push(CrateSource {
         name: TOP_CRATE.into(),
+        deps,
         source: render_top(
             &funcs,
             &part_of,
@@ -295,21 +312,22 @@ fn ends_literal(line: &str) -> bool {
 /// Whether the line calls a function of the module on `self`: `self.funcN(`,
 /// `self.call_ref_tN(` or `funcN(self`.
 fn calls_function(line: &str) -> bool {
+    if !line.contains("self") {
+        return false;
+    }
     if line.contains("self.func") || line.contains("self.call_ref_t") {
         return true;
     }
     line.match_indices("(self").any(|(at, _)| {
-        let ident: String = line
-            .get(..at)
-            .unwrap_or_default()
-            .chars()
+        let before = line.get(..at).unwrap_or_default();
+        let start = before
+            .bytes()
             .rev()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        ident.starts_with("func")
+            .take_while(|&b| is_ident_byte(b))
+            .count();
+        before
+            .get(before.len() - start..)
+            .is_some_and(|ident| ident.starts_with("func"))
     })
 }
 
@@ -549,10 +567,7 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
 }
 
 fn render_func(f: &Func, g: &Generics, out: &mut String) -> Result<(), TranspileError> {
-    let (_, rest) = f
-        .lines
-        .split_first()
-        .ok_or_else(|| fail("an empty function"))?;
+    let rest = f.lines.get(1..).ok_or_else(|| fail("an empty function"))?;
     out.push_str(&format!(
         "pub fn {}<{}F: Funcs{}>(__inst: &mut Instance{}{}){} {{\n",
         f.name,
@@ -586,14 +601,13 @@ fn ret_text(ret: &str) -> String {
 
 /// `from` as a whole word replaced by `to`.
 fn replace_word(text: &str, from: &str, to: &str) -> String {
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(from) {
         let (before, after) = rest.split_at(at);
         let tail = after.get(from.len()..).unwrap_or_default();
-        let whole = before.bytes().last().is_none_or(|b| !is_ident(b))
-            && tail.bytes().next().is_none_or(|b| !is_ident(b));
+        let whole = before.bytes().last().is_none_or(|b| !is_ident_byte(b))
+            && tail.bytes().next().is_none_or(|b| !is_ident_byte(b));
         out.push_str(before);
         out.push_str(if whole { to } else { from });
         rest = tail;
@@ -735,7 +749,6 @@ fn render_top(
 /// In text that calls `recv.funcN(..)`, `funcN(recv, ..)` and `recv.call_ref_tN(..)`, `recv`
 /// being the instance: the same calls through `Funcs`.
 fn via_funcs(text: &str, recv: &str, qual: &str) -> String {
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     // `recv.funcN(` and `recv.call_ref_tN(`
     let method = format!("{recv}.");
     let mut pass1 = String::with_capacity(text.len());
@@ -743,10 +756,10 @@ fn via_funcs(text: &str, recv: &str, qual: &str) -> String {
     while let Some(at) = rest.find(&method) {
         let (before, after) = rest.split_at(at);
         let tail = after.get(method.len()..).unwrap_or_default();
-        let name_len = tail.bytes().take_while(|&b| is_ident(b)).count();
+        let name_len = tail.bytes().take_while(|&b| is_ident_byte(b)).count();
         let name = tail.get(..name_len).unwrap_or_default();
         let after_name = tail.get(name_len..).unwrap_or_default();
-        let boundary = before.bytes().last().is_none_or(|b| !is_ident(b));
+        let boundary = before.bytes().last().is_none_or(|b| !is_ident_byte(b));
         if boundary
             && (name.starts_with("func") || name.starts_with("call_ref_t"))
             && after_name.starts_with('(')
@@ -774,7 +787,11 @@ fn via_funcs(text: &str, recv: &str, qual: &str) -> String {
     let mut rest = pass1.as_str();
     while let Some(at) = rest.find(&call) {
         let (before, after) = rest.split_at(at);
-        let start = before.bytes().rev().take_while(|&b| is_ident(b)).count();
+        let start = before
+            .bytes()
+            .rev()
+            .take_while(|&b| is_ident_byte(b))
+            .count();
         let ident_at = before.len() - start;
         let ident = before.get(ident_at..).unwrap_or_default();
         let prev = before.get(..ident_at).and_then(|b| b.bytes().last());

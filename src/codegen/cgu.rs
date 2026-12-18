@@ -187,7 +187,7 @@ pub(crate) fn split_top_level(s: &str) -> Vec<&str> {
     parts
 }
 
-fn is_ident_byte(b: u8) -> bool {
+pub(crate) fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 

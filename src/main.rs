@@ -123,29 +123,23 @@ fn write_crates(output: Option<String>, rust: &str, parts: usize) -> Result<(), 
          # The last crate is the program: append `fn main` to it (and build it as a binary), or link it. `-C opt-level` is yours.\n\
          set -e\npids=\ncd \"$(dirname \"$0\")\"\nOPT=\"${OPT:--C opt-level=1}\"\nEDITION=\"${EDITION:-2024}\"\n",
     );
-    let mut all_externs = String::new();
     let last = crates.len().saturating_sub(1);
     for (i, c) in crates.iter().enumerate() {
         let path = std::path::Path::new(&dir).join(format!("{}.rs", c.name));
         std::fs::write(&path, &c.source)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        // the parts depend on the core only; the last crate on all of them
-        let externs = if i == 0 {
-            String::new()
-        } else if i == last {
-            all_externs.clone()
-        } else {
-            format!("--extern {n}=lib{n}.rlib ", n = wasm2rs::CORE_CRATE)
-        };
+        let externs: String = c
+            .deps
+            .iter()
+            .map(|d| format!("--extern {d}=lib{d}.rlib "))
+            .collect();
+        // the parts depend on the core only, so they build together
         let is_part = i > 0 && i < last;
         script.push_str(&format!(
             "rustc --edition \"$EDITION\" $OPT --crate-type=lib --crate-name {n} -L . {externs}{n}.rs -o lib{n}.rlib{bg}\n",
             n = c.name,
             bg = if is_part { " &\npids=\"$pids $!\"" } else { "" },
         ));
-        if i < last {
-            all_externs.push_str(&format!("--extern {n}=lib{n}.rlib ", n = c.name));
-        }
         if i + 1 == last {
             script.push_str("for p in $pids; do wait $p; done\n");
         }
