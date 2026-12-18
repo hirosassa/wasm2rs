@@ -117,12 +117,15 @@ impl std::fmt::Display for TranspileError {
 /// function index space (imports included) and the byte offset of the offending
 /// operator in the wasm binary; module-level rejections carry neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UnsupportedInfo {
     /// The unsupported feature, proposal or operator, in words.
     pub feature: String,
     /// The function being transpiled, if the rejection came from a function.
     pub func_idx: Option<usize>,
-    /// The byte offset in the wasm binary, if known.
+    /// The byte offset of the operator, if known. It is relative to the core module being
+    /// transpiled (for a module extracted from a component, not the component file) and is
+    /// `None` for synthesized code.
     pub offset: Option<u64>,
 }
 
@@ -1092,6 +1095,7 @@ fn generate_from_ir<R>(
         exports: &ir.exports,
         global_exports: &ir.global_exports,
         start: ir.start,
+        func_names: &ir.func_names,
         opts: topts,
         reentrant_imports,
     };

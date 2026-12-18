@@ -119,9 +119,17 @@ fn stateful_single_file_layout_is_stable() {
     for name in ["func1", "func2"] {
         let needle = format!("    pub fn {name}(");
         let at = src.find(&needle).expect(&needle);
+        // The `name` section comment, when there is one, belongs to the method below it.
+        let mut before = &src[..at];
+        if let Some(rest) = before.strip_suffix('\n')
+            && let Some(i) = rest.rfind('\n')
+            && rest[i..].trim_start().starts_with("// func")
+        {
+            before = &before[..=i];
+        }
         // A blank line (and nothing else) separates a method from what precedes it.
         assert!(
-            src[..at].ends_with("}\n\n") || src[..at].ends_with("\n\n"),
+            before.ends_with("}\n\n") || before.ends_with("\n\n"),
             "{name} is not blank-line separated\n{src}"
         );
     }

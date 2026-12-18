@@ -81,6 +81,8 @@ pub(crate) struct TableShape {
 
 /// Module-wide context shared by every function's code generation.
 pub(crate) struct ModuleCtx<'a> {
+    /// The `name` section's function names by full function index (see `ModuleParts`).
+    pub(crate) func_names: &'a BTreeMap<u32, String>,
     /// Imported functions, occupying function indices `0..imports.len()`.
     pub(crate) imports: &'a [ImportInfo],
     /// Locally-defined functions, occupying the indices after the imports.
@@ -198,11 +200,36 @@ impl ModuleCtx<'_> {
         }
     }
 
+    /// The comment naming function `index` after its `name` section entry, or `None`
+    /// when it has none. The name is cleaned so it cannot end the comment early or
+    /// span lines.
+    pub(crate) fn func_name_comment(&self, index: usize) -> Option<String> {
+        let name = self.func_names.get(&u32::try_from(index).ok()?)?;
+        Some(format!("// func{index} /* ${} */", comment_safe(name)))
+    }
+
+    /// The `name` section names of the defined functions, in index order (`""`
+    /// where unnamed).
+    fn defined_func_names(&self) -> Vec<String> {
+        (0..self.funcs.len())
+            .map(|i| {
+                u32::try_from(self.imports.len().saturating_add(i))
+                    .ok()
+                    .and_then(|k| self.func_names.get(&k))
+                    .map_or_else(String::new, |n| comment_safe(n))
+            })
+            .collect()
+    }
+
     /// The recorder static and dump function of `TranspileOptions::profile_funcs`; empty when
     /// the option is off.
     pub(crate) fn profile_lines(&self) -> String {
         if self.profile_funcs {
-            super::runtime::profile_lines(self.funcs.len(), self.imports.len())
+            super::runtime::profile_lines(
+                self.funcs.len(),
+                self.imports.len(),
+                &self.defined_func_names(),
+            )
         } else {
             String::new()
         }
@@ -417,6 +444,8 @@ pub(crate) struct ModuleParts<'a> {
     pub(crate) global_exports: &'a [GlobalExportInfo],
     /// The module's `start` function index, run at the end of every instantiation.
     pub(crate) start: Option<u32>,
+    /// The `name` section's function names by full function index (may be empty).
+    pub(crate) func_names: &'a BTreeMap<u32, String>,
     /// The caller's options; codegen reads option fields from here, so a new
     /// option needs no copy into this struct.
     pub(crate) opts: &'a TranspileOptions,
@@ -693,6 +722,7 @@ pub(crate) fn build_ctx<'a>(
     // The first table, then the extra tables: table-index order.
     let tables = || table.into_iter().chain(extra_tables);
     let ctx = ModuleCtx {
+        func_names: parts.func_names,
         imports,
         funcs,
         tail_imports,
@@ -1253,6 +1283,9 @@ pub(crate) fn generate_function_into(
     let span = crate::timing::Span::start();
     let meta = render_function_into(index, input, ctx, line_prefix, out)?;
     span.end_hot(crate::timing::Hot::Render);
+    if let Some(comment) = ctx.func_name_comment(index) {
+        out.insert_str(start, &format!("{line_prefix}{comment}\n"));
+    }
     // Redundant parentheses are what makes `rustc` quadratic on huge sources.
     let span = crate::timing::Span::start();
     super::parens::strip_redundant_parens_from(out, start);
@@ -1467,6 +1500,20 @@ fn index_descendants(type_kinds: &[CompositeKind], supers: &[Option<u32>]) -> Ve
         }
     }
     index
+}
+
+/// `name` with control and bidi-control characters replaced: the former would end the one
+/// comment line, the latter trip rustc's deny-by-default `text_direction_codepoint_in_comment`.
+fn comment_safe(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            let bidi = matches!(
+                c,
+                '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            );
+            if c.is_control() || bidi { '?' } else { c }
+        })
+        .collect()
 }
 
 /// Pins an `Unsupported` rejection to the operator lowering stopped at.
