@@ -82,7 +82,7 @@ pub(crate) struct TableShape {
 /// Module-wide context shared by every function's code generation.
 pub(crate) struct ModuleCtx<'a> {
     /// The `name` section's function names by full function index (see `ModuleParts`).
-    pub(crate) func_names: &'a std::collections::BTreeMap<u32, String>,
+    pub(crate) func_names: &'a BTreeMap<u32, String>,
     /// Imported functions, occupying function indices `0..imports.len()`.
     pub(crate) imports: &'a [ImportInfo],
     /// Locally-defined functions, occupying the indices after the imports.
@@ -210,13 +210,13 @@ impl ModuleCtx<'_> {
 
     /// The `name` section names of the defined functions, in index order (`""`
     /// where unnamed).
-    fn defined_func_names(&self) -> Vec<&str> {
+    fn defined_func_names(&self) -> Vec<String> {
         (0..self.funcs.len())
             .map(|i| {
                 u32::try_from(self.imports.len().saturating_add(i))
                     .ok()
                     .and_then(|k| self.func_names.get(&k))
-                    .map_or("", String::as_str)
+                    .map_or_else(String::new, |n| comment_safe(n))
             })
             .collect()
     }
@@ -445,7 +445,7 @@ pub(crate) struct ModuleParts<'a> {
     /// The module's `start` function index, run at the end of every instantiation.
     pub(crate) start: Option<u32>,
     /// The `name` section's function names by full function index (may be empty).
-    pub(crate) func_names: &'a std::collections::BTreeMap<u32, String>,
+    pub(crate) func_names: &'a BTreeMap<u32, String>,
     /// The caller's options; codegen reads option fields from here, so a new
     /// option needs no copy into this struct.
     pub(crate) opts: &'a TranspileOptions,
@@ -1502,13 +1502,18 @@ fn index_descendants(type_kinds: &[CompositeKind], supers: &[Option<u32>]) -> Ve
     index
 }
 
-/// `name` with the characters that would break out of a comment replaced.
+/// `name` with control and bidi-control characters replaced: the former would end the one
+/// comment line, the latter trip rustc's deny-by-default `text_direction_codepoint_in_comment`.
 fn comment_safe(name: &str) -> String {
     name.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect::<String>()
-        .replace("*/", "*?")
-        .replace("/*", "?*")
+        .map(|c| {
+            let bidi = matches!(
+                c,
+                '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            );
+            if c.is_control() || bidi { '?' } else { c }
+        })
+        .collect()
 }
 
 /// Pins an `Unsupported` rejection to the operator lowering stopped at.

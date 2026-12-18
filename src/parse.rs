@@ -5,6 +5,8 @@
 //! that depend on earlier ones (globals read by segment offsets, table
 //! initializers read by globals) rely on the fixed section order of the format.
 
+use std::collections::BTreeMap;
+
 use crate::{TranspileError, TranspileOptions, codegen, reject_component};
 use wasmparser::{
     CompositeInnerType, DataKind, ElementItems, ElementKind, ExternalKind, FuncType, Parser,
@@ -90,7 +92,7 @@ pub(crate) struct ModuleIr<'a> {
     pub(crate) start: Option<u32>,
     /// Function names from the `name` custom section, by full function index. Debug
     /// information only: it never changes what is generated, just comments it.
-    pub(crate) func_names: std::collections::BTreeMap<u32, String>,
+    pub(crate) func_names: BTreeMap<u32, String>,
     /// Functions named by `ref.func` in a global or table initialiser (roots for
     /// `entry_exports`).
     pub(crate) global_funcs: Vec<u32>,
@@ -304,7 +306,7 @@ struct ModuleBuilder<'a, 'o> {
     exports: Vec<codegen::ExportInfo>,
     global_exports: Vec<codegen::GlobalExportInfo>,
     start: Option<u32>,
-    func_names: std::collections::BTreeMap<u32, String>,
+    func_names: BTreeMap<u32, String>,
     global_funcs: Vec<u32>,
     memory_imports: usize,
     global_inits: Vec<wasmparser::ConstExpr<'a>>,
@@ -332,7 +334,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             exports: Vec::new(),
             global_exports: Vec::new(),
             start: None,
-            func_names: std::collections::BTreeMap::new(),
+            func_names: BTreeMap::new(),
             global_funcs: Vec::new(),
             memory_imports: 0,
             global_inits: Vec::new(),

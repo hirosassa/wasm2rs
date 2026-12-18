@@ -46,3 +46,17 @@ fn a_cgu_split_keeps_the_comment() {
     let out = transpile_wat(WAT, &opts);
     assert!(out.contains("// func2 /* $self_test */"), "{out}");
 }
+
+/// rustc denies bidi control characters in comments, so a name holding one must not reach
+/// the generated source as is.
+#[test]
+fn a_bidi_control_in_a_name_is_neutralised() {
+    // The `name` section is written by hand (wat identifiers cannot hold a bidi control): the
+    // function-names subsection (id 1, 8 bytes) naming function 0 `a<U+202E>b`.
+    let wat = r#"(module
+        (func (export "f"))
+        (@custom "name" "\01\08\01\00\05a\e2\80\aeb"))"#;
+    let out = transpile_wat(wat, &TranspileOptions::default());
+    assert!(!out.contains('\u{202e}'), "{out}");
+    assert!(out.contains("$a?b"), "{out}");
+}

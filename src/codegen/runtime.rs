@@ -149,7 +149,7 @@ pub(super) fn render_rt_helpers(used: &HashSet<Rt>, typed: bool) -> String {
 /// function, and the `--hot-funcs` text of the ones that ran (by full function index). A
 /// function with a `name` section entry gets it as a trailing `# $name` comment, which the
 /// `--hot-funcs` reader skips.
-pub(super) fn profile_lines(n_defined: usize, first_index: usize, names: &[&str]) -> String {
+pub(super) fn profile_lines(n_defined: usize, first_index: usize, names: &[String]) -> String {
     // Listed only when the module has names, so an unnamed module's output is unchanged.
     // `{:?}` of a `str` is a valid Rust string literal.
     let (table, push) = if names.iter().any(|n| !n.is_empty()) {

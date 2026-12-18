@@ -225,6 +225,7 @@ pub(super) struct FuncGen<'a> {
     /// Function-level constructs closed so far, for `EntryArm::After`.
     pub(super) leading_constructs: u32,
     /// Byte offset of the operator being lowered, to locate an `Unsupported` rejection.
+    // An `Rc` because `emit_cont_step` consumes `self`; the driver keeps a handle to read it after.
     pub(super) op_offset: Rc<Cell<Option<u64>>>,
 }
 
