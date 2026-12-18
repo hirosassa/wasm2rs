@@ -143,7 +143,7 @@ fn wake_interval(window: usize) -> usize {
 }
 
 /// The worker count for `requested` jobs (`0` = auto) over `live` functions.
-pub(super) fn resolve_jobs(requested: usize, live: usize) -> usize {
+pub(crate) fn resolve_jobs(requested: usize, live: usize) -> usize {
     let jobs = if requested == 0 {
         if live < AUTO_MIN_FUNCS {
             1

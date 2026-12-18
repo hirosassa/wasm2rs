@@ -34,6 +34,7 @@ mod func;
 mod helpers;
 mod info;
 mod parallel;
+pub(crate) use parallel::resolve_jobs;
 mod parens;
 mod render;
 mod render_cont;

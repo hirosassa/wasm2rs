@@ -157,13 +157,121 @@ pub(crate) fn parse_module<'a>(
     let _span = crate::timing::scope("parse (validate + parse)");
     // Reject ill-typed input up front: the code generator assumes a validated module
     // and would otherwise emit wrong Rust for it (e.g. a mismatched operand stack).
-    let types = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
-        .validate_all(wasm)?;
+    let types = validate_module(wasm, topts.jobs)?;
     let mut builder = ModuleBuilder::new(topts);
     for payload in Parser::new(0).parse_all(wasm) {
         builder.payload(payload?)?;
     }
     builder.finish(type_relation(&types)?)
+}
+
+/// Function bodies a validation worker takes at a time: big enough to keep the shared counter
+/// cold, small enough that a few huge functions do not leave one worker holding the tail.
+const VALIDATE_BATCH: usize = 16;
+
+type FuncJob<'a> = (
+    wasmparser::FuncToValidate<wasmparser::ValidatorResources>,
+    wasmparser::FunctionBody<'a>,
+);
+
+/// Validates `wasm` like [`wasmparser::Validator::validate_all`], but checks the function
+/// bodies, which are independent of each other once the module-level sections are validated,
+/// on up to `jobs` threads (`0` = auto, as for code generation).
+///
+/// Module-level errors still surface before any function's, and among the functions the first
+/// failing one in index order does, so the error is the one a serial validation reports.
+fn validate_module(wasm: &[u8], jobs: usize) -> Result<wasmparser::types::Types, TranspileError> {
+    use wasmparser::ValidPayload;
+    let mut validator = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all());
+    let mut parser = Parser::new(0);
+    parser.set_features(wasmparser::WasmFeatures::all());
+    let mut funcs: Vec<FuncJob<'_>> = Vec::new();
+    let mut types = None;
+    for payload in parser.parse_all(wasm) {
+        match validator.payload(&payload?)? {
+            ValidPayload::Func(func, body) => funcs.push((func, body)),
+            ValidPayload::End(end) => types = Some(end),
+            ValidPayload::Ok | ValidPayload::Parser(_) => {}
+        }
+    }
+    let jobs = crate::codegen::resolve_jobs(jobs, funcs.len());
+    validate_functions(funcs, jobs)?;
+    types.ok_or_else(|| TranspileError::Unsupported("module without an end".into()))
+}
+
+/// Validates `funcs` on `jobs` threads (this one included) and reports the first failure in
+/// index order.
+fn validate_functions(funcs: Vec<FuncJob<'_>>, jobs: usize) -> Result<(), TranspileError> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    if jobs <= 1 || funcs.len() <= VALIDATE_BATCH {
+        let mut allocs = wasmparser::FuncValidatorAllocations::default();
+        for (func, body) in funcs {
+            let mut v = func.into_validator(allocs);
+            v.validate(&body)?;
+            allocs = v.into_allocations();
+        }
+        return Ok(());
+    }
+    let mut batches: Vec<Mutex<Option<Vec<FuncJob<'_>>>>> = Vec::new();
+    let mut rest = funcs.into_iter();
+    loop {
+        let batch: Vec<_> = rest.by_ref().take(VALIDATE_BATCH).collect();
+        if batch.is_empty() {
+            break;
+        }
+        batches.push(Mutex::new(Some(batch)));
+    }
+    let jobs = jobs.min(batches.len());
+    let next = AtomicUsize::new(0);
+    // The lowest batch that failed, so later batches are skipped once one is known.
+    let failed = AtomicUsize::new(usize::MAX);
+    let first_error: Mutex<Option<(usize, TranspileError)>> = Mutex::new(None);
+    let work = || {
+        let mut allocs = wasmparser::FuncValidatorAllocations::default();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(slot) = batches.get(at) else { return };
+            if at > failed.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some(batch) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+                continue;
+            };
+            for (func, body) in batch {
+                let mut v = func.into_validator(std::mem::take(&mut allocs));
+                let result = v.validate(&body);
+                allocs = v.into_allocations();
+                if let Err(e) = result {
+                    failed.fetch_min(at, Ordering::Relaxed);
+                    let mut first = first_error.lock().unwrap_or_else(PoisonError::into_inner);
+                    if first.as_ref().is_none_or(|(i, _)| at < *i) {
+                        *first = Some((at, e.into()));
+                    }
+                    break;
+                }
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..jobs {
+            // A thread that cannot be started leaves its share to the others.
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, work)
+                .is_err()
+            {
+                break;
+            }
+        }
+        work();
+    });
+    match first_error
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+    {
+        None => Ok(()),
+        Some((_, e)) => Err(e),
+    }
 }
 
 /// The accumulators a module is parsed into, plus the state that only matters
@@ -1076,6 +1184,50 @@ mod tests {
 
     fn expr(bytes: &[u8]) -> ConstExpr<'_> {
         ConstExpr::new(BinaryReader::new(bytes, 0))
+    }
+
+    /// `n` functions of which `bad` fail validation (they pop from an empty stack, each with a
+    /// distinct body so the errors differ).
+    fn module_with_bad_funcs(n: usize, bad: &[usize]) -> Vec<u8> {
+        let mut wat = String::from("(module\n");
+        for i in 0..n {
+            if bad.contains(&i) {
+                wat.push_str(&format!(
+                    "(func (result i32) i32.const {i} drop drop i32.const 0)\n"
+                ));
+            } else {
+                wat.push_str(&format!("(func (result i32) i32.const {i})\n"));
+            }
+        }
+        wat.push(')');
+        wat::parse_str(wat).unwrap()
+    }
+
+    #[test]
+    fn parallel_validation_reports_the_first_failing_function_like_a_serial_one() {
+        let wasm = module_with_bad_funcs(200, &[150, 37, 199]);
+        let serial = validate_module(&wasm, 1).err().unwrap().to_string();
+        let reference = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&wasm)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(serial.ends_with(&reference), "{serial} vs {reference}");
+        for jobs in [2, 4, 8] {
+            for _ in 0..20 {
+                assert_eq!(
+                    validate_module(&wasm, jobs).err().unwrap().to_string(),
+                    serial
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_validation_accepts_a_valid_module() {
+        let wasm = module_with_bad_funcs(200, &[]);
+        assert!(validate_module(&wasm, 4).is_ok());
+        assert!(validate_module(&wasm, 1).is_ok());
     }
 
     fn imported(ty: ValType, mutable: bool) -> codegen::ImportedGlobalInfo {
