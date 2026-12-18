@@ -13,6 +13,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use super::GenMeta;
 use super::driver::{ModuleCtx, ModuleParts, generate_function_into};
@@ -42,8 +43,10 @@ const WAKE_DIVISOR: usize = 4;
 /// threads would cost more than they save.
 const AUTO_MIN_FUNCS: usize = 512;
 /// The default never exceeds this many threads: beyond it the speed-up is small
-/// while every thread adds allocator and memory overhead.
-const AUTO_MAX_JOBS: usize = 8;
+/// while every thread adds allocator and memory overhead. (googlesql, 16 cores,
+/// median transpile: 8 -> 12 jobs is 224 -> 192 ms, 16 jobs 188 ms; peak
+/// footprint is flat, ~385-410 MB.)
+const AUTO_MAX_JOBS: usize = 12;
 
 type Piece = Result<(String, GenMeta), TranspileError>;
 
@@ -127,6 +130,14 @@ impl Drop for AbortOnUnwind<'_> {
         if thread::panicking() {
             abort(self.0);
         }
+    }
+}
+
+/// Hands a worker's generation time to `--time` when the worker ends, however it ends.
+struct BusyReport(Duration);
+impl Drop for BusyReport {
+    fn drop(&mut self) {
+        crate::timing::worker_done(self.0);
     }
 }
 
@@ -248,6 +259,7 @@ where
             // function once, instead of regrowing a fresh buffer per function.
             // Each piece is then an exact-size copy.
             let mut scratch = String::new();
+            let mut busy = BusyReport(Duration::ZERO);
             loop {
                 let start = next.fetch_add(CLAIM_CHUNK, Ordering::Relaxed);
                 if start >= total {
@@ -258,8 +270,10 @@ where
                         return;
                     }
                     scratch.clear();
+                    let started = crate::timing::Span::start();
                     let piece = generate(k, &mut scratch)
                         .map(|meta| (String::from(scratch.as_str()), meta));
+                    busy.0 += started.elapsed();
                     if let Ok((src, _)) = &piece {
                         shared.parked.fetch_add(src.len(), Ordering::SeqCst);
                     }
@@ -316,12 +330,14 @@ fn wait_for_room(shared: &Shared, k: usize, window: usize, byte_budget: usize) -
             && (k <= consumed || shared.parked.load(Ordering::SeqCst) < byte_budget)
     };
     if !has_room() {
+        let span = crate::timing::Span::start();
         let _gate = shared
             .room
             .wait_while(shared.gate(), |()| {
                 !shared.abort.load(Ordering::SeqCst) && !has_room()
             })
             .unwrap_or_else(PoisonError::into_inner);
+        span.end_hot(crate::timing::Hot::WorkerThrottle);
     }
     !shared.abort.load(Ordering::SeqCst)
 }
@@ -330,6 +346,7 @@ fn wait_for_room(shared: &Shared, k: usize, window: usize, byte_budget: usize) -
 fn take_piece(shared: &Shared, k: usize, wake_every: usize, byte_budget: usize) -> Option<Piece> {
     let slot = shared.slot(k)?;
     let try_take = || lock_slot(slot).take();
+    let waiting = crate::timing::Span::start();
     let piece = loop {
         if let Some(piece) = try_take() {
             break piece;
@@ -356,6 +373,7 @@ fn take_piece(shared: &Shared, k: usize, wake_every: usize, byte_budget: usize) 
             return try_take();
         }
     };
+    waiting.end_hot(crate::timing::Hot::ConsumerWait);
     let freed = piece.as_ref().map_or(0, |(src, _)| src.len());
     let parked_before = shared.parked.fetch_sub(freed, Ordering::SeqCst);
     shared.consumed.store(k + 1, Ordering::SeqCst);
@@ -844,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_jobs_stay_serial_below_the_threshold_and_cap_at_eight() {
+    fn auto_jobs_stay_serial_below_the_threshold_and_cap_at_the_maximum() {
         let auto = thread::available_parallelism().map_or(1, |n| n.get().min(AUTO_MAX_JOBS));
         assert_eq!(resolve_jobs(0, 0), 0);
         assert_eq!(resolve_jobs(0, 1), 1);

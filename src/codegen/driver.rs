@@ -864,7 +864,9 @@ fn generate_module_pieces_with(
             free_buf.push_str(&meta.free_fns);
             free_ends.push(free_buf.len());
         }
+        let span = crate::timing::Span::start();
         deps.merge(meta);
+        span.end_hot(crate::timing::Hot::ConsumeMerge);
         ends.push(funcs_buf.len());
         Ok(())
     })?;
@@ -1123,7 +1125,9 @@ pub(crate) fn generate_module_split(
         } else {
             std::mem::take(chunk)
         };
+        let span = crate::timing::Span::start();
         emit(OutputFile::text(format!("funcs_{chunk_index}.rs"), text))?;
+        span.end_hot(crate::timing::Hot::ConsumeEmit);
         *chunk_index += 1;
         Ok(())
     };
@@ -1146,7 +1150,9 @@ pub(crate) fn generate_module_split(
             free_chunk.push('\n');
             free_chunk.push_str(&meta.free_fns);
         }
+        let span = crate::timing::Span::start();
         deps.merge(meta);
+        span.end_hot(crate::timing::Hot::ConsumeMerge);
         funcs_in_chunk += 1;
 
         // Flush at the function count cap or once the chunk's own bytes reach
@@ -1233,6 +1239,7 @@ pub(crate) fn generate_function_into(
     out: &mut String,
 ) -> Result<GenMeta, TranspileError> {
     let start = out.len();
+    let whole = crate::timing::Span::start();
     let span = crate::timing::Span::start();
     let meta = render_function_into(index, input, ctx, line_prefix, out)?;
     span.end_hot(crate::timing::Hot::Render);
@@ -1241,6 +1248,7 @@ pub(crate) fn generate_function_into(
     super::parens::strip_redundant_parens_from(out, start);
     span.end_hot(crate::timing::Hot::StripParens);
     let Some(plan) = &ctx.cgu else {
+        whole.end_function(index);
         return Ok(meta);
     };
     let span = crate::timing::Span::start();
@@ -1254,6 +1262,7 @@ pub(crate) fn generate_function_into(
         out.push('\n');
     }
     span.end_hot(crate::timing::Hot::CguSplit);
+    whole.end_function(index);
     Ok(GenMeta {
         free_fns: split.free,
         ..meta
@@ -1315,11 +1324,14 @@ fn render_function_into(
         return func.emit_cont_step(index, input.params, input.body, wrap, line_prefix, out);
     }
     func.tc_enabled = ctx.has_tc_variant(index);
+    let first_pass = crate::timing::Span::start();
     func.run(input.body, branches_to_label)?;
     // A flattened body is a `loop { match pc }` (possibly split over sibling part
     // functions) that cannot reach the `__tc` slot, so such a function regenerates
     // with plain tail calls and only gets a forwarder `_tc` entry.
     if func.tc_enabled && func.would_flatten() {
+        first_pass.end_hot(crate::timing::Hot::Regen);
+        crate::timing::count_regen();
         func = FuncGen::new(
             input.params,
             input.results,
