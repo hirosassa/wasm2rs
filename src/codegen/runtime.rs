@@ -9,6 +9,10 @@ pub(super) fn rt_name(rt: Rt) -> &'static str {
         Rt::F32Max => "f32_max",
         Rt::F64Min => "f64_min",
         Rt::F64Max => "f64_max",
+        Rt::I64Add128 => "i64_add128",
+        Rt::I64Sub128 => "i64_sub128",
+        Rt::I64MulWideS => "i64_mul_wide_s",
+        Rt::I64MulWideU => "i64_mul_wide_u",
         Rt::QuietF32 => "quiet_f32",
         Rt::QuietF64 => "quiet_f64",
         Rt::I32TruncF32S => "i32_trunc_f32_s",
@@ -66,7 +70,7 @@ pub(super) fn is_rt_name(name: &str) -> bool {
 
 /// All runtime helpers (free functions and support types), in a deterministic
 /// emission order.
-const RT_ORDER: [Rt; 51] = [
+const RT_ORDER: [Rt; 55] = [
     Rt::TrapType,
     Rt::DelegateExc,
     Rt::CallDepth,
@@ -112,6 +116,10 @@ const RT_ORDER: [Rt; 51] = [
     Rt::I64TruncF32U,
     Rt::I64TruncF64S,
     Rt::I64TruncF64U,
+    Rt::I64Add128,
+    Rt::I64Sub128,
+    Rt::I64MulWideS,
+    Rt::I64MulWideU,
     Rt::SplatI8x16,
     Rt::SplatI16x8,
     Rt::SplatI32x4,
@@ -518,6 +526,15 @@ fn rt_lines(rt: Rt, typed: bool, variants: &[TrapVariant]) -> Vec<String> {
         Rt::F32Max => source_lines(include_str!("rt_src/float_max.rs")),
         Rt::F64Min => widen(include_str!("rt_src/float_min.rs")),
         Rt::F64Max => widen(include_str!("rt_src/float_max.rs")),
+        // wide-arithmetic: a 128-bit value is a `(lo, hi)` pair of i64s. Add and sub wrap
+        // modulo 2^128; the wide multiplies cannot overflow 128 bits.
+        Rt::I64Add128 => wide_lines("i64_add128", "wrapping_add"),
+        Rt::I64Sub128 => wide_lines("i64_sub128", "wrapping_sub"),
+        Rt::I64MulWideS => wide_mul_lines("i64_mul_wide_s", "i128::from(a) * i128::from(b)"),
+        Rt::I64MulWideU => wide_mul_lines(
+            "i64_mul_wide_u",
+            "u128::from(a as u64) * u128::from(b as u64)",
+        ),
         // A NaN result of `floor`/`ceil`/`trunc`/`nearest` (and of `demote`/`promote`,
         // which LLVM can fold to the identity) must be quiet, but a host without
         // hardware rounding instructions (baseline x86_64) returns a signaling NaN
@@ -709,6 +726,30 @@ fn trunc_lines(
         format!("    {cast}"),
         "}".to_string(),
     ]
+}
+
+/// `fn name(a_lo, a_hi, b_lo, b_hi) -> (lo, hi)` applying the `u128` method `op`.
+fn wide_lines(name: &str, op: &str) -> Vec<String> {
+    [
+        format!("fn {name}(a_lo: i64, a_hi: i64, b_lo: i64, b_hi: i64) -> (i64, i64) {{"),
+        "    let a = (u128::from(a_hi as u64) << 64) | u128::from(a_lo as u64);".to_string(),
+        "    let b = (u128::from(b_hi as u64) << 64) | u128::from(b_lo as u64);".to_string(),
+        format!("    let r = a.{op}(b);"),
+        "    (r as u64 as i64, (r >> 64) as u64 as i64)".to_string(),
+        "}".to_string(),
+    ]
+    .into()
+}
+
+/// `fn name(a, b) -> (lo, hi)`: the exact 128-bit product `product` of two i64s.
+fn wide_mul_lines(name: &str, product: &str) -> Vec<String> {
+    [
+        format!("fn {name}(a: i64, b: i64) -> (i64, i64) {{"),
+        format!("    let r = ({product}) as u128;"),
+        "    (r as u64 as i64, (r >> 64) as u64 as i64)".to_string(),
+        "}".to_string(),
+    ]
+    .into()
 }
 
 /// The lines of a verbatim `rt_src` file.

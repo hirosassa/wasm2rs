@@ -359,7 +359,8 @@ fn call_expr(group: &Group, invoke: &WastInvoke<'_>) -> Result<String, String> {
     Ok(format!("{receiver}func{index}({})", args.join(", ")))
 }
 
-/// Statement for an `assert_return` on a single result.
+/// Statement for an `assert_return`: a multi-value result is destructured from the
+/// returned tuple and each element asserted on its own.
 fn return_stmt(
     group: &Group,
     invoke: &WastInvoke<'_>,
@@ -370,7 +371,19 @@ fn return_stmt(
     match results {
         [] => Ok(format!("let _ = {call};")),
         [ret] => return_assertion(&call, ret, ctx),
-        _ => Err("multi-value result".into()),
+        many => {
+            let names: Vec<String> = (0..many.len()).map(|i| format!("r{i}")).collect();
+            let asserts = names
+                .iter()
+                .zip(many)
+                .map(|(name, ret)| return_assertion(name, ret, ctx))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(format!(
+                "{{ let ({}) = {call}; {} }}",
+                names.join(", "),
+                asserts.join(" ")
+            ))
+        }
     }
 }
 
@@ -1412,17 +1425,18 @@ fn unsupported_directives_are_skipped_with_a_reason() {
 (register "imp" $imp)
 "#,
     );
-    // The first assertion and the `assert_invalid` (checked by validation) run.
-    assert_eq!(report.executed, 2);
+    // The first two assertions (the second a multi-value result) and the
+    // `assert_invalid` (checked by validation) run.
+    assert_eq!(report.executed, 3);
     let reasons = report.skipped.join("\n");
-    for needle in ["multi-value", "refnull", "imports", "register"] {
+    for needle in ["refnull", "imports", "register"] {
         assert!(
             reasons.contains(needle),
             "no skip reason {needle:?} in:\n{reasons}"
         );
     }
-    // 2 unsupported assertions + import module + its assertion + register.
-    assert_eq!(report.skipped.len(), 5, "{reasons}");
+    // 1 unsupported assertion + import module + its assertion + register.
+    assert_eq!(report.skipped.len(), 4, "{reasons}");
 }
 
 /// A spec file that cannot be replayed yet because the transpiler rejects its
@@ -1539,6 +1553,7 @@ macro_rules! spec_known_gap {
 }
 
 spec_test! {
+    spec_wide_arithmetic => "wide-arithmetic",
     spec_br_table => "br_table",
     spec_global => "global",
     spec_elem => "elem",

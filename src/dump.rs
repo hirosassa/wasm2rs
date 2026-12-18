@@ -368,6 +368,7 @@ struct Features {
     tail_call: bool,
     gc: bool,
     cont: bool,
+    wide_arithmetic: bool,
     multi_memory: bool,
     threads: bool,
 }
@@ -416,6 +417,11 @@ impl Features {
                 | "Switch"
         ) {
             self.cont = true;
+        } else if matches!(
+            name,
+            "I64Add128" | "I64Sub128" | "I64MulWideS" | "I64MulWideU"
+        ) {
+            self.wide_arithmetic = true;
         }
     }
 
@@ -427,6 +433,7 @@ impl Features {
             (self.tail_call, "tail-call"),
             (self.gc, "gc"),
             (self.cont, "continuations"),
+            (self.wide_arithmetic, "wide-arithmetic"),
             (self.multi_memory, "multi-memory"),
             (self.threads, "wasi-threads"),
         ]

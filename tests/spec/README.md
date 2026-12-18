@@ -3,7 +3,7 @@
 `*.wast` files are copied unmodified from <https://github.com/WebAssembly/testsuite>
 at commit `63908677d00585fdab4c4eccbf01f781d3a454d5` (Apache-2.0, see `LICENSE`).
 They are run by `tests/it/spec_wast.rs`, which reports every directive it cannot
-replay (imports, `register`, multi-value, ...) instead of
+replay (imports, `register`, ...) instead of
 dropping it silently. `assert_invalid` and binary `assert_malformed` modules are
 replayed as "`transpile` must reject it" (text-format `assert_malformed` is rejected by
 the wast parser itself and is skipped).
@@ -15,11 +15,13 @@ The set also covers files from the merged proposals (bulk memory, memory64, mult
 reference types, the `*64.wast` variants). The harness skips what it cannot replay and
 reports it: modules importing anything but the standard `spectest` host (`print*`, the
 `global_*` constants, a 10-slot `table`, a 1-page `memory`, all replayed with a small
-host), `register` and the other modules' instances, multi-value results and GC reference types. A module that grows an imported
+host), `register` and the other modules' instances and GC reference types. A module that grows an imported
 `spectest` table or memory is skipped (the host does not enforce their maximums). A
 module-level `assert_trap (module ...)` is replayed as "instantiation traps" (a stateless
 module has no instantiation, so it is skipped). If a state-changing call is skipped, the rest of
 that module's assertions are skipped too, so a skipped call never causes a false failure.
+
+Also vendored: `wide-arithmetic` (from `proposals/wide-arithmetic/` of the same testsuite commit; all 107 assertions, multi-value results included, run).
 
 Also vendored (C9): `float_exprs`, `float_literals`, `float_memory`, `int_exprs`, `local_init`, `func`,
 `memory_size`, `table`, `ref_func`, `exports`, `imports`, `binary`, `binary-leb128`, `custom`, `comments`,

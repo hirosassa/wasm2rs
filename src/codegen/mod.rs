@@ -153,6 +153,11 @@ pub(crate) enum Rt {
     I64TruncF32U,
     I64TruncF64S,
     I64TruncF64U,
+    // wide-arithmetic: 128-bit values as `(lo, hi)` i64 pairs.
+    I64Add128,
+    I64Sub128,
+    I64MulWideS,
+    I64MulWideU,
     // SIMD lane-splat helpers: broadcast a scalar into every lane of a v128.
     SplatI8x16,
     SplatI16x8,
