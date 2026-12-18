@@ -272,7 +272,7 @@ where
     // built-ins would come out as plain imports.
     let has_async = exports.iter().any(|e| e.async_abi.is_some());
     if !options.exports && has_async {
-        return Err(TranspileError::Unsupported(
+        return Err(TranspileError::unsupported(
             "an async export (WASI 0.3) needs `exports` (the callback entry is only generated \
              with the exports glue)"
                 .into(),
@@ -285,7 +285,7 @@ where
         .iter()
         .find(|e| host_api.contains(&e.core_export.as_str()))
     {
-        return Err(TranspileError::Unsupported(format!(
+        return Err(TranspileError::unsupported(format!(
             "fuel/epoch: the core export `{}` clashes with the host API of the option ({})",
             e.core_export,
             host_api.join(", ")
@@ -393,7 +393,7 @@ fn reject_unserved_builtins(component: &[u8], layout: &Layout) -> Result<(), Tra
                     wiring.supplier(instance, import.module, import.name)
                     && let Some(feature) = builtin.unsupported_feature()
                 {
-                    return Err(TranspileError::Unsupported(format!(
+                    return Err(TranspileError::unsupported(format!(
                         "the core import `{}` `{}` is the canonical built-in {feature}, which \
                          needs the WASI 0.3 async runtime (not generated yet)",
                         import.module, import.name

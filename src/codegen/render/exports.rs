@@ -79,7 +79,7 @@ pub(in crate::codegen) fn entry_point_lines(
     if imports_wasi(WasiFn::PthreadCreateJs) || imports_wasi(WasiFn::EmscriptenInitMainThread) {
         for (name, params, results) in EMSCRIPTEN_ENTRIES {
             if !parts.exports.iter().any(|e| e.name == name) {
-                return Err(TranspileError::Unsupported(format!(
+                return Err(TranspileError::unsupported(format!(
                     "emscripten thread imports require an exported {name}"
                 )));
             }
@@ -194,7 +194,7 @@ fn named_entry(
     let Some(export) = parts.exports.iter().find(|e| e.name == name) else {
         return Ok(Vec::new());
     };
-    let unsupported = |why: &str| TranspileError::Unsupported(format!("{name}: {why}"));
+    let unsupported = |why: &str| TranspileError::unsupported(format!("{name}: {why}"));
     let sig = usize::try_from(export.func_index)
         .ok()
         .and_then(|i| i.checked_sub(parts.imports.len()))
@@ -229,7 +229,7 @@ fn named_entry(
 /// module-owned table, since the start routine is a table index.
 fn call_start_lines(ctx: &ModuleCtx<'_>) -> Result<Vec<String>, TranspileError> {
     if !ctx.is_method {
-        return Err(TranspileError::Unsupported(
+        return Err(TranspileError::unsupported(
             "env.__pthread_create_js requires a stateful module".into(),
         ));
     }

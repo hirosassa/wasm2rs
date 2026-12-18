@@ -29,7 +29,7 @@ pub fn extract_core_modules(wasm: &[u8]) -> Result<Vec<Vec<u8>>, TranspileError>
                     .zip(usize::try_from(unchecked_range.end).ok())
                     .and_then(|(start, end)| wasm.get(start..end))
                     .ok_or_else(|| {
-                        TranspileError::Unsupported("module range out of bounds".into())
+                        TranspileError::unsupported("module range out of bounds".into())
                     })?;
                 modules.push(bytes.to_vec());
             }

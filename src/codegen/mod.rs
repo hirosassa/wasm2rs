@@ -390,12 +390,12 @@ fn encode_exc_value(
             format!("wasm2rs_exn_pack(&mut __exns, ({expr}).clone())")
         }
         ValType::Ref(_) => {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "exception payload with a reference type".into(),
             ));
         }
         ValType::V128 => {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "exception payload with a v128 value".into(),
             ));
         }
@@ -421,12 +421,12 @@ fn decode_exc_value(
             format!("wasm2rs_exn_unpack(&{exns}, {expr})")
         }
         ValType::Ref(_) => {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "exception payload with a reference type".into(),
             ));
         }
         ValType::V128 => {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "exception payload with a v128 value".into(),
             ));
         }
@@ -435,7 +435,7 @@ fn decode_exc_value(
 /// The offset field of a memory access, as a `u32` (32-bit memory only).
 fn memarg_offset(memarg: MemArg) -> Result<u32, TranspileError> {
     u32::try_from(memarg.offset)
-        .map_err(|_| TranspileError::Unsupported("memory offset too large".into()))
+        .map_err(|_| TranspileError::unsupported("memory offset too large".into()))
 }
 /// Append bytes to `out` as the body of a byte-string literal (without the
 /// `b"` quotes).
@@ -511,7 +511,7 @@ fn i32_literal(value: i32) -> String {
     }
 }
 fn index_u32(i: usize) -> Result<u32, TranspileError> {
-    u32::try_from(i).map_err(|_| TranspileError::Unsupported("index too large".into()))
+    u32::try_from(i).map_err(|_| TranspileError::unsupported("index too large".into()))
 }
 fn i64_literal(value: i64) -> String {
     if value == i64::MIN {

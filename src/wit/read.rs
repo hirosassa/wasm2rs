@@ -46,7 +46,7 @@ impl std::fmt::Display for UnsupportedType {
 
 impl From<UnsupportedType> for TranspileError {
     fn from(what: UnsupportedType) -> Self {
-        TranspileError::Unsupported(what.0)
+        TranspileError::unsupported(what.0)
     }
 }
 
@@ -115,7 +115,7 @@ pub(super) fn innermost_mut(stack: &mut [Scope]) -> Result<&mut Scope, Transpile
 }
 
 pub(super) fn unsupported(what: impl Into<String>) -> TranspileError {
-    TranspileError::Unsupported(what.into())
+    TranspileError::unsupported(what.into())
 }
 
 pub(super) fn primitive(p: PrimitiveValType) -> Soft<WitType> {

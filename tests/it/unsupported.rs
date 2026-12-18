@@ -18,9 +18,10 @@ use wasm2rs::{TranspileError, transpile};
 fn assert_unsupported(wat: &str, needle: &str) {
     let wasm = wat::parse_str(wat).expect("wat should assemble to valid wasm");
     match transpile(&wasm).as_ref().map_err(TranspileError::root) {
-        Err(TranspileError::Unsupported(msg)) => assert!(
-            msg.contains(needle),
-            "wrong rejection reason: expected to contain {needle:?}, got {msg:?}",
+        Err(TranspileError::Unsupported(info)) => assert!(
+            info.feature.contains(needle),
+            "wrong rejection reason: expected to contain {needle:?}, got {:?}",
+            info.feature,
         ),
         other => panic!("expected Unsupported({needle:?}), got {other:?}"),
     }
@@ -793,4 +794,47 @@ fn custom_page_size_memory_is_rejected_for_every_shape() {
 fn explicit_default_page_size_is_still_accepted() {
     let wasm = wat::parse_str("(module (memory 1 (pagesize 65536)))").expect("valid wat");
     transpile(&wasm).expect("a 64KiB page size is the default and stays supported");
+}
+
+/// A rejection inside a function body carries the function index and the wasm
+/// byte offset of the offending operator, and `Display` shows the offset.
+#[test]
+fn a_function_body_rejection_carries_func_idx_and_offset() {
+    let wasm = wat::parse_str(
+        r#"(module
+            (import "env" "f" (func))
+            (tag $e (param v128))
+            (func (export "f")
+              v128.const i32x4 0 0 0 0
+              throw $e))"#,
+    )
+    .expect("valid wat");
+    let err = transpile(&wasm).expect_err("v128 payload is rejected");
+    let TranspileError::Unsupported(info) = err.root() else {
+        panic!("expected Unsupported, got {err:?}");
+    };
+    assert_eq!(info.func_idx, Some(1), "{err}");
+    let offset = info.offset.expect("operator offset");
+    // The offset points at the `throw` operator (opcode 0x08) in the binary.
+    let at = usize::try_from(offset).expect("offset fits usize");
+    assert_eq!(wasm.get(at), Some(&0x08), "offset {offset:#x}");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "in function 1: unsupported: {} (wasm offset {offset:#x})",
+            info.feature
+        )
+    );
+}
+
+/// A module-level rejection has no location, so `Display` stays the legacy form.
+#[test]
+fn a_module_level_rejection_has_no_location() {
+    let wasm = wat::parse_str(r#"(module (memory i64 1 1 shared))"#).expect("valid wat");
+    let err = transpile(&wasm).expect_err("rejected");
+    let TranspileError::Unsupported(info) = &err else {
+        panic!("expected Unsupported, got {err:?}");
+    };
+    assert_eq!((info.func_idx, info.offset), (None, None));
+    assert_eq!(err.to_string(), format!("unsupported: {}", info.feature));
 }

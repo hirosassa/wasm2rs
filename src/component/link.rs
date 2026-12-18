@@ -31,7 +31,7 @@ fn import_realloc_name(n: usize) -> String {
 }
 
 fn unsupported(what: impl Into<String>) -> TranspileError {
-    TranspileError::Unsupported(what.into())
+    TranspileError::unsupported(what.into())
 }
 
 /// The imports and exports of a core module, read from its bytes.

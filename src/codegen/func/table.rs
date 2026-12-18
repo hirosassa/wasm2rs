@@ -310,7 +310,7 @@ impl<'a> super::FuncGen<'a> {
     /// is an error, not an empty segment.
     fn is_passive(&self, passive: &[bool], index: u32, kind: &str) -> Result<bool, TranspileError> {
         passive.get(index as usize).copied().ok_or_else(|| {
-            TranspileError::Unsupported(format!("{kind} segment {index} does not exist"))
+            TranspileError::unsupported(format!("{kind} segment {index} does not exist"))
         })
     }
 
@@ -326,7 +326,7 @@ impl<'a> super::FuncGen<'a> {
         if passive.get(index as usize).copied().unwrap_or(false) {
             Ok(())
         } else {
-            Err(TranspileError::Unsupported(format!(
+            Err(TranspileError::unsupported(format!(
                 "{kind} segment {index} is not passive (init/drop needs a passive segment)"
             )))
         }
@@ -467,7 +467,7 @@ impl<'a> super::FuncGen<'a> {
                 self.push(Val {
                     code: "GcRef::Null".to_string(),
                     ty: ValType::Ref(wasmparser::RefType::new(true, hty).ok_or_else(|| {
-                        TranspileError::Unsupported(
+                        TranspileError::unsupported(
                             "ref.null: cannot form abstract ref type".into(),
                         )
                     })?),
@@ -504,7 +504,7 @@ impl<'a> super::FuncGen<'a> {
             // hierarchy) and `contref` is a `u32` handle: keep the type as written.
             hty if is_bottom_u32_heap(hty) || is_cont_heap(hty) => {
                 ValType::Ref(RefType::new(true, hty).ok_or_else(|| {
-                    TranspileError::Unsupported("ref.null: reference type".into())
+                    TranspileError::unsupported("ref.null: reference type".into())
                 })?)
             }
             // A concrete funcref/contref type index: form the nullable concrete
@@ -513,15 +513,15 @@ impl<'a> super::FuncGen<'a> {
             // `u32`-backed reference.)
             HeapType::Concrete(idx) => {
                 let module_idx = idx.as_module_index().ok_or_else(|| {
-                    TranspileError::Unsupported("ref.null: non-module type index".into())
+                    TranspileError::unsupported("ref.null: non-module type index".into())
                 })?;
                 let packed = PackedIndex::from_module_index(module_idx).ok_or_else(|| {
-                    TranspileError::Unsupported("ref.null: type index too large".into())
+                    TranspileError::unsupported("ref.null: type index too large".into())
                 })?;
                 ValType::Ref(RefType::concrete(true, packed))
             }
             _ => {
-                return Err(TranspileError::Unsupported(format!(
+                return Err(TranspileError::unsupported(format!(
                     "ref.null of unsupported type {hty:?}"
                 )));
             }
@@ -553,18 +553,18 @@ impl<'a> super::FuncGen<'a> {
     /// non-null.
     pub(super) fn cont_new(&mut self, cont_type_index: u32) -> Result<(), TranspileError> {
         let idx = usize::try_from(cont_type_index)
-            .map_err(|_| TranspileError::Unsupported("cont.new: type index too large".into()))?;
+            .map_err(|_| TranspileError::unsupported("cont.new: type index too large".into()))?;
         match self.ctx.type_kinds.get(idx) {
             Some(CompositeKind::Cont(_)) => {}
             _ => {
-                return Err(TranspileError::Unsupported(format!(
+                return Err(TranspileError::unsupported(format!(
                     "cont.new: type index {cont_type_index} is not a continuation type"
                 )));
             }
         }
         let func = self.pop()?;
         let packed = PackedIndex::from_module_index(cont_type_index)
-            .ok_or_else(|| TranspileError::Unsupported("cont.new: type index too large".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("cont.new: type index too large".into()))?;
         let tmp = self.fresh_temp();
         self.line(format!(
             "let {tmp}: u32 = self.cont_new(({}) as u32);",
@@ -597,17 +597,17 @@ impl<'a> super::FuncGen<'a> {
         // `$after` keeps a suffix of `$before`'s parameters; the bound arguments
         // are the leading ones it drops.
         let bound = before.len().checked_sub(after.len()).ok_or_else(|| {
-            TranspileError::Unsupported(
+            TranspileError::unsupported(
                 "cont.bind: result continuation has more parameters than the source".into(),
             )
         })?;
         if before[bound..] != after[..] {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "cont.bind: result parameters are not a suffix of the source parameters".into(),
             ));
         }
         let after_packed = PackedIndex::from_module_index(after_index)
-            .ok_or_else(|| TranspileError::Unsupported("cont.bind: type index too large".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("cont.bind: type index too large".into()))?;
 
         let handle = self.pop()?;
         let handle_var = self.fresh_temp();
@@ -663,7 +663,7 @@ impl<'a> super::FuncGen<'a> {
                 ty: AbstractHeapType::I31,
             },
         )
-        .ok_or_else(|| TranspileError::Unsupported("cannot form i31 ref type".into()))?;
+        .ok_or_else(|| TranspileError::unsupported("cannot form i31 ref type".into()))?;
         Ok(ValType::Ref(rt))
     }
 

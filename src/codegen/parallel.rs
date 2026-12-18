@@ -197,7 +197,7 @@ where
             generate_function_into(func_index, input, ctx, line_prefix, out).map_err(|e| {
                 TranspileError::InFunction {
                     index: func_index,
-                    source: Box::new(e),
+                    source: Box::new(e.in_func(func_index)),
                 }
             })
         };

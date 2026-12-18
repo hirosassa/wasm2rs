@@ -59,7 +59,7 @@ fn dispatch_key(ctx: &ModuleCtx<'_>, ti: u32, tc: bool) -> Result<DispatchKey, T
     let sig = ctx
         .types
         .get(ti as usize)
-        .ok_or_else(|| TranspileError::Unsupported("call_indirect: unknown type".into()))?;
+        .ok_or_else(|| TranspileError::unsupported("call_indirect: unknown type".into()))?;
     let signature = format!(
         "{}->{}",
         rust_types(&sig.params, ctx.type_kinds)?.join(","),
@@ -119,7 +119,7 @@ fn dispatch_method_lines(
     let sig = ctx
         .types
         .get(type_index as usize)
-        .ok_or_else(|| TranspileError::Unsupported("call_indirect: unknown type".into()))?;
+        .ok_or_else(|| TranspileError::unsupported("call_indirect: unknown type".into()))?;
     let targets = ctx.dispatch_targets(type_index);
 
     let mut params = String::from("&mut self, f: u32");
@@ -234,7 +234,7 @@ pub(super) fn extern_registry_lines(
         let sig = ctx
             .types
             .get(ti as usize)
-            .ok_or_else(|| TranspileError::Unsupported("call_indirect: unknown type".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("call_indirect: unknown type".into()))?;
         let param_tys = rust_types(&sig.params, ctx.type_kinds)?.join(", ");
         let ret = match sig.results.as_slice() {
             [] => String::new(),
@@ -342,7 +342,7 @@ pub(super) fn import_trait_lines(
             [] => String::new(),
             [ty] => format!(" -> {}", rust_type(*ty, ctx.type_kinds)?),
             _ => {
-                return Err(TranspileError::Unsupported(
+                return Err(TranspileError::unsupported(
                     "multi-value import result".into(),
                 ));
             }
@@ -369,7 +369,7 @@ pub(super) fn import_trait_lines(
         let sig = ctx
             .types
             .get(ti as usize)
-            .ok_or_else(|| TranspileError::Unsupported("call_indirect: unknown type".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("call_indirect: unknown type".into()))?;
         let ret = match sig.results.as_slice() {
             [] => String::new(),
             [ty] => format!(" -> {}", rust_type(*ty, ctx.type_kinds)?),

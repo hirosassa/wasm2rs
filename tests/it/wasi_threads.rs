@@ -58,7 +58,7 @@ fn thread_spawn_on_a_non_shared_memory_is_rejected() {
     .unwrap();
     assert!(matches!(
         transpile(&wasm),
-        Err(TranspileError::Unsupported(m)) if m.contains("thread-spawn")
+        Err(TranspileError::Unsupported(info)) if info.feature.contains("thread-spawn")
     ));
 }
 
@@ -72,7 +72,7 @@ fn thread_spawn_without_a_wasi_thread_start_export_is_rejected() {
     .unwrap();
     assert!(matches!(
         transpile(&wasm),
-        Err(TranspileError::Unsupported(m)) if m.contains("wasi_thread_start")
+        Err(TranspileError::Unsupported(info)) if info.feature.contains("wasi_thread_start")
     ));
 }
 

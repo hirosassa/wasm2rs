@@ -64,8 +64,9 @@ pub use wit::{
 pub enum TranspileError {
     /// The wasm binary could not be parsed, or failed validation.
     Parse(wasmparser::BinaryReaderError),
-    /// The module used a feature that is not supported yet.
-    Unsupported(String),
+    /// The module used a feature that is not supported yet; see
+    /// [`UnsupportedInfo`] for where.
+    Unsupported(UnsupportedInfo),
     /// The options passed to the transpiler contradict each other, or the
     /// module (for example `entry_exports` naming a missing export).
     InvalidOptions(String),
@@ -90,17 +91,82 @@ impl std::fmt::Display for TranspileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Parse(e) => write!(f, "failed to parse wasm: {e}"),
-            Self::Unsupported(what) => write!(f, "unsupported: {what}"),
+            Self::Unsupported(info) => info.fmt_with(f, true),
             Self::InvalidOptions(what) => write!(f, "invalid options: {what}"),
             Self::InvalidInput(what) => write!(f, "invalid input: {what}"),
             Self::Internal(what) => write!(f, "internal error: {what}"),
-            Self::InFunction { index, source } => write!(f, "in function {index}: {source}"),
+            Self::InFunction { index, source } => {
+                write!(f, "in function {index}: ")?;
+                match &**source {
+                    // The prefix already names the function.
+                    Self::Unsupported(info) if info.func_idx == Some(*index) => {
+                        info.fmt_with(f, false)
+                    }
+                    other => write!(f, "{other}"),
+                }
+            }
             Self::StackUnderflow => write!(f, "operand stack underflow"),
         }
     }
 }
 
+/// Where and why a module was rejected as [`TranspileError::Unsupported`].
+///
+/// The location is filled in as far as the rejecting code knows it: a rejection
+/// raised inside a function body carries that function's index in the module's
+/// function index space (imports included) and the byte offset of the offending
+/// operator in the wasm binary; module-level rejections carry neither.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsupportedInfo {
+    /// The unsupported feature, proposal or operator, in words.
+    pub feature: String,
+    /// The function being transpiled, if the rejection came from a function.
+    pub func_idx: Option<usize>,
+    /// The byte offset in the wasm binary, if known.
+    pub offset: Option<u64>,
+}
+
+impl UnsupportedInfo {
+    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, with_func: bool) -> std::fmt::Result {
+        write!(f, "unsupported: {}", self.feature)?;
+        match (self.func_idx.filter(|_| with_func), self.offset) {
+            (Some(i), Some(o)) => write!(f, " (function {i}, wasm offset {o:#x})"),
+            (Some(i), None) => write!(f, " (function {i})"),
+            (None, Some(o)) => write!(f, " (wasm offset {o:#x})"),
+            (None, None) => Ok(()),
+        }
+    }
+}
+
 impl TranspileError {
+    /// An [`Unsupported`](Self::Unsupported) rejection of `feature` with no location yet.
+    pub fn unsupported(feature: String) -> Self {
+        Self::Unsupported(UnsupportedInfo {
+            feature,
+            func_idx: None,
+            offset: None,
+        })
+    }
+
+    /// Records the wasm byte offset on an [`Unsupported`](Self::Unsupported) error
+    /// that has none yet; other errors pass through unchanged.
+    #[must_use]
+    pub(crate) fn at_offset(mut self, offset: u64) -> Self {
+        if let Self::Unsupported(info) = &mut self {
+            info.offset.get_or_insert(offset);
+        }
+        self
+    }
+
+    /// Records the function on an [`Unsupported`](Self::Unsupported) error that has none yet.
+    #[must_use]
+    pub(crate) fn in_func(mut self, index: usize) -> Self {
+        if let Self::Unsupported(info) = &mut self {
+            info.func_idx.get_or_insert(index);
+        }
+        self
+    }
+
     /// The underlying error, with any [`InFunction`](Self::InFunction) context removed.
     pub fn root(&self) -> &TranspileError {
         match self {

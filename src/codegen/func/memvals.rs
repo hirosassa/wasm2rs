@@ -53,7 +53,7 @@ impl<'a> super::FuncGen<'a> {
             .local_names
             .get(local_index as usize)
             .cloned()
-            .ok_or_else(|| TranspileError::Unsupported("local index out of range".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("local index out of range".into()))?;
         self.push(Val {
             code,
             ty,
@@ -90,7 +90,7 @@ impl<'a> super::FuncGen<'a> {
         self.local_types
             .get(local_index as usize)
             .copied()
-            .ok_or_else(|| TranspileError::Unsupported("local index out of range".into()))
+            .ok_or_else(|| TranspileError::unsupported("local index out of range".into()))
     }
 
     // ----- globals ---------------------------------------------------------
@@ -111,7 +111,7 @@ impl<'a> super::FuncGen<'a> {
         };
         entry
             .map(|&(ty, mutable)| (ty, mutable, imported))
-            .ok_or_else(|| TranspileError::Unsupported("global index out of range".into()))
+            .ok_or_else(|| TranspileError::unsupported("global index out of range".into()))
     }
 
     pub(super) fn global_get(&mut self, global_index: u32) -> Result<(), TranspileError> {
@@ -138,7 +138,7 @@ impl<'a> super::FuncGen<'a> {
         // Validation rejects a `global.set` of an immutable global; kept so a bug
         // upstream cannot silently emit an assignment to a constant.
         if !mutable {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "set of immutable global".into(),
             ));
         }
@@ -161,7 +161,7 @@ impl<'a> super::FuncGen<'a> {
         if self.ctx.memory.declared {
             Ok(())
         } else {
-            Err(TranspileError::Unsupported(
+            Err(TranspileError::unsupported(
                 "memory instruction without a memory section".into(),
             ))
         }
@@ -171,7 +171,7 @@ impl<'a> super::FuncGen<'a> {
         if self.ctx.table.declared {
             Ok(())
         } else {
-            Err(TranspileError::Unsupported(
+            Err(TranspileError::unsupported(
                 "table instruction without a table section".into(),
             ))
         }
@@ -184,7 +184,7 @@ impl<'a> super::FuncGen<'a> {
         if (table as usize) < self.ctx.table.elements.len() {
             Ok(table)
         } else {
-            Err(TranspileError::Unsupported(
+            Err(TranspileError::unsupported(
                 "table instruction with an out-of-range table index".into(),
             ))
         }
@@ -197,7 +197,7 @@ impl<'a> super::FuncGen<'a> {
         if (mem as usize) < self.ctx.memory.count {
             Ok(mem)
         } else {
-            Err(TranspileError::Unsupported(
+            Err(TranspileError::unsupported(
                 "memory instruction with an out-of-range memory index".into(),
             ))
         }
@@ -208,7 +208,7 @@ impl<'a> super::FuncGen<'a> {
     pub(super) fn memarg_memory(&self, memarg: MemArg) -> Result<u32, TranspileError> {
         match memarg.target {
             MemArgTarget::Memory(mem) => self.require_memory_index(mem),
-            MemArgTarget::Array(_) => Err(TranspileError::Unsupported(
+            MemArgTarget::Array(_) => Err(TranspileError::unsupported(
                 "memory instruction targeting a GC array payload".into(),
             )),
         }

@@ -130,7 +130,7 @@ impl SlotShape {
                 ),
             ),
             SlotShape::Packed { .. } => {
-                return Err(TranspileError::Unsupported(
+                return Err(TranspileError::unsupported(
                     "array.new_data with an unexpected packed element".into(),
                 ));
             }
@@ -151,7 +151,7 @@ impl SlotShape {
                 format!("GcSlot::V128(Box::new(u128::from_le_bytes([{}])))", le(16)),
             ),
             SlotShape::Func(_) | SlotShape::Val(ValType::Ref(_)) => {
-                return Err(TranspileError::Unsupported(
+                return Err(TranspileError::unsupported(
                     "array.new_data/init_data with a reference element type".into(),
                 ));
             }
@@ -190,7 +190,7 @@ impl super::FuncGen<'_> {
     fn struct_fields(&self, type_index: u32) -> Result<&[FieldInfo], TranspileError> {
         match self.ctx.type_kinds.get(type_index as usize) {
             Some(CompositeKind::Struct(fields)) => Ok(fields),
-            _ => Err(TranspileError::Unsupported(format!(
+            _ => Err(TranspileError::unsupported(format!(
                 "type {type_index} is not a struct"
             ))),
         }
@@ -200,7 +200,7 @@ impl super::FuncGen<'_> {
     fn array_element(&self, type_index: u32) -> Result<&FieldInfo, TranspileError> {
         match self.ctx.type_kinds.get(type_index as usize) {
             Some(CompositeKind::Array(elem)) => Ok(elem),
-            _ => Err(TranspileError::Unsupported(format!(
+            _ => Err(TranspileError::unsupported(format!(
                 "type {type_index} is not an array"
             ))),
         }
@@ -221,7 +221,7 @@ impl super::FuncGen<'_> {
             .struct_fields(type_index)?
             .get(field_index as usize)
             .ok_or_else(|| {
-                TranspileError::Unsupported(format!("struct field {field_index} out of range"))
+                TranspileError::unsupported(format!("struct field {field_index} out of range"))
             })?;
         SlotShape::of(field.storage, self.ctx.type_kinds)
     }
@@ -243,7 +243,7 @@ impl super::FuncGen<'_> {
     /// lowering to `GcRef` for a struct/array type.
     fn concrete_ref_ty(type_index: u32) -> Result<ValType, TranspileError> {
         let idx = PackedIndex::from_module_index(type_index)
-            .ok_or_else(|| TranspileError::Unsupported("type index too large".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("type index too large".into()))?;
         Ok(ValType::Ref(wasmparser::RefType::concrete(false, idx)))
     }
 
@@ -646,7 +646,7 @@ impl super::FuncGen<'_> {
         if matches!(shape, SlotShape::Func(_)) {
             Ok(())
         } else {
-            Err(TranspileError::Unsupported(format!(
+            Err(TranspileError::unsupported(format!(
                 "{op} needs a funcref array element type"
             )))
         }
@@ -763,14 +763,14 @@ impl super::FuncGen<'_> {
             }
             HeapType::Concrete(_) => {
                 let target = self.gc_type_index(hty).ok_or_else(|| {
-                    TranspileError::Unsupported(
+                    TranspileError::unsupported(
                         "ref cast/test to a non-struct/array concrete type".into(),
                     )
                 })?;
                 ("false".to_string(), self.subtype_member("*ty", target))
             }
             _ => {
-                return Err(TranspileError::Unsupported(
+                return Err(TranspileError::unsupported(
                     "ref cast/test on an unexpected heap type".into(),
                 ));
             }
@@ -802,9 +802,9 @@ impl super::FuncGen<'_> {
     ) -> Result<String, TranspileError> {
         let target = idx
             .filter(|i| self.ctx.types.get(*i as usize).is_some())
-            .ok_or_else(|| TranspileError::Unsupported("ref cast/test: unknown type".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("ref cast/test: unknown type".into()))?;
         if self.ctx.has_imports {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "ref cast/test to a function type in a module with a host: external function \
                  handles carry no signature"
                     .into(),
@@ -826,7 +826,7 @@ impl super::FuncGen<'_> {
     /// nullability, held as a `GcRef`.
     fn cast_result_ty(hty: HeapType, nullable: bool) -> Result<ValType, TranspileError> {
         let rt = RefType::new(nullable, hty).ok_or_else(|| {
-            TranspileError::Unsupported("cannot form cast result ref type".into())
+            TranspileError::unsupported("cannot form cast result ref type".into())
         })?;
         Ok(ValType::Ref(rt))
     }
@@ -975,7 +975,7 @@ impl super::FuncGen<'_> {
                 ty: AbstractHeapType::Any,
             },
         )
-        .ok_or_else(|| TranspileError::Unsupported("cannot form anyref type".into()))?;
+        .ok_or_else(|| TranspileError::unsupported("cannot form anyref type".into()))?;
         let fail = self.trap_or_panic(Rt::TrapInvalidExternRef, "invalid externref");
         let code = format!(
             "{{ let __e = ({}); if __e == u32::MAX {{ GcRef::Null }} \

@@ -49,7 +49,7 @@ impl<'a> super::FuncGen<'a> {
             let (params, _) = self
                 .ctx
                 .full_sig(function_index as usize)
-                .ok_or_else(|| TranspileError::Unsupported("call to unknown function".into()))?;
+                .ok_or_else(|| TranspileError::unsupported("call to unknown function".into()))?;
             let args = self.pop_bound_args(params.len())?;
             let sep = if args.is_empty() { "" } else { ", " };
             let receiver = if self.ctx.is_method { "__s." } else { "" };
@@ -66,7 +66,7 @@ impl<'a> super::FuncGen<'a> {
             let (params, _) = self
                 .ctx
                 .full_sig(function_index as usize)
-                .ok_or_else(|| TranspileError::Unsupported("call to unknown function".into()))?;
+                .ok_or_else(|| TranspileError::unsupported("call to unknown function".into()))?;
             let args = self.pop_bound_args(params.len())?;
             // `call_expr` spells the receiver `self`; inside the parked closure
             // it is `__s`. `self.` only occurs as that receiver (callees are
@@ -122,11 +122,11 @@ impl<'a> super::FuncGen<'a> {
     fn own_param_count(&self) -> Result<usize, TranspileError> {
         let own = self
             .self_loop
-            .ok_or_else(|| TranspileError::Unsupported("self tail call outside a loop".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("self tail call outside a loop".into()))?;
         self.ctx
             .full_sig(own as usize)
             .map(|(params, _)| params.len())
-            .ok_or_else(|| TranspileError::Unsupported("call to unknown function".into()))
+            .ok_or_else(|| TranspileError::unsupported("call to unknown function".into()))
     }
 
     /// Pop `n` call arguments (in source order), bind each to a fresh `let` so
@@ -198,7 +198,7 @@ impl<'a> super::FuncGen<'a> {
         let (params, results) = self
             .ctx
             .full_sig(function_index as usize)
-            .ok_or_else(|| TranspileError::Unsupported("call to unknown function".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("call to unknown function".into()))?;
         let param_count = params.len();
         let results = results.to_vec();
 
@@ -257,7 +257,7 @@ impl<'a> super::FuncGen<'a> {
         tail: bool,
     ) -> Result<(), TranspileError> {
         if !self.ctx.table.declared {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "call_indirect without a table".into(),
             ));
         }
@@ -267,7 +267,7 @@ impl<'a> super::FuncGen<'a> {
             .ctx
             .types
             .get(type_index as usize)
-            .ok_or_else(|| TranspileError::Unsupported("call_indirect: unknown type".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("call_indirect: unknown type".into()))?;
         let results = sig.results.clone();
         // Whether any function in the index space (imports included, since a
         // table entry may resolve to an imported function) has the declared type
@@ -364,7 +364,7 @@ impl<'a> super::FuncGen<'a> {
             .ctx
             .types
             .get(type_index as usize)
-            .ok_or_else(|| TranspileError::Unsupported("call_ref: unknown type".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("call_ref: unknown type".into()))?;
         let results = sig.results.clone();
         let param_count = sig.params.len();
 

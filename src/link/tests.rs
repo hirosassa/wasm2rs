@@ -88,7 +88,7 @@ fn run_source(test: &str, generated: &str, main_body: &str) {
 
 fn link_error(wasms: &[Vec<u8>], sources: Vec<ImportSources>) -> String {
     match linked_source(wasms, sources) {
-        Err(TranspileError::Unsupported(what)) => what,
+        Err(TranspileError::Unsupported(info)) => info.feature,
         Err(other) => panic!("expected Unsupported, got {other}"),
         Ok(_) => panic!("expected the link to fail"),
     }

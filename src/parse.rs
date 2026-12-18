@@ -118,13 +118,13 @@ impl<'a> ModuleIr<'a> {
                 .func_type_indices
                 .get(i)
                 .copied()
-                .ok_or_else(|| TranspileError::Unsupported("missing function type".into()))?;
+                .ok_or_else(|| TranspileError::unsupported("missing function type".into()))?;
             let sig = self
                 .types
                 .signatures
                 .get(type_index as usize)
                 .ok_or_else(|| {
-                    TranspileError::Unsupported("function type index out of range".into())
+                    TranspileError::unsupported("function type index out of range".into())
                 })?;
             funcs.push(codegen::FuncInput {
                 type_index,
@@ -142,7 +142,7 @@ impl<'a> ModuleIr<'a> {
 /// default (`pagesize 65536`) is the same thing and stays accepted.
 fn reject_custom_page_size(mem: &wasmparser::MemoryType) -> Result<(), TranspileError> {
     match mem.page_size_log2 {
-        Some(log2) if log2 != 16 => Err(TranspileError::Unsupported(
+        Some(log2) if log2 != 16 => Err(TranspileError::unsupported(
             "custom page sizes (memory page size other than 64KiB)".into(),
         )),
         _ => Ok(()),
@@ -196,7 +196,7 @@ fn validate_module(wasm: &[u8], jobs: usize) -> Result<wasmparser::types::Types,
     }
     let jobs = crate::codegen::resolve_jobs(jobs, funcs.len());
     validate_functions(funcs, jobs)?;
-    types.ok_or_else(|| TranspileError::Unsupported("module without an end".into()))
+    types.ok_or_else(|| TranspileError::unsupported("module without an end".into()))
 }
 
 /// Validates `funcs` on `jobs` threads (this one included) and reports the first failure in
@@ -389,7 +389,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
         for group in reader {
             for sub in group?.types() {
                 if sub.supertype_idxs.len() > 1 {
-                    return Err(TranspileError::Unsupported(
+                    return Err(TranspileError::unsupported(
                         "type with multiple supertypes".into(),
                     ));
                 }
@@ -424,7 +424,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                     // like a funcref.
                     CompositeInnerType::Cont(cont_ty) => {
                         let func_index = cont_ty.0.as_module_index().ok_or_else(|| {
-                            TranspileError::Unsupported(
+                            TranspileError::unsupported(
                                 "continuation over a non-module type index".into(),
                             )
                         })?;
@@ -494,7 +494,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             // codegen atomic ops). A shared memory cannot also be 64-bit: the
             // shared backend is addressed by `u32`.
             if mem.memory64 && mem.shared {
-                return Err(TranspileError::Unsupported("shared 64-bit memory".into()));
+                return Err(TranspileError::unsupported("shared 64-bit memory".into()));
             }
             self.memories.push(codegen::MemInfo {
                 min_pages: mem.initial,
@@ -517,15 +517,15 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             let table_entry = table_entry?;
             let ty = table_entry.ty;
             if !is_supported_table_element(ty.element_type, &self.types.kinds) {
-                return Err(TranspileError::Unsupported(
+                return Err(TranspileError::unsupported(
                     "table of a non-funcref/externref type".into(),
                 ));
             }
             if ty.shared {
-                return Err(TranspileError::Unsupported("shared table".into()));
+                return Err(TranspileError::unsupported("shared table".into()));
             }
             let min = u32::try_from(ty.initial)
-                .map_err(|_| TranspileError::Unsupported("table too large".into()))?;
+                .map_err(|_| TranspileError::unsupported("table too large".into()))?;
             let info = codegen::TableInfo {
                 min,
                 max: ty.maximum.and_then(|m| u32::try_from(m).ok()),
@@ -572,7 +572,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                     let index = table_index.unwrap_or(0);
                     let n_tables = usize::from(self.table.is_some()) + self.extra_tables.len();
                     if usize::try_from(index).is_ok_and(|i| i >= n_tables) {
-                        return Err(TranspileError::Unsupported(
+                        return Err(TranspileError::unsupported(
                             "element segment for an unknown table".into(),
                         ));
                     }
@@ -638,7 +638,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                         )? {
                             RefConst::Handle(h) => indices.push(h),
                             RefConst::Imported(_) if offset.is_none() => {
-                                return Err(TranspileError::Unsupported(
+                                return Err(TranspileError::unsupported(
                                     "element segment item reading an imported global in a passive segment"
                                         .into(),
                                 ));
@@ -843,7 +843,7 @@ fn tag_info(
 ) -> Result<codegen::TagInfo, TranspileError> {
     let sig = signatures
         .get(func_type_idx as usize)
-        .ok_or_else(|| TranspileError::Unsupported("tag type index out of range".into()))?;
+        .ok_or_else(|| TranspileError::unsupported("tag type index out of range".into()))?;
     Ok(codegen::TagInfo {
         params: sig.params.clone(),
         results: sig.results.clone(),
@@ -897,7 +897,7 @@ fn classify_import(
     match ty {
         TypeRef::Func(type_index) | TypeRef::FuncExact(type_index) => {
             let sig = signatures.get(type_index as usize).ok_or_else(|| {
-                TranspileError::Unsupported("import type index out of range".into())
+                TranspileError::unsupported("import type index out of range".into())
             })?;
             // A recognised WASI function is generated natively; any other import
             // is dispatched through the injected host trait.
@@ -927,14 +927,14 @@ fn classify_import(
             // An imported shared memory is a host-created `SharedMemory` handed
             // to `Instance::new`; like a defined one it is addressed by `u32`.
             if mem_ty.shared && mem_ty.memory64 {
-                return Err(TranspileError::Unsupported("shared 64-bit memory".into()));
+                return Err(TranspileError::unsupported("shared 64-bit memory".into()));
             }
             // A host-lent buffer is only wired up for memory 0 (`Imports::memory`);
             // an imported memory at a higher index (rare, out of scope) is
             // rejected. Imports precede defined memories, so this is the first
             // memory when the list is still empty.
             if !sink.memories.is_empty() {
-                return Err(TranspileError::Unsupported(
+                return Err(TranspileError::unsupported(
                     "imported non-zero memory".into(),
                 ));
             }
@@ -949,15 +949,15 @@ fn classify_import(
         }
         TypeRef::Table(table_ty) => {
             if !is_supported_table_element(table_ty.element_type, type_kinds) {
-                return Err(TranspileError::Unsupported(
+                return Err(TranspileError::unsupported(
                     "table of a non-funcref/externref type".into(),
                 ));
             }
             if table_ty.shared {
-                return Err(TranspileError::Unsupported("imported shared table".into()));
+                return Err(TranspileError::unsupported("imported shared table".into()));
             }
             let min = u32::try_from(table_ty.initial)
-                .map_err(|_| TranspileError::Unsupported("table too large".into()))?;
+                .map_err(|_| TranspileError::unsupported("table too large".into()))?;
             let info = codegen::TableInfo {
                 min,
                 max: table_ty.maximum.and_then(|m| u32::try_from(m).ok()),
@@ -1017,7 +1017,7 @@ fn check_offset_width(
     };
     let width = if wide { ValType::I64 } else { ValType::I32 };
     let mismatch = || {
-        TranspileError::Unsupported(format!(
+        TranspileError::unsupported(format!(
             "segment offset: operand type mismatch (expected {width})"
         ))
     };
@@ -1126,12 +1126,12 @@ fn eval_ref_const(
                 }
             });
             constant.ok_or_else(|| {
-                TranspileError::Unsupported(format!(
+                TranspileError::unsupported(format!(
                     "{what} reading a mutable, non-reference or non-constant global"
                 ))
             })
         }
-        _ => Err(TranspileError::Unsupported(format!(
+        _ => Err(TranspileError::unsupported(format!(
             "{what} that is not ref.func, ref.null or global.get"
         ))),
     }
@@ -1148,7 +1148,7 @@ fn type_relation(types: &wasmparser::types::Types) -> Result<codegen::TypeRel, T
     for i in 0..types.core_type_count_in_module() {
         let id = types.core_type_at_in_module(i);
         let next = u32::try_from(ids.len())
-            .map_err(|_| TranspileError::Unsupported("too many types".into()))?;
+            .map_err(|_| TranspileError::unsupported("too many types".into()))?;
         let dense = *ids.entry(id).or_insert_with(|| {
             canon_super.push(
                 types[id]

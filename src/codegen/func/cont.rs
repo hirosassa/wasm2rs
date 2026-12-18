@@ -45,7 +45,7 @@ pub(super) fn encode_to_i64(code: &str, ty: ValType) -> Result<String, Transpile
         ValType::F32 => format!("(f32::to_bits({code}) as i64)"),
         ValType::F64 => format!("(f64::to_bits({code}) as i64)"),
         other => {
-            return Err(TranspileError::Unsupported(format!(
+            return Err(TranspileError::unsupported(format!(
                 "continuation value type {other:?} (only i32/i64/f32/f64)"
             )));
         }
@@ -61,7 +61,7 @@ pub(super) fn decode_from_i64(expr: &str, ty: ValType) -> Result<String, Transpi
         ValType::F32 => format!("f32::from_bits(({expr}) as u32)"),
         ValType::F64 => format!("f64::from_bits(({expr}) as u64)"),
         other => {
-            return Err(TranspileError::Unsupported(format!(
+            return Err(TranspileError::unsupported(format!(
                 "continuation value type {other:?} (only i32/i64/f32/f64)"
             )));
         }
@@ -77,10 +77,10 @@ pub(super) fn require_cont_type(
     cont_type_index: u32,
 ) -> Result<(), TranspileError> {
     let idx = usize::try_from(cont_type_index)
-        .map_err(|_| TranspileError::Unsupported("continuation type index too large".into()))?;
+        .map_err(|_| TranspileError::unsupported("continuation type index too large".into()))?;
     match type_kinds.get(idx) {
         Some(CompositeKind::Cont(_)) => Ok(()),
-        _ => Err(TranspileError::Unsupported(format!(
+        _ => Err(TranspileError::unsupported(format!(
             "type index {cont_type_index} is not a continuation type"
         ))),
     }
@@ -117,17 +117,17 @@ fn cont_underlying_sig<'a>(
     cont_type_index: u32,
 ) -> Result<&'a TypeSig, TranspileError> {
     let idx = usize::try_from(cont_type_index)
-        .map_err(|_| TranspileError::Unsupported("continuation type index too large".into()))?;
+        .map_err(|_| TranspileError::unsupported("continuation type index too large".into()))?;
     let CompositeKind::Cont(func_ty) = type_kinds.get(idx).ok_or_else(|| {
-        TranspileError::Unsupported("continuation type index out of range".into())
+        TranspileError::unsupported("continuation type index out of range".into())
     })?
     else {
-        return Err(TranspileError::Unsupported(format!(
+        return Err(TranspileError::unsupported(format!(
             "type index {cont_type_index} is not a continuation type"
         )));
     };
     types.get(*func_ty as usize).ok_or_else(|| {
-        TranspileError::Unsupported("continuation underlying function type out of range".into())
+        TranspileError::unsupported("continuation underlying function type out of range".into())
     })
 }
 
@@ -141,7 +141,7 @@ fn concrete_ref_index(ty: ValType) -> Result<u32, TranspileError> {
     {
         return Ok(module_idx);
     }
-    Err(TranspileError::Unsupported(
+    Err(TranspileError::unsupported(
         "switch requires a concrete continuation reference".into(),
     ))
 }
@@ -187,8 +187,9 @@ impl super::FuncGen<'_> {
         // arm it produces wraps its callee's `StepResult`, so it is only closed
         // out at `End`.
         let mut checkpoint: Option<u32> = None;
-        for op in body.get_operators_reader()? {
-            let op = op?;
+        for item in body.get_operators_reader()?.into_iter_with_offsets() {
+            let (op, offset) = item?;
+            self.op_offset.set(Some(offset));
             if self.skips_dead_in_cont(&op) {
                 self.emit_op(op)?;
                 continue;
@@ -196,7 +197,7 @@ impl super::FuncGen<'_> {
             match op {
                 Operator::Suspend { tag_index } => {
                     if checkpoint.is_some() {
-                        return Err(TranspileError::Unsupported(
+                        return Err(TranspileError::unsupported(
                             "suspend after a cross-call checkpoint (a checkpoint must be \
                              in tail position)"
                                 .into(),
@@ -240,7 +241,7 @@ impl super::FuncGen<'_> {
                         .binary_search(&function_index)
                         .is_ok() =>
                 {
-                    return Err(TranspileError::Unsupported(
+                    return Err(TranspileError::unsupported(
                         "return_call across a continuation".into(),
                     ));
                 }
@@ -277,7 +278,7 @@ impl super::FuncGen<'_> {
                         // boundary, so no statements bracket it.
                         Some(g) => {
                             if !self.cur.is_empty() {
-                                return Err(TranspileError::Unsupported(
+                                return Err(TranspileError::unsupported(
                                     "statements after a cross-call checkpoint".into(),
                                 ));
                             }
@@ -289,7 +290,7 @@ impl super::FuncGen<'_> {
                             // that suspends before the checkpoint, moving it past
                             // `pc == 0`) is unaffected.
                             if pc == 0 && !params.is_empty() {
-                                return Err(TranspileError::Unsupported(
+                                return Err(TranspileError::unsupported(
                                     "cross-call checkpoint at the entry of a continuation body \
                                      with parameters (a switch-back would clobber them)"
                                         .into(),
@@ -322,7 +323,7 @@ impl super::FuncGen<'_> {
                     tag_index,
                 } => {
                     if checkpoint.is_some() {
-                        return Err(TranspileError::Unsupported(
+                        return Err(TranspileError::unsupported(
                             "switch after a cross-call checkpoint".into(),
                         ));
                     }
@@ -354,7 +355,7 @@ impl super::FuncGen<'_> {
                 | Operator::Return
                 | Operator::Resume { .. }
                 | Operator::Unreachable) => {
-                    return Err(TranspileError::Unsupported(format!(
+                    return Err(TranspileError::unsupported(format!(
                         "operator {other:?} not yet supported in a continuation body"
                     )));
                 }
@@ -465,8 +466,9 @@ impl super::FuncGen<'_> {
             let results = self.results.clone();
             self.push_frame_typed(FrameKind::Block, &[], &results, None)?;
         }
-        for op in body.get_operators_reader()? {
-            let op = op?;
+        for item in body.get_operators_reader()?.into_iter_with_offsets() {
+            let (op, offset) = item?;
+            self.op_offset.set(Some(offset));
             if self.skips_dead_in_cont(&op) {
                 self.emit_op(op)?;
                 continue;
@@ -495,7 +497,7 @@ impl super::FuncGen<'_> {
                         .binary_search(&function_index)
                         .is_ok() =>
                 {
-                    return Err(TranspileError::Unsupported(
+                    return Err(TranspileError::unsupported(
                         "return_call across a continuation".into(),
                     ));
                 }
@@ -551,7 +553,7 @@ impl super::FuncGen<'_> {
                 other @ (Operator::Try { .. }
                 | Operator::TryTable { .. }
                 | Operator::Resume { .. }) => {
-                    return Err(TranspileError::Unsupported(format!(
+                    return Err(TranspileError::unsupported(format!(
                         "operator {other:?} not yet supported in a continuation body"
                     )));
                 }
@@ -708,25 +710,25 @@ impl super::FuncGen<'_> {
         require_empty_cur: bool,
     ) -> Result<Vec<ValType>, TranspileError> {
         if checkpoint.is_some() {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "more than one cross-call checkpoint in a continuation body".into(),
             ));
         }
         if !self.frames.is_empty() {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "cross-call checkpoint inside nested control flow in a continuation body".into(),
             ));
         }
         let (params, results) = self.ctx.full_sig(callee as usize).ok_or_else(|| {
-            TranspileError::Unsupported("checkpoint call to unknown function".into())
+            TranspileError::unsupported("checkpoint call to unknown function".into())
         })?;
         if !params.is_empty() {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "cross-call checkpoint to a continuation with parameters".into(),
             ));
         }
         if !self.stack.is_empty() || (require_empty_cur && !self.cur.is_empty()) {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "non-empty operand stack before a cross-call checkpoint".into(),
             ));
         }
@@ -751,7 +753,7 @@ impl super::FuncGen<'_> {
             .tags
             .results
             .get(tag_index as usize)
-            .ok_or_else(|| TranspileError::Unsupported("suspend: unknown tag index".into()))?
+            .ok_or_else(|| TranspileError::unsupported("suspend: unknown tag index".into()))?
             .clone();
         self.push_injected(&result_tys)
     }
@@ -796,7 +798,7 @@ impl super::FuncGen<'_> {
     ) -> Result<(Vec<ValType>, Vec<ValType>), TranspileError> {
         let sig = cont_underlying_sig(self.ctx.type_kinds, self.ctx.types, cont_type_index)?;
         let (self_ref, payload) = sig.params.split_last().ok_or_else(|| {
-            TranspileError::Unsupported(
+            TranspileError::unsupported(
                 "switch target continuation has no self-reference parameter".into(),
             )
         })?;
@@ -919,7 +921,7 @@ impl super::FuncGen<'_> {
     /// [`Self::save_surviving_operands`]).
     fn encode_stack_tail(&mut self, tys: &[ValType]) -> Result<String, TranspileError> {
         if self.stack.len() != tys.len() {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "non-empty operand stack at a continuation suspend/return".into(),
             ));
         }
@@ -933,7 +935,7 @@ impl super::FuncGen<'_> {
             .tags
             .params
             .get(tag_index as usize)
-            .ok_or_else(|| TranspileError::Unsupported("suspend: unknown tag index".into()))?
+            .ok_or_else(|| TranspileError::unsupported("suspend: unknown tag index".into()))?
             .clone())
     }
 

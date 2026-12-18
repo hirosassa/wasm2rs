@@ -52,7 +52,7 @@ impl<'a> super::FuncGen<'a> {
                     .ctx
                     .types
                     .get(idx as usize)
-                    .ok_or_else(|| TranspileError::Unsupported("block: unknown type".into()))?;
+                    .ok_or_else(|| TranspileError::unsupported("block: unknown type".into()))?;
                 Ok((sig.params.clone(), sig.results.clone()))
             }
         }
@@ -260,7 +260,7 @@ impl<'a> super::FuncGen<'a> {
             .last_mut()
             .ok_or(TranspileError::StackUnderflow)?;
         if frame.kind != FrameKind::If {
-            return Err(TranspileError::Unsupported("else without if".into()));
+            return Err(TranspileError::unsupported("else without if".into()));
         }
         frame.then_reachable = reachable;
         frame.then_buffer = Some(then_lines);
@@ -553,7 +553,7 @@ impl<'a> super::FuncGen<'a> {
             .iter()
             .any(|h| matches!(h, wasmparser::Handle::OnLabel { .. }));
         if has_switch && has_label {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "resume combining a switch handler with a suspend-to-label handler".into(),
             ));
         }
@@ -700,7 +700,7 @@ impl<'a> super::FuncGen<'a> {
             .tags
             .params
             .get(tag as usize)
-            .ok_or_else(|| TranspileError::Unsupported("resume: unknown tag index".into()))?
+            .ok_or_else(|| TranspileError::unsupported("resume: unknown tag index".into()))?
             .clone();
         let (is_loop, label, vars) = match self.resolve_target(label_depth)? {
             BranchTarget::Direct {
@@ -709,7 +709,7 @@ impl<'a> super::FuncGen<'a> {
                 vars,
             } => (is_loop, label, vars),
             BranchTarget::Escape { .. } => {
-                return Err(TranspileError::Unsupported(
+                return Err(TranspileError::unsupported(
                     "resume handler crossing a try body".into(),
                 ));
             }
@@ -717,7 +717,7 @@ impl<'a> super::FuncGen<'a> {
         // The handler block receives the tag payload followed by the continuation
         // reference, so it must yield exactly that arity.
         if vars.len() != payload_tys.len() + 1 {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "resume handler block does not yield (payload.., contref)".into(),
             ));
         }
@@ -769,7 +769,7 @@ impl<'a> super::FuncGen<'a> {
                 } => (is_loop, label, vars),
                 // Handled above by `branch_table_as_branches`.
                 BranchTarget::Escape { .. } => {
-                    return Err(TranspileError::Unsupported(
+                    return Err(TranspileError::unsupported(
                         "br_table: an escaping arm reached the match lowering".into(),
                     ));
                 }
@@ -876,7 +876,7 @@ impl<'a> super::FuncGen<'a> {
     fn resolve_target(&mut self, depth: u32) -> Result<BranchTarget, TranspileError> {
         let idx = self
             .frame_index(depth)
-            .ok_or_else(|| TranspileError::Unsupported("branch depth out of range".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("branch depth out of range".into()))?;
         let frame = &self.frames[idx];
         let is_loop = frame.kind == FrameKind::Loop;
         let vars = if is_loop {
@@ -896,7 +896,7 @@ impl<'a> super::FuncGen<'a> {
             .iter()
             .any(|b| b.phase == CatchPhase::Handler && b.frame_idx == idx)
         {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "branch out of a try handler".into(),
             ));
         }
@@ -927,13 +927,13 @@ impl<'a> super::FuncGen<'a> {
         label: usize,
     ) -> Result<(u32, String), TranspileError> {
         let try_idx = self.enclosing_try_body().ok_or_else(|| {
-            TranspileError::Unsupported("branch escape outside a try body".into())
+            TranspileError::unsupported("branch escape outside a try body".into())
         })?;
         let try_label = self.frames[try_idx].label;
         let ts = self.frames[try_idx]
             .try_state
             .as_mut()
-            .ok_or_else(|| TranspileError::Unsupported("branch escape outside a try".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("branch escape outside a try".into()))?;
         let code = match ts.escapes.iter().position(|e| e.target_idx == target_idx) {
             Some(pos) => pos + 1,
             None => {
@@ -1185,7 +1185,7 @@ impl<'a> super::FuncGen<'a> {
         let ts = frame
             .try_state
             .as_ref()
-            .ok_or_else(|| TranspileError::Unsupported("catch without try".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("catch without try".into()))?;
         let exc_var = ts.exc_var.clone();
         let parent_height = frame.parent_height;
         let label = frame.label;
@@ -1200,7 +1200,7 @@ impl<'a> super::FuncGen<'a> {
                     .params
                     .get(t as usize)
                     .cloned()
-                    .ok_or_else(|| TranspileError::Unsupported("catch of an unknown tag".into()))?;
+                    .ok_or_else(|| TranspileError::unsupported("catch of an unknown tag".into()))?;
                 let mut binds = Vec::with_capacity(params.len());
                 let mut pushed = Vec::with_capacity(params.len());
                 for (i, ty) in params.iter().enumerate() {
@@ -1278,7 +1278,7 @@ impl<'a> super::FuncGen<'a> {
         let ts = frame
             .try_state
             .take()
-            .ok_or_else(|| TranspileError::Unsupported("try end without try".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("try end without try".into()))?;
         let TryState {
             exc_var,
             mut arms,
@@ -1306,7 +1306,7 @@ impl<'a> super::FuncGen<'a> {
         let mut arms = arms.into_iter();
         let body_arm = arms
             .next()
-            .ok_or_else(|| TranspileError::Unsupported("try without a body".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("try without a body".into()))?;
         let catches: Vec<CatchArm> = arms.collect();
 
         let node = Node::Try(TryRegionNode {
@@ -1376,7 +1376,7 @@ impl<'a> super::FuncGen<'a> {
             .params
             .get(tag_index as usize)
             .cloned()
-            .ok_or_else(|| TranspileError::Unsupported("throw of an unknown tag".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("throw of an unknown tag".into()))?;
         // Operands are popped top-first, so fill the payload back to front.
         let mut encoded = vec![String::new(); params.len()];
         for i in (0..params.len()).rev() {
@@ -1420,7 +1420,7 @@ impl<'a> super::FuncGen<'a> {
     ) -> Result<(), TranspileError> {
         super::cont::require_cont_type(self.ctx.type_kinds, cont_type_index)?;
         if !resume_table.handlers.is_empty() {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "resume_throw with suspend handlers (needs an exception handler inside the \
                  continuation body)"
                     .into(),
@@ -1449,18 +1449,18 @@ impl<'a> super::FuncGen<'a> {
             .frames
             .len()
             .checked_sub(1)
-            .ok_or_else(|| TranspileError::Unsupported("delegate without try".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("delegate without try".into()))?;
         let exc_var = self
             .frames
             .get(idx)
             .and_then(|f| f.try_state.as_ref())
             .map(|ts| ts.exc_var.clone())
-            .ok_or_else(|| TranspileError::Unsupported("delegate without try".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("delegate without try".into()))?;
         // Frames outside the `try` are `0..idx`; the function itself (the caller)
         // is one level past them, so a depth beyond `idx` names no label.
         let first_bypassed = idx
             .checked_sub(relative_depth as usize)
-            .ok_or_else(|| TranspileError::Unsupported("delegate depth out of range".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("delegate depth out of range".into()))?;
         // Only a try still in its body phase has a closure around this point; a
         // try in its handler phase is already outside its own `catch_unwind`.
         let bypassed: Vec<usize> = self
@@ -1495,13 +1495,13 @@ impl<'a> super::FuncGen<'a> {
     pub(super) fn emit_rethrow(&mut self, relative_depth: u32) -> Result<(), TranspileError> {
         let idx = self
             .frame_index(relative_depth)
-            .ok_or_else(|| TranspileError::Unsupported("rethrow depth out of range".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("rethrow depth out of range".into()))?;
         let exc_var = self
             .frames
             .get(idx)
             .and_then(|f| f.try_state.as_ref())
             .map(|ts| ts.exc_var.clone())
-            .ok_or_else(|| TranspileError::Unsupported("rethrow target is not a try".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("rethrow target is not a try".into()))?;
         self.term(format!("::std::panic::resume_unwind({exc_var});"));
         self.reachable = false;
         self.dead_nesting = 0;
