@@ -210,8 +210,8 @@ pub(super) fn transpile_linked(
     let import_reallocs = import_reallocs(&at, &host_reallocs, lift_realloc.as_ref(), &mut plan)?;
     plan.apply(&mut modules)?;
 
-    let rewritten = rewrite_bodies(&modules)?;
-    let ir: ModuleIr<'_> = link(modules, &rewritten)?;
+    let rewritten = crate::timing::time("link: rewrite_bodies", || rewrite_bodies(&modules))?;
+    let ir: ModuleIr<'_> = crate::timing::time("link: link", || link(modules, &rewritten))?;
     transpile_ir_split_with_glue(
         ir,
         transpile,
@@ -234,7 +234,9 @@ pub(super) fn transpile_linked(
                     import.realloc = realloc;
                 }
             }
-            wit_host_glue_for_module(component, wit, &core_imports, Some(lifts), imports_trait)
+            crate::timing::time("wit glue", || {
+                wit_host_glue_for_module(component, wit, &core_imports, Some(lifts), imports_trait)
+            })
         },
         sink,
     )

@@ -154,6 +154,7 @@ pub(crate) fn parse_module<'a>(
     wasm: &'a [u8],
     topts: &TranspileOptions,
 ) -> Result<ModuleIr<'a>, TranspileError> {
+    let _span = crate::timing::scope("parse (validate + parse)");
     // Reject ill-typed input up front: the code generator assumes a validated module
     // and would otherwise emit wrong Rust for it (e.g. a mismatched operand stack).
     let types = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())

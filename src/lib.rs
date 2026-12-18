@@ -34,6 +34,8 @@ mod extract;
 mod link;
 mod parse;
 mod split_crates;
+#[doc(hidden)]
+pub mod timing;
 mod transpiler;
 mod wit;
 mod wit_abi;
@@ -987,17 +989,19 @@ fn generate_from_ir<R>(
 
     let funcs = ir.func_inputs()?;
     let live = match &topts.entry_exports {
-        Some(entries) => codegen::live_functions(
-            &codegen::ReachInput {
-                funcs: &funcs,
-                imports: &ir.imports,
-                exports: &ir.exports,
-                elements: &ir.elements,
-                global_funcs: &ir.global_funcs,
-                start: ir.start,
-            },
-            entries,
-        )?,
+        Some(entries) => timing::time("live_functions", || {
+            codegen::live_functions(
+                &codegen::ReachInput {
+                    funcs: &funcs,
+                    imports: &ir.imports,
+                    exports: &ir.exports,
+                    elements: &ir.elements,
+                    global_funcs: &ir.global_funcs,
+                    start: ir.start,
+                },
+                entries,
+            )
+        })?,
         None => vec![true; funcs.len()],
     };
 

@@ -433,6 +433,7 @@ pub(crate) struct ModuleParts<'a> {
 pub(crate) fn build_ctx<'a>(
     parts: &ModuleParts<'a>,
 ) -> Result<(ModuleCtx<'a>, bool), TranspileError> {
+    let _span = crate::timing::scope("build_ctx");
     let ModuleParts {
         imports,
         tail_imports,
@@ -532,7 +533,9 @@ pub(crate) fn build_ctx<'a>(
     // A single pass over every body collects the statefulness-forcing operator
     // flags and the continuation suspend/call tables together, instead of five
     // independent full scans.
-    let scan = scan_bodies(funcs, parts.opts.jobs)?;
+    let scan = crate::timing::time("  build_ctx: scan_bodies", || {
+        scan_bodies(funcs, parts.opts.jobs)
+    })?;
     let uses_extern_box = scan.uses_extern_box;
     // Continuations carry per-instance state (the `conts` handle table), so any
     // module that creates one is stateful even without other mutable state.
@@ -865,6 +868,7 @@ fn generate_module_pieces_with(
         ends.push(funcs_buf.len());
         Ok(())
     })?;
+    let _finish = crate::timing::scope("finish (helpers, head, tail)");
     // Every rendered dispatch method (`call_ref_t{ti}`) carries the type-mismatch
     // trap, so its cold helper must exist whenever any dispatch method is emitted.
     if !deps.dispatch_sigs.is_empty() {
@@ -1157,6 +1161,7 @@ pub(crate) fn generate_module_split(
         flush(&mut chunk, &mut free_chunk, &mut chunk_index)?;
     }
     let n_chunks = chunk_index;
+    let _finish = crate::timing::scope("finish (helpers, head, tail)");
     // Every rendered dispatch method (`call_ref_t{ti}`) carries the type-mismatch
     // trap, so its cold helper must exist whenever any dispatch method is emitted.
     if !deps.dispatch_sigs.is_empty() {
@@ -1228,12 +1233,17 @@ pub(crate) fn generate_function_into(
     out: &mut String,
 ) -> Result<GenMeta, TranspileError> {
     let start = out.len();
+    let span = crate::timing::Span::start();
     let meta = render_function_into(index, input, ctx, line_prefix, out)?;
+    span.end_hot(crate::timing::Hot::Render);
     // Redundant parentheses are what makes `rustc` quadratic on huge sources.
+    let span = crate::timing::Span::start();
     super::parens::strip_redundant_parens_from(out, start);
+    span.end_hot(crate::timing::Hot::StripParens);
     let Some(plan) = &ctx.cgu else {
         return Ok(meta);
     };
+    let span = crate::timing::Span::start();
     // `--cgu`: the functions go to the consumer as free functions through the metadata and
     // only their forwarding methods stay in `out`.
     let fragment = out.split_off(start);
@@ -1243,6 +1253,7 @@ pub(crate) fn generate_function_into(
         out.push_str(line);
         out.push('\n');
     }
+    span.end_hot(crate::timing::Hot::CguSplit);
     Ok(GenMeta {
         free_fns: split.free,
         ..meta

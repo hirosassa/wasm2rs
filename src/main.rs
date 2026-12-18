@@ -48,7 +48,9 @@
 
 use std::process::ExitCode;
 
-use wasm2rs::{FileContent, SplitOptions, TranspileError, TranspileOptions, cargo_manifest};
+use wasm2rs::{
+    FileContent, SplitOptions, TranspileError, TranspileOptions, cargo_manifest, timing,
+};
 
 // Transpiling a huge module churns roughly a gigabyte of output through
 // countless short-lived `String` allocations. The system allocator keeps the
@@ -91,7 +93,10 @@ fn main() -> ExitCode {
         Err(e) => Err(format!("cannot spawn the worker thread: {e}")),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            eprint!("{}", timing::report());
+            ExitCode::SUCCESS
+        }
         Err(msg) => {
             eprintln!("wasm2rs: {msg}");
             ExitCode::FAILURE
@@ -116,7 +121,8 @@ fn extract_core_modules(wasm: &[u8], dir: &str) -> Result<(), String> {
 /// `<crate>.rs` each, and `build.sh`, which builds them with `rustc` in dependency order.
 fn write_crates(output: Option<String>, rust: &str, parts: usize) -> Result<(), String> {
     let dir = output.ok_or("--split-crates requires an output directory")?;
-    let crates = wasm2rs::split_crates(rust, parts).map_err(|e| e.to_string())?;
+    let crates = timing::time("split_crates", || wasm2rs::split_crates(rust, parts))
+        .map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
     let mut script = String::from(
         "#!/bin/sh\n# Builds the crates in order; the parts are independent and can run in parallel.\n\
@@ -127,7 +133,7 @@ fn write_crates(output: Option<String>, rust: &str, parts: usize) -> Result<(), 
     let last = crates.len().saturating_sub(1);
     for (i, c) in crates.iter().enumerate() {
         let path = std::path::Path::new(&dir).join(format!("{}.rs", c.name));
-        std::fs::write(&path, &c.source)
+        timing::time("write", || std::fs::write(&path, &c.source))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         let externs: String = c
             .deps
@@ -147,7 +153,7 @@ fn write_crates(output: Option<String>, rust: &str, parts: usize) -> Result<(), 
         }
     }
     let script_path = std::path::Path::new(&dir).join("build.sh");
-    std::fs::write(&script_path, script)
+    timing::time("write", || std::fs::write(&script_path, script))
         .map_err(|e| format!("cannot write {}: {e}", script_path.display()))?;
     println!("{}: {} crates and build.sh", dir, crates.len());
     Ok(())
@@ -163,6 +169,7 @@ fn write_with(
     output: Option<String>,
     write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    let _span = timing::scope("write");
     match output {
         Some(path) => std::fs::File::create(&path)
             .and_then(|mut f| write(&mut f))
@@ -306,6 +313,7 @@ fn run() -> Result<(), String> {
             "--reentrant-imports" => reentrant_imports = true,
             "--fuel" => fuel = true,
             "--epoch" => epoch = true,
+            "--time" => timing::enable(),
             "--profile-funcs" => {
                 if hot_funcs.is_some() {
                     return Err(PROFILE_HOT_CONFLICT.to_string());
@@ -410,7 +418,8 @@ fn run() -> Result<(), String> {
         if let Some((_, flag)) = refused.into_iter().find(|(given, _)| *given) {
             return Err(format!("--component cannot be combined with {flag}"));
         }
-        let wasm = std::fs::read(&input).map_err(|e| format!("cannot read {input}: {e}"))?;
+        let wasm = timing::time("read input", || std::fs::read(&input))
+            .map_err(|e| format!("cannot read {input}: {e}"))?;
         let defaults = wasm2rs::ComponentOptions::default();
         let options = wasm2rs::ComponentOptions {
             transpile: TranspileOptions::default()
@@ -462,7 +471,8 @@ fn run() -> Result<(), String> {
     if external_types.is_some() && !glue {
         return Err("--external-types only applies to --wit-host --glue".to_string());
     }
-    let wasm = std::fs::read(&input).map_err(|e| format!("cannot read {input}: {e}"))?;
+    let wasm = timing::time("read input", || std::fs::read(&input))
+        .map_err(|e| format!("cannot read {input}: {e}"))?;
     if wit_host {
         for (given, flag) in [(dump, "--dump"), (extract_core, "--extract-core")] {
             if given {
@@ -665,7 +675,7 @@ fn write_split(
     let mut write_err: Option<String> = None;
     let result = transpile(&mut |name, bytes| {
         let path = std::path::Path::new(dir).join(name);
-        std::fs::write(&path, bytes).map_err(|e| {
+        timing::time("write", || std::fs::write(&path, bytes)).map_err(|e| {
             write_err = Some(format!("cannot write {}: {e}", path.display()));
             wasm2rs::TranspileError::Internal("chunk write failed".into())
         })
