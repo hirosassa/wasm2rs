@@ -3,8 +3,8 @@
 Complete description of the `wasm2rs` command line. For a quick start see the [README](../README.md#usage).
 
 ```
-wasm2rs [--unsafe-memory] [--simd-intrinsics] [--typed-traps | --no-typed-traps] [--jobs=N] [--split-dispatch=N] [--hot-funcs=<file> | --profile-funcs] [--outline=N] [--cgu=N] [--call-depth-limit=N] [--fuel] [--epoch] [--entry-exports=a,b] [--named-exports] [--named-imports] [--import-memory] [--reentrant-imports] [--data-files | --no-data-files] <input.wasm> [output] [funcs_per_file] [max_bytes_per_file]
-wasm2rs --component [--unsafe-memory] [--simd-intrinsics] [--typed-traps | --no-typed-traps] [--jobs=N] [--split-dispatch=N] [--hot-funcs=<file> | --profile-funcs] [--outline=N] [--cgu=N] [--call-depth-limit=N] [--fuel] [--epoch] [--external-types=<path>] [--data-files | --no-data-files] <component.wasm> [output] [funcs_per_file] [max_bytes_per_file]
+wasm2rs [--unsafe-memory] [--simd-intrinsics] [--typed-traps | --no-typed-traps] [--jobs=N] [--split-dispatch=N] [--hot-funcs=<file> | --profile-funcs] [--outline=N] [--cgu=N] [--split-crates=N] [--call-depth-limit=N] [--fuel] [--epoch] [--entry-exports=a,b] [--named-exports] [--named-imports] [--import-memory] [--reentrant-imports] [--data-files | --no-data-files] <input.wasm> [output] [funcs_per_file] [max_bytes_per_file]
+wasm2rs --component [--unsafe-memory] [--simd-intrinsics] [--typed-traps | --no-typed-traps] [--jobs=N] [--split-dispatch=N] [--hot-funcs=<file> | --profile-funcs] [--outline=N] [--cgu=N] [--split-crates=N] [--call-depth-limit=N] [--fuel] [--epoch] [--external-types=<path>] [--data-files | --no-data-files] <component.wasm> [output] [funcs_per_file] [max_bytes_per_file]
 wasm2rs --help | --version
 wasm2rs --dump <input.wasm>
 wasm2rs --extract-core <component.wasm> <output dir>

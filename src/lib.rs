@@ -33,6 +33,7 @@ mod dump;
 mod extract;
 mod link;
 mod parse;
+mod split_crates;
 mod transpiler;
 mod wit;
 mod wit_abi;
@@ -43,6 +44,7 @@ pub use component::{
 };
 pub use dump::{ModuleSummary, dump};
 pub use extract::extract_core_modules;
+pub use split_crates::{CORE_CRATE, CrateSource, TOP_CRATE, part_crate, split_crates};
 pub use transpiler::Transpiler;
 pub use wit::{
     WitAsyncAbi, WitExport, WitFunc, WitNaming, WitOptions, WitRecord, WitResource,

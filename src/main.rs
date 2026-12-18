@@ -112,6 +112,54 @@ fn extract_core_modules(wasm: &[u8], dir: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Write the crates of `--split-crates=parts` of `rust` to the directory `output`, one
+/// `<crate>.rs` each, and `build.sh`, which builds them with `rustc` in dependency order.
+fn write_crates(output: Option<String>, rust: &str, parts: usize) -> Result<(), String> {
+    let dir = output.ok_or("--split-crates requires an output directory")?;
+    let crates = wasm2rs::split_crates(rust, parts).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
+    let mut script = String::from(
+        "#!/bin/sh\n# Builds the crates in order; the parts are independent and can run in parallel.\n\
+         # The last crate is the program: append `fn main` to it (and build it as a binary), or link it. `-C opt-level` is yours.\n\
+         set -e\ncd \"$(dirname \"$0\")\"\nOPT=\"${OPT:--C opt-level=1}\"\nEDITION=\"${EDITION:-2024}\"\n",
+    );
+    let mut all_externs = String::new();
+    let last = crates.len().saturating_sub(1);
+    for (i, c) in crates.iter().enumerate() {
+        let path = std::path::Path::new(&dir).join(format!("{}.rs", c.name));
+        std::fs::write(&path, &c.source)
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        // the parts depend on the core only; the last crate on all of them
+        let externs = if i == 0 {
+            String::new()
+        } else if i == last {
+            all_externs.clone()
+        } else {
+            format!("--extern {n}=lib{n}.rlib ", n = wasm2rs::CORE_CRATE)
+        };
+        let is_part = i > 0 && i < last;
+        script.push_str(&format!(
+            "rustc --edition \"$EDITION\" $OPT --crate-type=lib --crate-name {n} -L . {externs}{n}.rs -o lib{n}.rlib{bg}\n",
+            n = c.name,
+            bg = if is_part { " &" } else { "" },
+        ));
+        if i < last {
+            all_externs.push_str(&format!("--extern {n}=lib{n}.rlib ", n = c.name));
+        }
+        if i == 0 {
+            // the parts start together once the core is there
+        }
+        if i + 1 == last {
+            script.push_str("wait\n");
+        }
+    }
+    let script_path = std::path::Path::new(&dir).join("build.sh");
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("cannot write {}: {e}", script_path.display()))?;
+    println!("{}: {} crates and build.sh", dir, crates.len());
+    Ok(())
+}
+
 /// Write `text` to the `output` file, or to stdout when there is none.
 fn write_output(output: Option<String>, text: &str) -> Result<(), String> {
     write_with(output, |w| w.write_all(text.as_bytes()))
@@ -156,6 +204,7 @@ fn run() -> Result<(), String> {
     let mut split_dispatch: Option<usize> = None;
     let mut outline = 0usize;
     let mut cgu = 0usize;
+    let mut split_crates = 0usize;
     // `None` until `--hot-funcs=<file>` says; see `parse_hot_funcs`.
     let mut hot_funcs: Option<Vec<u32>> = None;
     let mut profile_funcs = false;
@@ -176,6 +225,12 @@ fn run() -> Result<(), String> {
         }
         if let Some(n) = arg.strip_prefix("--cgu=") {
             cgu = n.parse().map_err(|_| format!("invalid --cgu value: {n}"))?;
+            continue;
+        }
+        if let Some(n) = arg.strip_prefix("--split-crates=") {
+            split_crates = n
+                .parse()
+                .map_err(|_| format!("invalid --split-crates value: {n}"))?;
             continue;
         }
         if let Some(n) = arg.strip_prefix("--split-dispatch=") {
@@ -314,6 +369,7 @@ fn run() -> Result<(), String> {
             (profile_funcs, "--profile-funcs"),
             (outline > 0, "--outline"),
             (cgu > 0, "--cgu"),
+            (split_crates > 0, "--split-crates"),
             (call_depth_limit.is_some(), "--call-depth-limit"),
             (fuel, "--fuel"),
             (epoch, "--epoch"),
@@ -332,6 +388,11 @@ fn run() -> Result<(), String> {
         }
     };
 
+    // the functions of every crate are free functions of `--cgu`
+    let cgu = if split_crates > 0 && cgu == 0 { 500 } else { cgu };
+    if split_crates > 0 && (funcs_per_file > 0 || max_bytes_per_file > 0) {
+        return Err("--split-crates writes its own files and cannot be combined with funcs_per_file or max_bytes_per_file".to_string());
+    }
     if component {
         // `--component` sets the naming/reentrancy/glue flags itself and writes one source,
         // so a flag it would override or ignore is refused by name rather than dropped.
@@ -390,6 +451,9 @@ fn run() -> Result<(), String> {
         let rust = wasm2rs::ComponentTranspiler::new(options)
             .transpile(&wasm)
             .map_err(|e| e.to_string())?;
+        if split_crates > 0 {
+            return write_crates(output, &rust, split_crates);
+        }
         return write_output(output, &rust);
     }
     if glue && !wit_host {
@@ -483,6 +547,12 @@ fn run() -> Result<(), String> {
         return Err(DATA_FILES_NEEDS_SPLIT.to_string());
     }
 
+    if split_crates > 0 {
+        let rust = wasm2rs::Transpiler::new(topts)
+            .transpile(&wasm)
+            .map_err(|e| e.to_string())?;
+        return write_crates(output, &rust, split_crates);
+    }
     let pieces = wasm2rs::Transpiler::new(topts)
         .transpile_pieces(&wasm)
         .map_err(|e| e.to_string())?;
