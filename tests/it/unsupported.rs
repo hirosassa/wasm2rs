@@ -13,18 +13,68 @@
 
 use wasm2rs::{TranspileError, transpile};
 
+/// The byte range of the body of every defined function of `wasm`, in index order.
+fn body_ranges(wasm: &[u8]) -> Vec<std::ops::Range<u64>> {
+    wasmparser::Parser::new(0)
+        .parse_all(wasm)
+        .filter_map(|payload| match payload.expect("valid wasm") {
+            wasmparser::Payload::CodeSectionEntry(body) => Some(body.range()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How many functions `wasm` imports (they precede the defined ones in the index space).
+fn imported_funcs(wasm: &[u8]) -> usize {
+    wasmparser::Parser::new(0)
+        .parse_all(wasm)
+        .filter_map(|payload| match payload.expect("valid wasm") {
+            wasmparser::Payload::ImportSection(reader) => Some(reader),
+            _ => None,
+        })
+        .flat_map(|reader| reader.into_imports())
+        .filter(|import| {
+            matches!(
+                import.as_ref().expect("import").ty,
+                wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
+            )
+        })
+        .count()
+}
+
 /// Assemble `wat`, transpile it, and assert it is rejected as `Unsupported`
-/// with a message containing `needle`.
+/// with a message containing `needle`. A rejection that names a function must
+/// name the one whose body holds the byte offset it reports.
 fn assert_unsupported(wat: &str, needle: &str) {
+    located(wat, needle);
+}
+
+/// [`assert_unsupported`], returning the location the error carries as
+/// `(function index, byte offset)`.
+fn located(wat: &str, needle: &str) -> (Option<usize>, Option<u64>) {
     let wasm = wat::parse_str(wat).expect("wat should assemble to valid wasm");
-    match transpile(&wasm).as_ref().map_err(TranspileError::root) {
-        Err(TranspileError::Unsupported(info)) => assert!(
-            info.feature.contains(needle),
-            "wrong rejection reason: expected to contain {needle:?}, got {:?}",
-            info.feature,
-        ),
-        other => panic!("expected Unsupported({needle:?}), got {other:?}"),
+    let err = transpile(&wasm).expect_err("expected a rejection");
+    let TranspileError::Unsupported(info) = err.root() else {
+        panic!("expected Unsupported({needle:?}), got {err:?}");
+    };
+    assert!(
+        info.feature.contains(needle),
+        "wrong rejection reason: expected to contain {needle:?}, got {:?}",
+        info.feature,
+    );
+    if let TranspileError::InFunction { index, .. } = &err {
+        assert_eq!(info.func_idx, Some(*index), "{err}");
     }
+    if let (Some(index), Some(offset)) = (info.func_idx, info.offset) {
+        let ranges = body_ranges(&wasm);
+        let defined = index - imported_funcs(&wasm);
+        let body = ranges.get(defined).expect("function has a body");
+        assert!(
+            body.contains(&offset),
+            "offset {offset:#x} outside {body:?}: {err}"
+        );
+    }
+    (info.func_idx, info.offset)
 }
 
 /// Assemble `wat` (which does not type-check) and assert `transpile` rejects it at
@@ -837,4 +887,84 @@ fn a_module_level_rejection_has_no_location() {
     };
     assert_eq!((info.func_idx, info.offset), (None, None));
     assert_eq!(err.to_string(), format!("unsupported: {}", info.feature));
+}
+
+// The rejection location, by the layer that raises it. A function-body rejection names the
+// function and the operator; a module-level one (parse, link) names neither.
+
+/// Codegen: lowering an operator.
+#[test]
+fn a_lowering_rejection_names_the_function_and_operator() {
+    let (func, offset) = located(
+        r#"(module
+            (import "env" "f" (func))
+            (tag $e (param anyref))
+            (func (export "f")
+              ref.null any
+              throw $e))"#,
+        "exception payload with a reference type",
+    );
+    assert_eq!(func, Some(1));
+    assert!(offset.is_some());
+}
+
+/// Codegen: the continuation analysis pass runs before lowering and locates its own rejections.
+#[test]
+fn a_continuation_analysis_rejection_carries_the_operator_offset() {
+    let (func, offset) = located(
+        r#"(module
+            (type $ft (func (result i32)))
+            (type $ct (cont $ft))
+            (elem declare func $gen)
+            (func $gen (result i32) i32.const 1)
+            (func (export "run") (result i32)
+              ref.func $gen cont.new $ct drop
+              call $gen))"#,
+        "called directly",
+    );
+    assert_eq!(func, Some(1));
+    assert!(offset.is_some());
+}
+
+/// Codegen: the continuation step lowering (`emit_cont_step`) locates a rejection too.
+#[test]
+fn a_continuation_step_rejection_carries_the_operator_offset() {
+    let (func, offset) = located(
+        &cont_body_wat("call $s drop call $s"),
+        "more than one cross-call checkpoint",
+    );
+    assert!(func.is_some());
+    assert!(offset.is_some());
+}
+
+/// Codegen: a rejection of an operator in a function that is not wrapped in a continuation.
+#[test]
+fn a_suspend_outside_a_continuation_names_its_function() {
+    let (func, offset) = located(
+        r#"(module
+            (type $ft (func))
+            (tag $t)
+            (func $f suspend $t))"#,
+        "not reachable as a continuation",
+    );
+    assert_eq!(func, Some(0));
+    // Decided from the call graph, before any operator is lowered.
+    assert_eq!(offset, None);
+}
+
+/// Parse: the module-level rejections carry no location.
+#[test]
+fn parse_level_rejections_have_no_location() {
+    for (wat, needle) in [
+        (
+            r#"(module (memory i64 1 1 shared))"#,
+            "shared 64-bit memory",
+        ),
+        (
+            r#"(module (import "e" "m0" (memory 1)) (import "e" "m1" (memory 1)))"#,
+            "imported non-zero memory",
+        ),
+    ] {
+        assert_eq!(located(wat, needle), (None, None), "{needle}");
+    }
 }

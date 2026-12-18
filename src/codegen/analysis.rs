@@ -765,7 +765,8 @@ pub(crate) fn reject_dual_use_continuations(
                 return Err(TranspileError::unsupported(
                     "continuation step function used as a plain funcref".into(),
                 )
-                .at_offset(offset));
+                .at_offset(offset)
+                .in_func(n_imports + i));
             }
             match op {
                 Operator::RefFunc { function_index } => pending_ref_func = Some(function_index),
@@ -776,7 +777,8 @@ pub(crate) fn reject_dual_use_continuations(
                         "continuation step function is called directly outside a continuation"
                             .into(),
                     )
-                    .at_offset(offset));
+                    .at_offset(offset)
+                    .in_func(n_imports + i));
                 }
                 _ => {}
             }

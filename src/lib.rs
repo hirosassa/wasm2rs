@@ -1103,6 +1103,68 @@ mod error_tests {
     use super::*;
     use std::error::Error;
 
+    fn unsupported(func_idx: Option<usize>, offset: Option<u64>) -> TranspileError {
+        TranspileError::Unsupported(UnsupportedInfo {
+            feature: "thing".to_string(),
+            func_idx,
+            offset,
+        })
+    }
+
+    #[test]
+    fn unsupported_display_appends_whatever_location_is_known() {
+        let shown = |f, o| unsupported(f, o).to_string();
+        assert_eq!(shown(None, None), "unsupported: thing");
+        assert_eq!(shown(Some(3), None), "unsupported: thing (function 3)");
+        assert_eq!(
+            shown(None, Some(0x1a)),
+            "unsupported: thing (wasm offset 0x1a)"
+        );
+        assert_eq!(
+            shown(Some(3), Some(0x1a)),
+            "unsupported: thing (function 3, wasm offset 0x1a)"
+        );
+    }
+
+    #[test]
+    fn in_function_does_not_repeat_its_own_index() {
+        let wrap = |index, inner| TranspileError::InFunction {
+            index,
+            source: Box::new(inner),
+        };
+        assert_eq!(
+            wrap(3, unsupported(Some(3), Some(0x1a))).to_string(),
+            "in function 3: unsupported: thing (wasm offset 0x1a)"
+        );
+        // A different index in the inner error is information the prefix lacks.
+        assert_eq!(
+            wrap(4, unsupported(Some(3), None)).to_string(),
+            "in function 4: unsupported: thing (function 3)"
+        );
+        assert_eq!(
+            wrap(4, TranspileError::StackUnderflow).to_string(),
+            "in function 4: operand stack underflow"
+        );
+    }
+
+    #[test]
+    fn the_first_recorded_location_wins() {
+        let err = unsupported(None, None)
+            .at_offset(5)
+            .in_func(1)
+            .at_offset(9)
+            .in_func(2);
+        assert_eq!(
+            err.to_string(),
+            "unsupported: thing (function 1, wasm offset 0x5)"
+        );
+        // Other kinds pass through untouched.
+        assert!(matches!(
+            TranspileError::StackUnderflow.at_offset(1).in_func(1),
+            TranspileError::StackUnderflow
+        ));
+    }
+
     #[test]
     fn source_chains_through_in_function_to_the_parse_error() {
         let parse = wasmparser::Parser::new(0)

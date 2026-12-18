@@ -552,6 +552,11 @@ pub(crate) fn build_ctx<'a>(
         if step_set.binary_search(f).is_err() {
             return Err(TranspileError::unsupported(
                 "function can suspend but is not reachable as a continuation".into(),
+            )
+            .in_func(
+                usize::try_from(*f).map_err(|_| {
+                    TranspileError::Internal("function index out of range".to_string())
+                })?,
             ));
         }
     }
