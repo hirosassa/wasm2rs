@@ -214,24 +214,8 @@ fn return_assertion(call: &str, ret: &WastRet<'_>, ctx: &str) -> Result<String, 
     match ret {
         WastRet::Core(WastRetCore::I32(v)) => Ok(format!("assert_eq!({call}, {v}i32, \"{ctx}\");")),
         WastRet::Core(WastRetCore::I64(v)) => Ok(format!("assert_eq!({call}, {v}i64, \"{ctx}\");")),
-        WastRet::Core(WastRetCore::F32(pattern)) => Ok(nan_assertion(
-            call,
-            ctx,
-            "u32",
-            "0x7fff_ffff",
-            "0x7fc0_0000",
-            "0x7fc0_0000",
-            pattern,
-        )),
-        WastRet::Core(WastRetCore::F64(pattern)) => Ok(nan_assertion(
-            call,
-            ctx,
-            "u64",
-            "0x7fff_ffff_ffff_ffff",
-            "0x7ff8_0000_0000_0000",
-            "0x7ff8_0000_0000_0000",
-            pattern,
-        )),
+        WastRet::Core(WastRetCore::F32(pattern)) => Ok(f32_assertion(call, ctx, pattern)),
+        WastRet::Core(WastRetCore::F64(pattern)) => Ok(f64_assertion(call, ctx, pattern)),
         // A `(ref.null)`, typed or not, is a null reference: the result is a `u32`
         // handle (`func`/`extern`/`exn` and the bottom types) or a `GcRef`, so ask the
         // `NullRef` helper.
@@ -258,52 +242,60 @@ fn return_assertion(call: &str, ret: &WastRet<'_>, ctx: &str) -> Result<String, 
 /// Assertion for a `v128` result: integer patterns compare the whole `u128`, a
 /// float pattern checks each lane against its NaN pattern or exact bits.
 fn v128_assertion(call: &str, pattern: &V128Pattern, ctx: &str) -> String {
-    let le = |bytes: Vec<u8>| -> String {
-        let mut raw = [0u8; 16];
-        raw.copy_from_slice(&bytes);
-        let v = u128::from_le_bytes(raw);
-        format!("assert_eq!({call}, {v}u128, \"{ctx}\");")
-    };
-    match pattern {
-        V128Pattern::I8x16(l) => le(l.iter().flat_map(|x| x.to_le_bytes()).collect()),
-        V128Pattern::I16x8(l) => le(l.iter().flat_map(|x| x.to_le_bytes()).collect()),
-        V128Pattern::I32x4(l) => le(l.iter().flat_map(|x| x.to_le_bytes()).collect()),
-        V128Pattern::I64x2(l) => le(l.iter().flat_map(|x| x.to_le_bytes()).collect()),
+    let bytes: Vec<u8> = match pattern {
+        V128Pattern::I8x16(l) => l.iter().flat_map(|x| x.to_le_bytes()).collect(),
+        V128Pattern::I16x8(l) => l.iter().flat_map(|x| x.to_le_bytes()).collect(),
+        V128Pattern::I32x4(l) => l.iter().flat_map(|x| x.to_le_bytes()).collect(),
+        V128Pattern::I64x2(l) => l.iter().flat_map(|x| x.to_le_bytes()).collect(),
         V128Pattern::F32x4(lanes) => {
-            let mut out = format!("{{ let v: u128 = {call};\n");
-            for (i, p) in lanes.iter().enumerate() {
+            let lanes = lanes.iter().enumerate().map(|(i, p)| {
                 let lane = format!("f32::from_bits((v >> {}) as u32)", 32 * i);
-                out += &nan_assertion(
-                    &lane,
-                    ctx,
-                    "u32",
-                    "0x7fff_ffff",
-                    "0x7fc0_0000",
-                    "0x7fc0_0000",
-                    p,
-                );
-                out.push('\n');
-            }
-            out + "}"
+                f32_assertion(&lane, ctx, p)
+            });
+            return format!(
+                "{{ let v: u128 = {call};\n{}\n}}",
+                lanes.collect::<Vec<_>>().join("\n")
+            );
         }
         V128Pattern::F64x2(lanes) => {
-            let mut out = format!("{{ let v: u128 = {call};\n");
-            for (i, p) in lanes.iter().enumerate() {
+            let lanes = lanes.iter().enumerate().map(|(i, p)| {
                 let lane = format!("f64::from_bits((v >> {}) as u64)", 64 * i);
-                out += &nan_assertion(
-                    &lane,
-                    ctx,
-                    "u64",
-                    "0x7fff_ffff_ffff_ffff",
-                    "0x7ff8_0000_0000_0000",
-                    "0x7ff8_0000_0000_0000",
-                    p,
-                );
-                out.push('\n');
-            }
-            out + "}"
+                f64_assertion(&lane, ctx, p)
+            });
+            return format!(
+                "{{ let v: u128 = {call};\n{}\n}}",
+                lanes.collect::<Vec<_>>().join("\n")
+            );
         }
-    }
+    };
+    let mut raw = [0u8; 16];
+    raw.copy_from_slice(&bytes);
+    let v = u128::from_le_bytes(raw);
+    format!("assert_eq!({call}, {v}u128, \"{ctx}\");")
+}
+
+fn f32_assertion(call: &str, ctx: &str, pattern: &NanPattern<wast::token::F32>) -> String {
+    nan_assertion(
+        call,
+        ctx,
+        "u32",
+        "0x7fff_ffff",
+        "0x7fc0_0000",
+        "0x7fc0_0000",
+        pattern,
+    )
+}
+
+fn f64_assertion(call: &str, ctx: &str, pattern: &NanPattern<wast::token::F64>) -> String {
+    nan_assertion(
+        call,
+        ctx,
+        "u64",
+        "0x7fff_ffff_ffff_ffff",
+        "0x7ff8_0000_0000_0000",
+        "0x7ff8_0000_0000_0000",
+        pattern,
+    )
 }
 
 /// Assertion for a NaN pattern: *canonical* is exactly the quiet NaN with a

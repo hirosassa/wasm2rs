@@ -711,7 +711,7 @@ fn sse2_op(lane: &Lane) -> Option<ArchOp> {
         Combine::Avgr => Some(plain(format!("_mm_avg_epu{bits}(a, b)"), false)),
         // SSE2 only has unsigned 8-bit and signed 16-bit min/max.
         Combine::Method(m @ ("min" | "max"))
-            if (lane.bytes, signed) == (1, false) || (lane.bytes, signed) == (2, true) =>
+            if matches!((lane.bytes, signed), (1, false) | (2, true)) =>
         {
             Some(plain(format!("_mm_{m}_{sfx}{bits}(a, b)"), false))
         }
