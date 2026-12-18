@@ -87,7 +87,7 @@ struct Item<'a> {
 }
 
 /// Split `source`, the output of a transpilation with `cgu > 0` (a single file, or a component
-/// with its glue), into the crates described in the [module documentation](self).
+/// with its glue), into the crates described in the module documentation.
 ///
 /// `parts` is the number of `wasm2rs_part{k}` crates, at least 1. The functions are dealt out in
 /// order, `1/parts` of the lines each.
