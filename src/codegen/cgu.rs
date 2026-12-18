@@ -88,17 +88,17 @@ pub(crate) fn render_mods(free: &str, ends: &[usize], per: usize, out: &mut Stri
 }
 
 /// The signature line of a method: `[pub ]fn name(&mut self, params)ret {`.
-struct Header<'a> {
-    public: bool,
-    name: &'a str,
+pub(crate) struct Header<'a> {
+    pub(crate) public: bool,
+    pub(crate) name: &'a str,
     /// Everything between the parentheses after `&mut self`, without the comma.
-    params: &'a str,
+    pub(crate) params: &'a str,
     /// What follows the closing parenthesis: ` -> R {`.
-    after: &'a str,
+    pub(crate) after: &'a str,
 }
 
 impl<'a> Header<'a> {
-    fn parse(line: &'a str) -> Option<Self> {
+    pub(crate) fn parse(line: &'a str) -> Option<Self> {
         let (public, rest) = match line.strip_prefix("pub fn ") {
             Some(rest) => (true, rest),
             None => (false, line.strip_prefix("fn ")?),
@@ -151,7 +151,7 @@ impl<'a> Header<'a> {
 }
 
 /// The offset of the `)` that closes a parameter list whose `(` is already consumed.
-fn matching_paren(s: &str) -> Option<usize> {
+pub(crate) fn matching_paren(s: &str) -> Option<usize> {
     let mut depth = 0usize;
     for (i, c) in s.char_indices() {
         match c {
@@ -165,7 +165,7 @@ fn matching_paren(s: &str) -> Option<usize> {
 }
 
 /// The comma-separated parts of a parameter list, ignoring commas inside brackets.
-fn split_top_level(s: &str) -> Vec<&str> {
+pub(crate) fn split_top_level(s: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0usize;
     let mut start = 0;
@@ -187,7 +187,7 @@ fn split_top_level(s: &str) -> Vec<&str> {
     parts
 }
 
-fn is_ident_byte(b: u8) -> bool {
+pub(crate) fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 

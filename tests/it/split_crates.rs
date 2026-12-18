@@ -1,0 +1,318 @@
+//! `wasm2rs::split_crates`: the functions of a `--cgu` output in several crates. The oracle is
+//! behavioural, as for `--cgu`: the crates, built in order with `rustc`, must print what the
+//! same module prints as one source.
+
+use std::process::Command;
+
+use wasm2rs::{CORE_CRATE, TOP_CRATE, TranspileOptions, part_crate};
+
+use crate::common;
+
+/// Memory, a global, direct and indirect calls, a loop and a recursion, and a trap.
+const MIXED: &str = r#"(module
+    (memory 1)
+    (global $g (mut i32) (i32.const 0))
+    (type $t (func (param i32) (result i32)))
+    (table 2 funcref)
+    (elem (i32.const 0) $inc $dbl)
+    (func $inc (param i32) (result i32)
+      (global.set $g (i32.add (global.get $g) (i32.const 1)))
+      (i32.add (local.get 0) (i32.const 1)))
+    (func $dbl (param i32) (result i32) (i32.mul (local.get 0) (i32.const 2)))
+    (func (export "via") (param i32 i32) (result i32)
+      (call_indirect (type $t) (local.get 1) (local.get 0)))
+    (func $sum (export "sum") (param i32) (result i32) (local i32)
+      (loop $l
+        (i32.store (i32.mul (local.get 0) (i32.const 4)) (local.get 0))
+        (local.set 1 (i32.add (local.get 1) (call $inc (i32.load (i32.mul (local.get 0) (i32.const 4))))))
+        (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+        (br_if $l (local.get 0)))
+      local.get 1)
+    (func $fact (export "fact") (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (i32.mul (local.get 0) (call $fact (i32.sub (local.get 0) (i32.const 1)))))
+        (else (i32.const 1))))
+    (func (export "oob") (result i32) (i32.load (i32.const 70000)))
+    (func (export "glob") (result i32) (global.get $g)))"#;
+
+const MIXED_MAIN: &str = r#"
+fn main() {
+    let mut m = Instance::new();
+    println!("{}", m.sum(10));
+    println!("{} {}", m.via(0, 5), m.via(1, 5));
+    println!("{}", m.fact(5));
+    println!("{}", m.glob());
+    std::panic::set_hook(Box::new(|_| {}));
+    println!("{}", std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.oob())).is_err());
+}
+"#;
+
+const HOST: &str = r#"(module
+    (import "env" "h" (func $h (param i32) (result i32)))
+    (global $g (mut i32) (i32.const 0))
+    (func $set (param i32) (global.set $g (call $h (local.get 0))))
+    (func (export "f") (param i32) (result i32)
+      (call $set (local.get 0))
+      (global.get $g)))"#;
+
+const HOST_MAIN: &str = "struct H;\nimpl Imports for H { fn import0(&mut self, x: i32) -> i32 { x + 100 } }\n\
+    fn main() { let mut m = Instance::new(H); println!(\"{}\", m.f(5)); }";
+
+fn options() -> TranspileOptions {
+    TranspileOptions::default()
+        .with_named_exports(true)
+        .with_cgu(2)
+}
+
+/// Build the crates of `source` split in `parts` in a scratch directory (the core, each part
+/// with the core only, the top with all of them and `main`), and run the program.
+fn run_split(name: &str, source: &str, parts: usize, main: &str) -> String {
+    let crates = wasm2rs::split_crates(source, parts).expect("split");
+    assert_eq!(crates.len(), parts + 2, "core, the parts, the top");
+    let dir = common::scratch_dir(name);
+    let rustc = |args: &[String]| {
+        let out = Command::new("rustc")
+            .current_dir(&dir)
+            .args([
+                "--edition",
+                "2024",
+                "-A",
+                "warnings",
+                "-C",
+                "opt-level=0",
+                "-L",
+                ".",
+            ])
+            .args(args)
+            .output()
+            .expect("run rustc");
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let mut externs: Vec<String> = Vec::new();
+    for (i, c) in crates.iter().enumerate() {
+        let file = format!("{}.rs", c.name);
+        let is_top = i + 1 == crates.len();
+        let text = if is_top {
+            format!("{}\n{main}", c.source)
+        } else {
+            c.source.clone()
+        };
+        std::fs::write(dir.join(&file), text).expect("write crate");
+        let mut args: Vec<String> = Vec::new();
+        if is_top {
+            args.extend(["-o".into(), "program".into()]);
+            for e in &externs {
+                args.extend(["--extern".into(), format!("{e}=lib{e}.rlib")]);
+            }
+        } else {
+            args.extend([
+                "--crate-type=lib".into(),
+                "--crate-name".into(),
+                c.name.clone(),
+            ]);
+            args.extend(["-o".into(), format!("lib{}.rlib", c.name)]);
+            if i > 0 {
+                args.extend([
+                    "--extern".into(),
+                    format!("{CORE_CRATE}=lib{CORE_CRATE}.rlib"),
+                ]);
+            }
+            externs.push(c.name.clone());
+        }
+        args.push(file);
+        rustc(&args);
+    }
+    let out = Command::new(dir.join("program")).output().expect("run");
+    assert!(
+        out.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    String::from_utf8(out.stdout).expect("utf8")
+}
+
+fn unsplit(name: &str, source: &str, main: &str) -> String {
+    let bin = common::build(name, &format!("{source}\n{main}"));
+    let out = Command::new(bin).output().expect("run");
+    assert!(
+        out.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("utf8")
+}
+
+fn transpile(wat: &str, opts: &TranspileOptions) -> String {
+    wasm2rs::transpile_with_options(&wat::parse_str(wat).expect("wat"), opts).expect("ok")
+}
+
+#[test]
+fn the_crates_print_what_the_one_source_prints() {
+    let source = transpile(MIXED, &options());
+    let want = unsplit("split_mixed_plain", &source, MIXED_MAIN);
+    assert!(want.contains("65"), "{want}");
+    for parts in [1, 3] {
+        let got = run_split(&format!("split_mixed_{parts}"), &source, parts, MIXED_MAIN);
+        assert_eq!(got, want, "{parts} parts");
+    }
+}
+
+#[test]
+fn typed_traps_and_fuel_survive_the_split() {
+    let opts = options().with_typed_traps(true).with_fuel(true);
+    let source = transpile(MIXED, &opts);
+    let main = MIXED_MAIN.replace(
+        "let mut m = Instance::new();",
+        "let mut m = Instance::new();\n    m.set_fuel(1_000_000);",
+    );
+    let want = unsplit("split_fuel_plain", &source, &main);
+    assert_eq!(run_split("split_fuel", &source, 2, &main), want);
+}
+
+#[test]
+fn a_module_generic_over_its_host_splits_too() {
+    let source = transpile(HOST, &options());
+    assert!(
+        source.contains("pub struct Instance<H: Imports>"),
+        "{source}"
+    );
+    let want = unsplit("split_host_plain", &source, HOST_MAIN);
+    assert_eq!(want.trim(), "105");
+    assert_eq!(run_split("split_host", &source, 2, HOST_MAIN), want);
+}
+
+#[test]
+fn every_function_is_in_exactly_one_part() {
+    let source = transpile(MIXED, &options());
+    let crates = wasm2rs::split_crates(&source, 3).expect("split");
+    let names: Vec<&str> = crates.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            CORE_CRATE,
+            &part_crate(0),
+            &part_crate(1),
+            &part_crate(2),
+            TOP_CRATE
+        ]
+    );
+    for f in 0..7 {
+        let def = format!("pub fn func{f}<F: Funcs");
+        let holders = crates.iter().filter(|c| c.source.contains(&def)).count();
+        assert_eq!(holders, 1, "func{f}");
+        assert!(
+            crates[0].source.contains(&format!("fn func{f}(__inst")),
+            "func{f} in Funcs"
+        );
+    }
+    // the core holds no function body, and a call from `sum` to `inc` goes through `F`
+    assert!(!crates[0].source.contains("pub fn func0<"));
+    assert!(crates.iter().any(|c| c.source.contains("F::func0(__inst")));
+}
+
+#[test]
+fn a_module_without_state_is_one_crate_as_it_is() {
+    let source = transpile(
+        r#"(module (func (export "f") (result i32) i32.const 1))"#,
+        &TranspileOptions::default().with_cgu(2),
+    );
+    let crates = wasm2rs::split_crates(&source, 4).expect("split");
+    assert_eq!(crates.len(), 1);
+    assert_eq!(crates[0].source, source);
+}
+
+#[test]
+fn a_source_without_cgu_is_not_split() {
+    // a function method of `Instance` is not a free function: there is nothing to route
+    let source = transpile(MIXED, &options().with_cgu(0));
+    let crates = wasm2rs::split_crates(&source, 2);
+    assert!(crates.is_err() || !crates.expect("ok").iter().any(|c| c.source.contains("F::")));
+    assert!(wasm2rs::split_crates(&transpile(MIXED, &options()), 0).is_err());
+}
+
+#[test]
+fn the_default_output_does_not_change() {
+    let wasm = wat::parse_str(MIXED).expect("wat");
+    let plain = wasm2rs::transpile(&wasm).expect("ok");
+    assert!(
+        !plain.contains("trait Funcs") && !plain.contains("wasm2rs_core"),
+        "{plain}"
+    );
+    let again = wasm2rs::transpile_with_options(&wasm, &TranspileOptions::default()).expect("ok");
+    assert_eq!(plain, again);
+}
+
+#[test]
+fn the_crates_as_written_build_without_a_main() {
+    // what `build.sh` does: every crate a library, the top one too (nothing follows its last item)
+    for cgu in [1, 2] {
+        let source = transpile(MIXED, &options().with_cgu(cgu));
+        let crates = wasm2rs::split_crates(&source, 2).expect("split");
+        let dir = common::scratch_dir("split_lib");
+        let mut externs: Vec<String> = Vec::new();
+        for (i, c) in crates.iter().enumerate() {
+            let file = format!("{}.rs", c.name);
+            std::fs::write(dir.join(&file), &c.source).expect("write");
+            let mut cmd = Command::new("rustc");
+            cmd.current_dir(&dir)
+                .args(["--edition", "2024", "-A", "warnings", "-L", "."]);
+            cmd.args(["--crate-type=lib", "--crate-name", &c.name, "-o"]);
+            cmd.arg(format!("lib{}.rlib", c.name));
+            let last = i + 1 == crates.len();
+            for e in externs.iter().filter(|e| last || e.as_str() == CORE_CRATE) {
+                cmd.arg("--extern").arg(format!("{e}=lib{e}.rlib"));
+            }
+            let out = cmd.arg(&file).output().expect("rustc");
+            assert!(
+                out.status.success(),
+                "{}: {}",
+                c.name,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            externs.push(c.name.clone());
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn text_that_is_not_a_cgu_output_is_an_error_not_wrong_code() {
+    let err = |text: &str| wasm2rs::split_crates(text, 2).expect_err(text).to_string();
+    assert!(err("pub struct Instance<T> {\n}").contains("generics"));
+    assert!(err("pub struct Instance {\n}\n").contains("impl Instance"));
+    assert!(err("pub struct Instance {\n}\nimpl Instance {\n}\n").contains("no attribute line"),);
+    // a module without functions has no `mod cgu_0`: the text after the impl is the tail
+    let none = wasm2rs::split_crates(
+        "pub struct Instance {\n}\n#[allow(dead_code)]\nimpl Instance {\n}\nconst X: u8 = 1;\n",
+        2,
+    )
+    .expect("no functions");
+    assert_eq!(none.len(), 4);
+    assert!(
+        none.last()
+            .expect("top")
+            .source
+            .contains("const X: u8 = 1;")
+    );
+    // a function of another shape
+    let odd = "pub struct Instance {\n}\n#[allow(dead_code)]\nimpl Instance {\n}\n#[allow(dead_code)]\nmod cgu_0 {\npub fn func0(x: i32) {\n}\n}\nuse cgu_0::*;\n";
+    assert!(err(odd).contains("another shape"));
+}
+
+#[test]
+fn a_method_that_calls_a_method_of_the_top_crate_goes_there_too() {
+    // `wrapper` calls `new`, which stays in the top crate (it builds the instance)
+    let text = "pub struct Instance {\n    pub a: i32,\n}\n#[allow(dead_code)]\nimpl Instance {\n    pub fn new() -> Self { Instance { a: 0 } }\n    pub fn wrapper(&mut self) -> i32 { let n = self.new(); n.a }\n    pub fn plain(&self) -> i32 { self.a }\n}\n#[allow(dead_code)]\nmod cgu_0 {\npub fn func0(__inst: &mut Instance) {\n}\n}\nuse cgu_0::*;\n";
+    let crates = wasm2rs::split_crates(text, 1).expect("split");
+    let (core, top) = (&crates[0].source, &crates[2].source);
+    assert!(core.contains("pub fn plain"), "{core}");
+    assert!(
+        !core.contains("fn wrapper") && top.contains("fn wrapper"),
+        "{top}"
+    );
+}

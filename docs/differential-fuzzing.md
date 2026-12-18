@@ -32,7 +32,7 @@ Outcomes: `match`, `skip`, `unsupported` (wasm2rs rejected the module),
 
 `FUZZ_OUTLINE=N` runs the same modules through `TranspileOptions::outline` (`N = 2` outlines even
 these short bodies), so the closures of `--outline` are checked against wasmtime too. `FUZZ_CGU=N` does the same for
-`--cgu` (`N = 2`: a `mod` per two functions).
+`--cgu` (`N = 2`: a `mod` per two functions). `FUZZ_SPLIT_CRATES=N` builds them as `N` crates (`wasm2rs::split_crates`; `--cgu=2` unless `FUZZ_CGU` says), see [rustc-memory.md](rustc-memory.md).
 
 ## Feature profiles
 

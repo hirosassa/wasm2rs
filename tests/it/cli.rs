@@ -880,3 +880,94 @@ fn profile_funcs_flag_emits_the_recorder_and_excludes_hot_funcs() {
     ]);
     assert!(String::from_utf8_lossy(&early.stderr).contains("cannot be combined"));
 }
+
+/// A module with state (a global and a table), so that `--split-crates` has functions to move.
+fn write_stateful_wasm(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let wat = r#"(module
+        (memory 1)
+        (global $g (mut i32) (i32.const 0))
+        (func $a (result i32) (global.set $g (i32.add (global.get $g) (i32.const 1))) (global.get $g))
+        (func (export "f") (result i32) (call $a)))"#;
+    let dir = crate::common::scratch_dir(&format!("wasm2rs_cli_{name}"));
+    let input = dir.join("in.wasm");
+    std::fs::write(&input, wat::parse_str(wat).expect("valid wat")).expect("write wasm");
+    (dir, input)
+}
+
+/// `--split-crates=N` writes a crate per file and a `build.sh` that builds them in order.
+#[cfg(unix)]
+#[test]
+fn split_crates_writes_the_crates_and_a_build_script_that_works() {
+    let (dir, input) = write_stateful_wasm("split_crates");
+    let out_dir = dir.join("crates");
+    let out = Command::new(wasm2rs_bin())
+        .args(["--named-exports", "--split-crates=2"])
+        .arg(&input)
+        .arg(&out_dir)
+        .output()
+        .expect("run wasm2rs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for name in [
+        "wasm2rs_core.rs",
+        "wasm2rs_part0.rs",
+        "wasm2rs_part1.rs",
+        "wasm2rs_top.rs",
+        "build.sh",
+    ] {
+        assert!(out_dir.join(name).exists(), "{name} is missing");
+    }
+    let built = Command::new("sh")
+        .arg(out_dir.join("build.sh"))
+        .env("OPT", "-C opt-level=0")
+        .output()
+        .expect("run build.sh");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert!(out_dir.join("libwasm2rs_top.rlib").exists());
+}
+
+/// The directory is required, and so is not combining it with the file splitting of
+/// `funcs_per_file`.
+#[test]
+fn split_crates_refuses_what_it_cannot_do() {
+    let (dir, input) = write_stateful_wasm("split_crates_err");
+    let no_dir = Command::new(wasm2rs_bin())
+        .arg("--split-crates=2")
+        .arg(&input)
+        .output()
+        .expect("run wasm2rs");
+    assert!(!no_dir.status.success());
+    assert!(String::from_utf8_lossy(&no_dir.stderr).contains("output directory"));
+
+    let with_files = Command::new(wasm2rs_bin())
+        .arg("--split-crates=2")
+        .arg(&input)
+        .arg(dir.join("out"))
+        .arg("1")
+        .output()
+        .expect("run wasm2rs");
+    assert!(!with_files.status.success());
+    assert!(String::from_utf8_lossy(&with_files.stderr).contains("funcs_per_file"));
+
+    let bad = Command::new(wasm2rs_bin())
+        .arg("--split-crates=x")
+        .arg(&input)
+        .arg(dir.join("out2"))
+        .output()
+        .expect("run wasm2rs");
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid --split-crates"));
+
+    let dump = Command::new(wasm2rs_bin())
+        .args(["--dump", "--split-crates=2"])
+        .arg(&input)
+        .output()
+        .expect("run wasm2rs");
+    assert!(String::from_utf8_lossy(&dump.stderr).contains("--split-crates"));
+}

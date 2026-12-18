@@ -27,6 +27,7 @@ use wasmparser::{MemArg, ValType};
 use crate::TranspileError;
 
 mod cgu;
+pub(crate) use cgu::{Header, is_ident_byte, matching_paren, split_top_level};
 mod const_expr;
 mod export_names;
 mod func;

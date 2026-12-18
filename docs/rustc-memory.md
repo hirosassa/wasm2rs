@@ -158,7 +158,7 @@ run each); none of them is in the generator.
   text (198 000 of 1.9 M lines). Replacing `.wrapping_add(..)` by `+` would remove calls from the
   MIR but changes the result under `-C overflow-checks`, which the user of the output sets.
 - **Front end in other crates**: by the stub tables above a crate with half of the functions needs
-  about half of the front end; not tried.
+  about half of the front end; done as `--split-crates` below.
 
 ## `--cgu=N`: one codegen unit per `mod` (#503)
 
@@ -236,9 +236,59 @@ source, none of them is in the generator.
 - `wrapping_add`/`wrapping_sub` (275 000 calls) were not measured: the replacement by `+` changes
   the result under `-C overflow-checks` anyway.
 
+## `--split-crates=N`: the front end in several `rustc` processes (#512)
+
+Opt-in (`wasm2rs --split-crates=N`, `wasm2rs::split_crates`); without it nothing changes (the
+default output is the same, pinned by `tests/it/split_crates.rs` and the existing `--cgu` tests).
+It takes the text of a `--cgu` output of a stateful module and writes it as crates:
+
+| crate | holds |
+|---|---|
+| `wasm2rs_core` | the `Imports` trait, `Instance` with its fields and memory/table helpers, `trait Funcs` (one associated function per function of the module and per `call_ref_tN` dispatcher) |
+| `wasm2rs_part{k}` | a run of the functions (`1/N` of the lines), each `fn funcN<H: Imports, F: Funcs<H>>(__inst, ..)`; a call is `F::funcM(__inst, ..)` |
+| `wasm2rs_top` | `struct Top` implementing `Funcs` (the part of each function, the dispatchers), `trait Api` (`new`, the exports, `funcN`: the methods that need the functions) and what followed the functions (the glue of a component) |
+
+The call graph has cycles, so the parts cannot depend on each other; they go through `F`, and
+`Top` is the `F` of every call, so each call is static again once the top crate instantiates the
+generic code (everything is generic over the host already, so the code was instantiated by the
+user's crate before as well). The parts need the core only and build in parallel; the CLI writes
+`build.sh`. Changes visible to a user: `Instance::new`, the exports and `funcN` are methods of
+`Api` (`use` it where they are called), and the output is a directory.
+
+Apple Silicon, `rustc +nightly 1.102`, `-C opt-level=1`, footprint, one run each, the JS
+component (jco, `--cgu=500`, 13 003 functions, 1.97 M lines) and the Python one (componentize-py,
+1.50 M lines):
+
+| | one source | `--split-crates=4` |
+|---|---|---|
+| JS, the parts (parallel) | | 2.3 / 2.1 / 2.0 / 2.3 GB, 9-14 s each |
+| JS, the top (`rustc` that instantiates everything, links) | | 7.4 GB, 94 s |
+| **JS, the largest `rustc`** | 12.0 GB, 81 s | **7.4 GB (-38%)** |
+| JS, `--split-crates=8` | | parts 1.0-1.3 GB, top 8.3 GB (noisy, one run) |
+| Python, the parts | | 3.8 (the 25 000-line function) / 1.5 / 1.3 / 1.4 GB |
+| Python, the top | | 4.3 GB, 36 s |
+| **Python, the largest `rustc`** | 6.5 GB, 49 s | **4.3 GB (-34%)** |
+
+- **The parts are cheap**: a crate with a quarter of the functions needs a quarter of the front
+  end (`-Z no-codegen` of the whole JS source is 8 GB; one part is 2.1-2.3 GB with its MIR
+  optimized and encoded). More parts only shrink the parts.
+- **The top is what is left**: it decodes the MIR of every function from the rlibs and runs LLVM
+  on 16 codegen units, which is 7.4 GB for JS whatever `N` is. That is why `N = 4` is
+  recommended and 8 is not better. The CPU time is the same (user: 319 s in the parts and the top,
+  316 s in the one source), but the wall time of the JS build is about 14 s (parts) + 94 s (top)
+  instead of 81 s: the single process had all cores busy in LLVM already.
+- **Run time is unchanged**: the JS `fib(27)` + 3 M-iteration loop, median of 5 runs: 345 / 768 ms
+  with one source, 341 / 746 ms split (inside the noise); `hello` of both components prints the
+  same. Every call goes through a trait of a ZST, so it is direct and inlinable in the top crate.
+- **Differential check**: `FUZZ_SPLIT_CRATES=3` in `fuzz-diff`, seeds 0-299 of the seven profiles:
+  the same match/skip counts as without it (see `docs/differential-fuzzing.md`).
+- Not covered: a split output (`funcs_per_file`) and a module whose `Instance` has other
+  generics are not understood (an error, not wrong code); a stateless module is one crate.
+
 ## What is left (not done here)
 
 - The front end keeps 3.5-4.4 KB per line, so the next gain is fewer lines or fewer MIR locals
   per line, or running the front end for part of the code in another process (crate).
-- JS's 11.7 GB at `opt-level=1` with `--cgu` is still 8 GB of front end plus the LLVM of 16 units:
-  the front end for part of the code in another crate is the next step (not tried).
+- JS's 11.7 GB at `opt-level=1` with `--cgu` was 8 GB of front end plus the LLVM of 16 units; the
+  front end in other crates is `--split-crates` above (7.4 GB). What remains is the MIR the top
+  crate decodes and its LLVM.
