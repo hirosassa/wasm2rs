@@ -52,3 +52,24 @@ fn subtask_drop_is_named() {
     let what = unsupported("subtask.drop", "(param i32)");
     assert!(what.contains("subtask"), "{what}");
 }
+
+// WASI 0.3.3 makes the cooperative-threading built-ins mandatory for runtimes that claim it;
+// wasm2rs still refuses them, naming the feature (serving them is part of #365's scope decision).
+
+#[test]
+fn thread_yield_is_named() {
+    let what = unsupported("thread.yield", "(result i32)");
+    assert!(what.contains("thread.yield"), "{what}");
+}
+
+#[test]
+fn thread_index_is_named() {
+    let what = unsupported("thread.index", "(result i32)");
+    assert!(what.contains("thread.*"), "{what}");
+}
+
+#[test]
+fn backpressure_inc_is_named() {
+    let what = unsupported("backpressure.inc", "");
+    assert!(what.contains("backpressure.*"), "{what}");
+}

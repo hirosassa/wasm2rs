@@ -98,6 +98,11 @@ Transpilation of a component (errors that say why):
 ## WASI 0.3 (p3): read and typed, not run
 
 WASI 0.3.0 (released 2026-06-11) replaces `wasi:io` with the component model's async features.
+WASI 0.3.3 (2026-12-08) adds the component model's cooperative threading: its `thread.*`
+built-ins become mandatory for runtimes and toolchains that claim 0.3.3 or later. There are no
+WIT syntax or WASI interface changes, and parallel spawning is not included; it also adds an
+experimental HTTP filter world behind an unstable flag. wasm2rs claims neither 0.3.3 nor any 0.3
+runtime support.
 wasm2rs reads and types them and generates the glue's shape, but **has no scheduler yet**: an
 async guest transpiles, it does not run (milestone M1 done, M2 open). Anything that cannot run is
 either refused with an `Unsupported` error that says "WASI 0.3", or generated as code that says
@@ -118,13 +123,18 @@ so (`unimplemented!`/a panic naming the missing runtime). Nothing is silently mi
 
 The `canon` built-ins of the async ABI (`task.*`, `subtask.*`, `waitable-set.*`, `stream.*`,
 `future.*`, `context.*`, ...) are identified and classified by feature (`src/wit/builtin.rs`), but
-not implemented: a core module that imports one (directly or through the linked shim) is an
+not implemented (this includes `thread.*`, which 0.3.3 requires): a core module that imports one (directly or through the linked shim) is an
 `Unsupported` error naming the feature, since a plain `Imports` method would build into a program
 that nothing implements. They are served by M2. The typed async glue (callback entries,
 async-lowered imports) is tested on hand-written components; the `wit-bindgen` 0.63 Rust guest of
 [wasi-p3-spike.md](wasi-p3-spike.md) is read (`wit_exports`) and refused for its built-ins. The `wasm2rs-wasi` host is built on `wasi:io` pollables and streams, so a 0.3 host would
 be a separate surface. M2 (a single-threaded scheduler for the built-ins above, `task.return`
-routing) and M3/M4 are a proposal, not a commitment.
+routing) and M3/M4 are a proposal, not a commitment. Whether to serve `thread.*` is part of the
+#365 scope decision (#523).
+
+Ecosystem versions checked for 0.3.3 (2026-12): Wasmtime 51, wit-bindgen 0.64, wasm-tools 1.264,
+componentize-py 0.26, componentize-js 0.25, jco 1.44. The WASI release train is every two months;
+the next release is expected in 2027-02.
 
 ## Not done yet
 
