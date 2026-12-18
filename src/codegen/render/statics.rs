@@ -6,6 +6,7 @@ use crate::codegen::{
     WASM_PAGE_SIZE, data_include_line, data_static_line,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Bound;
 
 /// The part of an active data segment that is actually copied: `bytes` is the
 /// segment without its leading and trailing zeros, `start` its offset into the
@@ -144,13 +145,15 @@ impl WrittenSpans {
             .range(..end)
             .next_back()
             .is_some_and(|(_, &e)| base < e);
-        let hit_point = base
-            .checked_add(1)
-            .is_some_and(|from| from < end && self.points.range(from..end).next().is_some());
         if base >= end {
             self.points.insert(base);
             return hit_span;
         }
+        let hit_point = self
+            .points
+            .range((Bound::Excluded(base), Bound::Excluded(end)))
+            .next()
+            .is_some();
         let (mut lo, mut hi) = (base, end);
         while let Some((&s, &e)) = self.spans.range(..hi).next_back() {
             if e <= lo {
@@ -195,6 +198,14 @@ mod tests {
         assert!(w.overlap_then_add(15, 15));
         // A later range strictly around an earlier empty one overlaps it.
         assert!(w.overlap_then_add(5, 11));
+    }
+
+    #[test]
+    fn ranges_at_the_top_of_the_address_space() {
+        let mut w = WrittenSpans::default();
+        assert!(!w.overlap_then_add(u64::MAX, u64::MAX));
+        assert!(!w.overlap_then_add(u64::MAX - 5, u64::MAX));
+        assert!(w.overlap_then_add(u64::MAX - 1, u64::MAX - 1));
     }
 
     #[test]
