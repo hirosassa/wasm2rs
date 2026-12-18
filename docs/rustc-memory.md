@@ -285,10 +285,43 @@ component (jco, `--cgu=500`, 13 003 functions, 1.97 M lines) and the Python one 
 - Not covered: a split output (`funcs_per_file`) and a module whose `Instance` has other
   generics are not understood (an error, not wrong code); a stateless module is one crate.
 
+### The top crate (#520)
+
+The top crate (7.4-7.6 GB, 96 s on JS) was not bounded by what the first measurement guessed.
+Experiments on the same `--split-crates=4` crates, JS component, `opt-level=1`, footprint, one
+run each (`-Z time-passes`: 72 of the 96 s are `LLVM_thinlto`):
+
+| top crate | peak | wall |
+|---|---|---|
+| as in #519 (16 codegen units) | 7.47 GB | 96 s |
+| `-C codegen-units=4` / `8` / `64` | 7.63 / - / 7.61 GB | 97 s / - / 96 s |
+| `-Z share-generics=yes` | 7.48 GB | 96 s |
+| `-C lto=off` | 9.53 GB | 56 s |
+| `-C opt-level=0` | 3.77 GB | 9 s |
+
+`-C codegen-units` did nothing because there were only 8 units whatever it said: the instances
+of generic functions of another crate go to a unit per `mod` of that crate, and a part was one
+`mod` of 5-6 thousand functions, so the top crate had four huge units (and the 13 000 forwarders
+of `impl Funcs for Top` in one more). **Each part is now written as `mod cgu_j { .. }` of
+about 25 000 lines (`pub use cgu_j::*;` keeps the paths), and `build.sh` gives the top crate
+`-C codegen-units=64`** (`TOP_OPT`; the default 16 gives the units but holds 8.5 GB, since all
+16 run LLVM at once):
+
+| JS, top crate | peak | wall |
+|---|---|---|
+| parts as one `mod` (#519) | 7.57 GB | 96 s |
+| parts in `mod`s, 16 units | 8.48 GB | 39 s |
+| parts in `mod`s, 64 units | **4.16 GB (-45%)** | **30 s** |
+| (same, 128 / 256 units, first prototype with 300-function `mod`s) | 4.9 / 4.8 GB | 30 s |
+
+The run time is unchanged: JS `fib(27)` / 3 M-iteration loop, median of 5, 345 / 743 ms before and
+346 / 752 ms after. What remains in the top crate is its front end (about 1.1 GB), the MIR it decodes
+(`monomorphization_collector_graph_walk` +1.6 GB) and the LLVM IR of all units (+1.1 GB).
+
 ## What is left (not done here)
 
 - The front end keeps 3.5-4.4 KB per line, so the next gain is fewer lines or fewer MIR locals
   per line, or running the front end for part of the code in another process (crate).
 - JS's 11.7 GB at `opt-level=1` with `--cgu` was 8 GB of front end plus the LLVM of 16 units; the
-  front end in other crates is `--split-crates` above (7.4 GB). What remains is the MIR the top
-  crate decodes and its LLVM.
+  front end in other crates is `--split-crates` above (4.2 GB for the top crate since #520). What
+  remains is the MIR the top crate decodes and the LLVM IR of its units.
