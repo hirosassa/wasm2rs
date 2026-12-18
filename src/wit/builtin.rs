@@ -28,7 +28,8 @@ pub(crate) enum Builtin {
     /// `error-context.*`.
     ErrorContext,
     /// `thread.*`, `backpressure.*` and `thread.yield`: the cooperative-threads and
-    /// scheduling built-ins.
+    /// scheduling built-ins. WASI 0.3.3 requires `thread.*` of runtimes and toolchains that claim
+    /// it; wasm2rs does not serve them yet (#365, #523).
     Scheduling,
 }
 

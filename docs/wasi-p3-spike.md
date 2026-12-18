@@ -102,7 +102,12 @@ callback ABI never suspends there.
 | `wasm-tools` | CLI 1.255.0 validates and prints these components (`--features all`); the 1.263.0 crates wasm2rs uses parse the types (M0 tests build them) |
 | `wasip3` crate | 0.10.0+wasi-0.3.2 on crates.io |
 | `wasm32-wasip3` | Tier 2, first on stable in Rust 1.100.0 (not installable on 1.99.1) |
-| Wasmtime | 46.0.0 and later exist (v51 is in rc); its 0.3.0 support was not tested here |
+| Wasmtime | 46.0.0 and later exist (v51 was in rc when the spike was written; 51 has since been released); its 0.3.0 support was not tested here |
+
+Versions checked for the 0.3.3 follow-up (#523, 2026-12): Wasmtime 51, wit-bindgen 0.64,
+wasm-tools 1.264, componentize-py 0.26, componentize-js 0.25, jco 1.44. These were recorded as
+the current releases, not re-tested against wasm2rs. WASI releases follow a two-month train; the
+next is expected in 2027-02.
 
 ## Recommendations
 
@@ -132,4 +137,10 @@ callback ABI never suspends there.
   the specification (or decoded from this guest) when M2 starts.
 - A guest built for `wasm32-wasip3` with `std` has not been examined; it will also import 0.3 WASI
   interfaces (`wasi:cli`, `wasi:clocks`, ...) as `async`/`stream`/`future` and may differ in shape.
-- `thread.*` (cooperative threads) is not part of 0.3.0 and is not covered.
+- `thread.*` (cooperative threads) was not part of 0.3.0 and this spike does not cover it. WASI
+  0.3.3 (2026-12-08) adopts the Component Model's cooperative threading: its `thread.*` canonical
+  built-ins are required of runtimes and toolchains that claim 0.3.3 or later (no WIT syntax or
+  WASI interface changes; parallel spawning is not included). wasm2rs still refuses a component
+  whose core module imports them, with an `Unsupported` error naming `thread.*` (pinned by
+  `tests/it/component_p3_builtins.rs`). Serving them is part of the scope decision of #365
+  (see #523).
