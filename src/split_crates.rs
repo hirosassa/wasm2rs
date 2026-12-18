@@ -113,7 +113,7 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
     if parts == 0 {
         return Err(fail("the number of crates is 0"));
     }
-    let lines: Vec<&str> = source.split('\n').collect();
+    let lines = split_lines(source)?;
     let find = |from: usize, pred: &dyn Fn(&str) -> bool| {
         lines
             .iter()
@@ -248,82 +248,197 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
         dispatchers.push((h.name, h.params, h.after, item));
     }
 
-    let mut out = Vec::with_capacity(parts + 2);
-    out.push(CrateSource {
-        name: CORE_CRATE.into(),
-        deps: Vec::new(),
-        source: render_core(
-            &CoreText {
-                header: slice(0, hdr_end),
-                inst_struct: slice(hdr_end, impl_line.saturating_sub(1)),
-                impl_attr,
-                items: &core_items,
-                externs: slice(impl_end + 1, first_cgu.saturating_sub(1)),
-                funcs: &funcs,
-                dispatchers: &dispatchers,
-            },
-            generics,
-        ),
-    });
-
     // `parts` runs of functions of about the same number of lines
     let total: usize = funcs.iter().map(|f| f.lines.len()).sum();
     let per = total.div_ceil(parts).max(1);
     let mut part_of = Vec::with_capacity(funcs.len());
-    // one buffer per part: the header, then `mod cgu_j` blocks; `(source, mods opened, lines of the open one)`
-    let mut bodies: Vec<(String, usize, usize)> = (0..parts)
-        .map(|_| {
-            (
-                format!("#![allow(warnings)]\nextern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n"),
-                0,
-                LINES_PER_CGU,
-            )
-        })
-        .collect();
     let mut acc = 0usize;
     for f in &funcs {
-        let k = (acc / per).min(parts - 1);
+        part_of.push((acc / per).min(parts - 1));
         acc += f.lines.len();
-        part_of.push(k);
-        if let Some((text, mods, in_last)) = bodies.get_mut(k) {
-            if *in_last >= LINES_PER_CGU {
-                if *mods > 0 {
-                    text.push_str(&format!("}}\npub use cgu_{}::*;\n", *mods - 1));
-                }
-                text.push_str(&format!("mod cgu_{mods} {{\nuse super::*;\n"));
-                *mods += 1;
-                *in_last = 0;
-            }
-            *in_last += f.lines.len();
-            render_func(f, generics, text)?;
-        }
     }
-    for (k, (mut source, mods, _)) in bodies.into_iter().enumerate() {
-        if mods > 0 {
-            source.push_str(&format!("}}\npub use cgu_{}::*;\n", mods - 1));
-        }
+    // `part_of` never decreases, so each part is one run of `funcs`
+    let mut runs: Vec<&[Func]> = Vec::with_capacity(parts);
+    let mut rest: &[Func] = &funcs;
+    for k in 0..parts {
+        let n = part_of
+            .iter()
+            .skip(funcs.len() - rest.len())
+            .take_while(|&&p| p == k)
+            .count();
+        let (run, tail) = rest.split_at(n);
+        runs.push(run);
+        rest = tail;
+    }
+
+    // the core, the parts and the top crate are independent texts: one thread for each of the
+    // core and the top, and the parts on the workers of `render_parts`
+    let core_text = CoreText {
+        header: slice(0, hdr_end),
+        inst_struct: slice(hdr_end, impl_line.saturating_sub(1)),
+        impl_attr,
+        items: &core_items,
+        externs: slice(impl_end + 1, first_cgu.saturating_sub(1)),
+        funcs: &funcs,
+        dispatchers: &dispatchers,
+    };
+    let (core, part_texts, top) = std::thread::scope(|scope| {
+        let core = scope.spawn(|| render_core(&core_text, generics));
+        let top = scope.spawn(|| {
+            render_top(
+                &funcs,
+                &part_of,
+                &dispatchers,
+                &top_items,
+                slice(tail_start, lines.len()),
+                generics,
+                parts,
+            )
+        });
+        let part_texts = render_parts(&runs, generics);
+        (core.join(), part_texts, top.join())
+    });
+    let panicked = || fail("a render thread panicked");
+    let core = core.map_err(|_| panicked())?;
+    let part_texts = part_texts?;
+    let top = top.map_err(|_| panicked())??;
+
+    let mut out = Vec::with_capacity(parts + 2);
+    out.push(CrateSource {
+        name: CORE_CRATE.into(),
+        deps: Vec::new(),
+        source: core,
+    });
+    for (k, source) in part_texts.into_iter().enumerate() {
         out.push(CrateSource {
             name: part_crate(k),
             deps: vec![CORE_CRATE.to_string()],
             source,
         });
     }
-
     let deps = out.iter().map(|c| c.name.clone()).collect();
     out.push(CrateSource {
         name: TOP_CRATE.into(),
         deps,
-        source: render_top(
-            &funcs,
-            &part_of,
-            &dispatchers,
-            &top_items,
-            slice(tail_start, lines.len()),
-            generics,
-            parts,
-        )?,
+        source: top,
     });
     Ok(out)
+}
+
+/// `source.split('\n')` collected, with the scan spread over the cores: the source is cut at
+/// newlines into one piece per worker, and the pieces' lines are joined in order.
+fn split_lines(source: &str) -> Result<Vec<&str>, TranspileError> {
+    split_lines_in(source, 1 << 20)
+}
+
+/// [`split_lines`] with pieces of at least `min_piece` bytes.
+fn split_lines_in(source: &str, min_piece: usize) -> Result<Vec<&str>, TranspileError> {
+    let jobs = cores().min(source.len() / min_piece.max(1));
+    if jobs <= 1 {
+        return Ok(source.split('\n').collect());
+    }
+    // each cut is just after a newline, so a piece holds whole lines and the empty line the
+    // last one ends with is the first of the next piece
+    let mut pieces: Vec<&str> = Vec::with_capacity(jobs);
+    let mut rest = source;
+    for k in 1..jobs {
+        let want = source.len() / jobs * k;
+        let from = want.saturating_sub(source.len() - rest.len());
+        let cut = rest
+            .get(from..)
+            .and_then(|r| r.find('\n'))
+            .map_or(rest.len(), |at| from + at + 1);
+        let (piece, tail) = rest.split_at(cut);
+        pieces.push(piece);
+        rest = tail;
+    }
+    pieces.push(rest);
+    let split: Vec<Vec<&str>> = map_on_threads(pieces, |p| {
+        p.split_inclusive('\n')
+            .map(|l| l.strip_suffix('\n').unwrap_or(l))
+            .collect()
+    })
+    .into_iter()
+    .map(|w| w.map_err(|_| fail("a line-splitting thread panicked")))
+    .collect::<Result<_, _>>()?;
+    let mut lines = Vec::with_capacity(split.iter().map(Vec::len).sum::<usize>() + 1);
+    lines.extend(split.into_iter().flatten());
+    // `split('\n')` ends with the (possibly empty) text after the last newline
+    if source.ends_with('\n') {
+        lines.push("");
+    }
+    Ok(lines)
+}
+
+/// The text of each part crate. The parts do not depend on each other, so they are rendered on
+/// up to one thread per core.
+fn render_parts(runs: &[&[Func]], g: &Generics) -> Result<Vec<String>, TranspileError> {
+    let jobs = cores().min(runs.len());
+    if jobs <= 1 {
+        return runs.iter().map(|run| render_part(run, g)).collect();
+    }
+    // the parts differ in cost, so each worker takes the next unrendered one
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, Result<String, TranspileError>)> = Vec::with_capacity(runs.len());
+    for mine in map_on_threads(0..jobs, |_| {
+        let mut mine = Vec::new();
+        loop {
+            let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(run) = runs.get(k) else { break };
+            mine.push((k, render_part(run, g)));
+        }
+        mine
+    }) {
+        match mine {
+            Ok(mine) => done.extend(mine),
+            Err(_) => done.push((usize::MAX, Err(fail("a part worker panicked")))),
+        }
+    }
+    done.sort_by_key(|(k, _)| *k);
+    done.into_iter().map(|(_, text)| text).collect()
+}
+
+/// The number of threads worth running at once.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// `f` of each item, each on its own scoped thread, in the order of `items`.
+fn map_on_threads<T: Send, R: Send>(
+    items: impl IntoIterator<Item = T>,
+    f: impl Fn(T) -> R + Sync,
+) -> Vec<std::thread::Result<R>> {
+    let f = &f;
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = items
+            .into_iter()
+            .map(|item| scope.spawn(move || f(item)))
+            .collect();
+        workers.into_iter().map(|w| w.join()).collect()
+    })
+}
+
+/// One part crate: the header, then `mod cgu_j` blocks of about `LINES_PER_CGU` lines.
+fn render_part(funcs: &[Func], g: &Generics) -> Result<String, TranspileError> {
+    let mut text =
+        format!("#![allow(warnings)]\nextern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n");
+    let (mut mods, mut in_last) = (0usize, LINES_PER_CGU);
+    for f in funcs {
+        if in_last >= LINES_PER_CGU {
+            if mods > 0 {
+                text.push_str(&format!("}}\npub use cgu_{}::*;\n", mods - 1));
+            }
+            text.push_str(&format!("mod cgu_{mods} {{\nuse super::*;\n"));
+            mods += 1;
+            in_last = 0;
+        }
+        in_last += f.lines.len();
+        render_func(f, g, &mut text)?;
+    }
+    if mods > 0 {
+        text.push_str(&format!("}}\npub use cgu_{}::*;\n", mods - 1));
+    }
+    Ok(text)
 }
 
 /// The name of the crate of part `k`.
@@ -656,27 +771,13 @@ fn params_of_keep_mut(params: &str) -> String {
     }
 }
 
-fn render_top(
+/// The `Funcs` methods of `Top`, one line per function, built on up to one thread per core.
+fn render_top_funcs(
     funcs: &[Func],
     part_of: &[usize],
-    dispatchers: &[Dispatcher],
-    top_items: &[&Item],
-    tail: &[&str],
     g: &Generics,
-    parts: usize,
 ) -> Result<String, TranspileError> {
-    let mut s = String::from("#![allow(warnings)]\n");
-    s.push_str(&format!(
-        "extern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n"
-    ));
-    for k in 0..parts {
-        s.push_str(&format!("extern crate {};\n", part_crate(k)));
-    }
-    let funcs_trait = format!("Funcs{}", g.args);
-    let qual = format!("<Top as {funcs_trait}>::");
-    s.push_str("pub struct Top;\n");
-    s.push_str(&format!("impl{} {funcs_trait} for Top {{\n", g.full));
-    for (f, k) in funcs.iter().zip(part_of) {
+    let line = |f: &Func, k: usize, s: &mut String| {
         let args = args_of(f.params);
         s.push_str(&format!(
             "    #[inline] fn {}(__inst: &mut Instance{}{}){} {{ {}::{}::<{}Top>(__inst{args}) }}\n",
@@ -684,11 +785,71 @@ fn render_top(
             g.args,
             params_of(f.params),
             f.ret,
-            part_crate(*k),
+            part_crate(k),
             f.name,
             if g.args.is_empty() { "" } else { "H, " },
         ));
+    };
+    let jobs = cores().min(funcs.len() / 4096);
+    let chunk = funcs.len().div_ceil(jobs.max(1)).max(1);
+    let chunks = funcs.chunks(chunk).zip(part_of.chunks(chunk));
+    let texts: Vec<String> = map_on_threads(chunks, |(fs, ks)| {
+        let mut s = String::new();
+        for (f, k) in fs.iter().zip(ks) {
+            line(f, *k, &mut s);
+        }
+        s
+    })
+    .into_iter()
+    .map(|w| w.map_err(|_| fail("a `Funcs` rendering thread panicked")))
+    .collect::<Result<_, _>>()?;
+    Ok(texts.concat())
+}
+
+/// The signatures of the methods that need the functions, and their bodies as `Api` implements
+/// them for `Instance`.
+fn render_api(top_items: &[&Item], qual: &str) -> Result<(String, String), TranspileError> {
+    let mut sigs = String::new();
+    let mut bodies = String::new();
+    for item in top_items
+        .iter()
+        .filter(|i| !i.name.starts_with("call_ref_t"))
+    {
+        let fi = item
+            .lines
+            .iter()
+            .position(|l| l.contains("fn "))
+            .ok_or_else(|| fail("a method without a `fn` line"))?;
+        let fn_line = item.lines.get(fi).copied().unwrap_or_default();
+        let sig = fn_line
+            .trim_start()
+            .trim_start_matches("pub ")
+            .split(" {")
+            .next()
+            .unwrap_or_default();
+        sigs.push_str(&format!("    {sig};\n"));
+        let mut text = String::new();
+        for (n, l) in item.lines.iter().enumerate() {
+            if n == fi {
+                text.push_str("    ");
+                text.push_str(fn_line.trim_start().trim_start_matches("pub "));
+            } else {
+                text.push_str(l);
+            }
+            text.push('\n');
+        }
+        bodies.push_str(&via_funcs(&text, "self", qual));
     }
+    Ok((sigs, bodies))
+}
+
+/// The dispatchers (`call_ref_tN`) as methods of `Top`.
+fn render_dispatchers(
+    dispatchers: &[Dispatcher],
+    g: &Generics,
+    qual: &str,
+) -> Result<String, TranspileError> {
+    let mut s = String::new();
     for (name, params, after, item) in dispatchers {
         let ret = after.trim_end().trim_end_matches('{').trim_end();
         let fi = item
@@ -709,42 +870,46 @@ fn render_top(
             via_funcs(
                 &sub_self(&replace_word(&inner, "self", "__inst"), g),
                 "__inst",
-                &qual
+                qual
             )
         ));
     }
+    Ok(s)
+}
+
+fn render_top(
+    funcs: &[Func],
+    part_of: &[usize],
+    dispatchers: &[Dispatcher],
+    top_items: &[&Item],
+    tail: &[&str],
+    g: &Generics,
+    parts: usize,
+) -> Result<String, TranspileError> {
+    let mut s = String::from("#![allow(warnings)]\n");
+    s.push_str(&format!(
+        "extern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n"
+    ));
+    for k in 0..parts {
+        s.push_str(&format!("extern crate {};\n", part_crate(k)));
+    }
+    let funcs_trait = format!("Funcs{}", g.args);
+    let qual = format!("<Top as {funcs_trait}>::");
+    s.push_str("pub struct Top;\n");
+    s.push_str(&format!("impl{} {funcs_trait} for Top {{\n", g.full));
+    // the three texts are independent: the methods of `Funcs`, the dispatchers, and `Api`
+    let (funcs_text, dispatchers_text, api) = std::thread::scope(|scope| {
+        let funcs_text = scope.spawn(|| render_top_funcs(funcs, part_of, g));
+        let api = scope.spawn(|| render_api(top_items, &qual));
+        let dispatchers_text = render_dispatchers(dispatchers, g, &qual);
+        (funcs_text.join(), dispatchers_text, api.join())
+    });
+    let panicked = || fail("a render thread panicked");
+    s.push_str(&funcs_text.map_err(|_| panicked())??);
+    s.push_str(&dispatchers_text?);
     s.push_str("}\n");
 
-    // the methods that need the functions: `Api`, implemented for `Instance`
-    let mut sigs = String::new();
-    let mut bodies = String::new();
-    for item in top_items
-        .iter()
-        .filter(|i| !i.name.starts_with("call_ref_t"))
-    {
-        let fi = item
-            .lines
-            .iter()
-            .position(|l| l.contains("fn "))
-            .ok_or_else(|| fail("a method without a `fn` line"))?;
-        let fn_line = item.lines.get(fi).copied().unwrap_or_default();
-        let sig = fn_line
-            .trim_start()
-            .trim_start_matches("pub ")
-            .split(" {")
-            .next()
-            .unwrap_or_default();
-        sigs.push_str(&format!("    {sig};\n"));
-        for (n, l) in item.lines.iter().enumerate() {
-            let text = if n == fi {
-                format!("    {}", fn_line.trim_start().trim_start_matches("pub "))
-            } else {
-                (*l).to_string()
-            };
-            bodies.push_str(&via_funcs(&text, "self", &qual));
-            bodies.push('\n');
-        }
-    }
+    let (sigs, bodies) = api.map_err(|_| panicked())??;
     s.push_str(&format!("pub trait Api{}: Sized {{\n{sigs}}}\n", g.full));
     s.push_str(&format!(
         "impl{} Api{} for Instance{} {{\n{bodies}}}\n",
@@ -837,4 +1002,32 @@ fn via_funcs(text: &str, recv: &str, qual: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_lines_matches_split_for_every_piece_size() {
+        for source in [
+            "",
+            "\n",
+            "a",
+            "a\n",
+            "a\n\n\nb",
+            "one\ntwo\nthree\n",
+            "no newline at all, but a long run of text",
+            "\n\n\n\n",
+        ] {
+            let want: Vec<&str> = source.split('\n').collect();
+            for min_piece in 1..=8 {
+                assert_eq!(
+                    split_lines_in(source, min_piece).unwrap(),
+                    want,
+                    "{source:?} in pieces of {min_piece}"
+                );
+            }
+        }
+    }
 }
