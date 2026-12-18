@@ -5,7 +5,7 @@ use crate::codegen::{
     DATA_FILE_MIN_BYTES, DataFiles, DataSegment, ElemSegment, ModuleCtx, ModuleParts, SegOffset,
     WASM_PAGE_SIZE, data_include_line, data_static_line,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The part of an active data segment that is actually copied: `bytes` is the
 /// segment without its leading and trailing zeros, `start` its offset into the
@@ -30,7 +30,7 @@ pub(super) fn trimmed_data<'a>(
     ctx: &ModuleCtx<'_>,
     layout: &Layout,
 ) -> Vec<Option<TrimmedData<'a>>> {
-    let mut written: Vec<(u32, u64, u64)> = Vec::new();
+    let mut written: HashMap<u32, WrittenSpans> = HashMap::new();
     let mut unknown: HashSet<u32> = HashSet::new();
     let host_owned = layout.mem_imported || ctx.memory.shared;
     parts
@@ -47,9 +47,9 @@ pub(super) fn trimmed_data<'a>(
             let len = u64::try_from(seg.bytes.len()).ok()?;
             let end = base.checked_add(len)?;
             let overlaps = written
-                .iter()
-                .any(|&(m, s, e)| m == seg.mem_index && s < end && base < e);
-            written.push((seg.mem_index, base, end));
+                .entry(seg.mem_index)
+                .or_default()
+                .overlap_then_add(base, end);
             let mem = parts.memories.get(usize::try_from(seg.mem_index).ok()?)?;
             let buffer = mem.min_pages.checked_mul(WASM_PAGE_SIZE)?;
             if host_owned
@@ -118,4 +118,106 @@ pub(super) fn segment_statics(
         }
     }
     lines
+}
+
+/// The byte ranges earlier data segments of one memory have written, answering "does this range
+/// overlap any of them" in `O(log n)`: a module can carry tens of thousands of segments, and
+/// scanning every earlier one per segment is quadratic.
+///
+/// Overlap is the strict `s < end && base < e` test, so a range that only touches another is not
+/// an overlap and an empty range overlaps what strictly contains its point.
+#[derive(Default)]
+struct WrittenSpans {
+    /// Non-empty ranges, start to end. A new range that overlaps some is merged into them, so
+    /// the map stays sorted and disjoint and the ends grow with the starts.
+    spans: BTreeMap<u64, u64>,
+    /// Empty ranges (a zero-length segment), which `spans` cannot hold.
+    points: BTreeSet<u64>,
+}
+
+impl WrittenSpans {
+    /// Whether `base..end` overlaps a range added before, then records it.
+    fn overlap_then_add(&mut self, base: u64, end: u64) -> bool {
+        // Overlapping spans start before `end`, and the last of those ends the latest.
+        let hit_span = self
+            .spans
+            .range(..end)
+            .next_back()
+            .is_some_and(|(_, &e)| base < e);
+        let hit_point = base
+            .checked_add(1)
+            .is_some_and(|from| from < end && self.points.range(from..end).next().is_some());
+        if base >= end {
+            self.points.insert(base);
+            return hit_span;
+        }
+        let (mut lo, mut hi) = (base, end);
+        while let Some((&s, &e)) = self.spans.range(..hi).next_back() {
+            if e <= lo {
+                break;
+            }
+            self.spans.remove(&s);
+            lo = lo.min(s);
+            hi = hi.max(e);
+        }
+        self.spans.insert(lo, hi);
+        hit_span || hit_point
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The quadratic scan this replaced, as the oracle.
+    fn naive(written: &mut Vec<(u64, u64)>, base: u64, end: u64) -> bool {
+        let hit = written.iter().any(|&(s, e)| s < end && base < e);
+        written.push((base, end));
+        hit
+    }
+
+    #[test]
+    fn touching_ranges_do_not_overlap_but_nested_ones_do() {
+        let mut w = WrittenSpans::default();
+        assert!(!w.overlap_then_add(10, 20));
+        assert!(!w.overlap_then_add(20, 30));
+        assert!(!w.overlap_then_add(0, 10));
+        assert!(w.overlap_then_add(19, 21));
+        assert!(w.overlap_then_add(5, 6));
+    }
+
+    #[test]
+    fn an_empty_range_overlaps_only_what_strictly_contains_it() {
+        let mut w = WrittenSpans::default();
+        assert!(!w.overlap_then_add(10, 20));
+        assert!(!w.overlap_then_add(10, 10));
+        assert!(!w.overlap_then_add(20, 20));
+        assert!(w.overlap_then_add(15, 15));
+        // A later range strictly around an earlier empty one overlaps it.
+        assert!(w.overlap_then_add(5, 11));
+    }
+
+    #[test]
+    fn agrees_with_the_linear_scan_on_many_ranges() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        for _ in 0..200 {
+            let (mut fast, mut slow) = (WrittenSpans::default(), Vec::new());
+            for step in 0..60 {
+                let base = next(80);
+                // About a fifth are empty, the rest short.
+                let end = base + if next(5) == 0 { 0 } else { next(12) };
+                assert_eq!(
+                    fast.overlap_then_add(base, end),
+                    naive(&mut slow, base, end),
+                    "step {step}: {base}..{end} after {slow:?}"
+                );
+            }
+        }
+    }
 }
