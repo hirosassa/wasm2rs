@@ -1,6 +1,7 @@
 use super::*;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use wasmparser::{FunctionBody, Operator, ValType};
 
@@ -457,7 +458,7 @@ pub(crate) fn build_ctx<'a>(
     // The thread-shareable backend supports only a single defined shared memory
     // (index 0). More than one memory where any is shared is out of scope.
     if memories.len() > 1 && memories.iter().any(|m| m.shared) {
-        return Err(TranspileError::Unsupported(
+        return Err(TranspileError::unsupported(
             "shared memory with multiple memories".into(),
         ));
     }
@@ -470,12 +471,12 @@ pub(crate) fn build_ctx<'a>(
             .iter()
             .any(|im| im.wasi.is_some_and(WasiFn::needs_memory))
     {
-        return Err(TranspileError::Unsupported(
+        return Err(TranspileError::unsupported(
             "native WASI memory access without a linear memory".into(),
         ));
     }
     if parts.opts.profile_funcs && parts.opts.hot_funcs.is_some() {
-        return Err(TranspileError::Unsupported(
+        return Err(TranspileError::unsupported(
             "profile_funcs and hot_funcs cannot be combined: collect the profile first, then \
              transpile again with the list"
                 .into(),
@@ -488,12 +489,12 @@ pub(crate) fn build_ctx<'a>(
         .any(|im| im.wasi == Some(WasiFn::ThreadSpawn))
     {
         if !memory_shared {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "wasi::thread-spawn requires a shared memory".into(),
             ));
         }
         if !parts.exports.iter().any(|e| e.name == "wasi_thread_start") {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "wasi::thread-spawn requires an exported wasi_thread_start".into(),
             ));
         }
@@ -506,12 +507,12 @@ pub(crate) fn build_ctx<'a>(
         .any(|im| im.wasi == Some(WasiFn::PthreadCreateJs))
     {
         if !memory_shared {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "env.__pthread_create_js requires a shared memory".into(),
             ));
         }
         if table.is_none_or(|t| t.imported) {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "env.__pthread_create_js requires a module-defined table".into(),
             ));
         }
@@ -549,8 +550,13 @@ pub(crate) fn build_ctx<'a>(
     // misuse (suspending outside any continuation). Surface it cleanly.
     for f in &can_suspend {
         if step_set.binary_search(f).is_err() {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "function can suspend but is not reachable as a continuation".into(),
+            )
+            .in_func(
+                usize::try_from(*f).map_err(|_| {
+                    TranspileError::Internal("function index out of range".to_string())
+                })?,
             ));
         }
     }
@@ -1325,11 +1331,15 @@ fn render_function_into(
     if is_step {
         func.cont_step = true;
         let wrap = branches_to_label || facts.has_return || facts.has_tail_call;
-        return func.emit_cont_step(index, input.params, input.body, wrap, line_prefix, out);
+        let at = Rc::clone(&func.op_offset);
+        return func
+            .emit_cont_step(index, input.params, input.body, wrap, line_prefix, out)
+            .map_err(|e| locate(e, at.get()));
     }
     func.tc_enabled = ctx.has_tc_variant(index);
     let first_pass = crate::timing::Span::start();
-    func.run(input.body, branches_to_label)?;
+    func.run(input.body, branches_to_label)
+        .map_err(|e| locate(e, func.op_offset.get()))?;
     // A flattened body is a `loop { match pc }` (possibly split over sibling part
     // functions) that cannot reach the `__tc` slot, so such a function regenerates
     // with plain tail calls and only gets a forwarder `_tc` entry.
@@ -1344,7 +1354,8 @@ fn render_function_into(
             mutated,
             referenced,
         )?;
-        func.run(input.body, branches_to_label)?;
+        func.run(input.body, branches_to_label)
+            .map_err(|e| locate(e, func.op_offset.get()))?;
     }
     func.finish(index, input.params, input.results, line_prefix, out)
 }
@@ -1456,6 +1467,14 @@ fn index_descendants(type_kinds: &[CompositeKind], supers: &[Option<u32>]) -> Ve
         }
     }
     index
+}
+
+/// Pins an `Unsupported` rejection to the operator lowering stopped at.
+fn locate(err: TranspileError, offset: Option<u64>) -> TranspileError {
+    match offset {
+        Some(o) => err.at_offset(o),
+        None => err,
+    }
 }
 
 #[cfg(test)]

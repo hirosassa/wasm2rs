@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use wasmparser::{FunctionBody, Operator, ValType};
 
@@ -222,6 +224,8 @@ pub(super) struct FuncGen<'a> {
     pub(super) entry_arm_charged: bool,
     /// Function-level constructs closed so far, for `EntryArm::After`.
     pub(super) leading_constructs: u32,
+    /// Byte offset of the operator being lowered, to locate an `Unsupported` rejection.
+    pub(super) op_offset: Rc<Cell<Option<u64>>>,
 }
 
 impl<'a> FuncGen<'a> {
@@ -320,6 +324,7 @@ impl<'a> FuncGen<'a> {
             entry_arm: None,
             entry_arm_charged: false,
             leading_constructs: 0,
+            op_offset: Rc::default(),
         })
     }
 
@@ -343,8 +348,10 @@ impl<'a> FuncGen<'a> {
             };
             self.push_frame_typed(kind, &[], &results, None)?;
         }
-        for op in body.get_operators_reader()? {
-            self.emit_op(op?)?;
+        for item in body.get_operators_reader()?.into_iter_with_offsets() {
+            let (op, offset) = item?;
+            self.op_offset.set(Some(offset));
+            self.emit_op(op)?;
         }
         if wrap {
             self.end_function()?;
@@ -959,7 +966,7 @@ impl<'a> FuncGen<'a> {
         if let Some((width, memarg)) = classify::atomic_cmpxchg_kind(&op) {
             return self.atomic_cmpxchg(width, memarg);
         }
-        Err(TranspileError::Unsupported(format!("operator {op:?}")))
+        Err(TranspileError::unsupported(format!("operator {op:?}")))
     }
 
     /// Skip an operator that appears in unreachable code, tracking region

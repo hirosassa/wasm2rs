@@ -451,9 +451,9 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
     // arm clears `last_ref_func`.
     let mut last_ref_func: Option<u32> = None;
     let mut label_branch = FunctionLabelBranch::default();
-    for op in input.body.get_operators_reader()? {
-        let op = op?;
-        label_branch.observe(&op)?;
+    for item in input.body.get_operators_reader()?.into_iter_with_offsets() {
+        let (op, offset) = item?;
+        label_branch.observe(&op).map_err(|e| e.at_offset(offset))?;
         scan.entry_arm.observe(&op);
         scan.entry_sink.observe(&op);
         scan.has_return |= matches!(op, Operator::Return);
@@ -698,7 +698,7 @@ pub(crate) fn step_functions(
             }
         }
         if checkpoint.contains_key(&cur) {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "recursive continuation call chain: a cross-call checkpoint that \
                  loops back would nest frames without bound"
                     .into(),
@@ -756,25 +756,29 @@ pub(crate) fn reject_dual_use_continuations(
         // A `ref.func` awaiting its consumer; legitimate only when the very next
         // operator is the `cont.new` that turns it into a continuation handle.
         let mut pending_ref_func: Option<u32> = None;
-        for op in input.body.get_operators_reader()? {
-            let op = op?;
+        for item in input.body.get_operators_reader()?.into_iter_with_offsets() {
+            let (op, offset) = item.map_err(TranspileError::from)?;
             if let Some(f) = pending_ref_func.take()
                 && is_step(f)
                 && !matches!(op, Operator::ContNew { .. })
             {
-                return Err(TranspileError::Unsupported(
+                return Err(TranspileError::unsupported(
                     "continuation step function used as a plain funcref".into(),
-                ));
+                )
+                .at_offset(offset)
+                .in_func(n_imports + i));
             }
             match op {
                 Operator::RefFunc { function_index } => pending_ref_func = Some(function_index),
                 Operator::Call { function_index } | Operator::ReturnCall { function_index }
                     if is_step(function_index) && !container_is_step =>
                 {
-                    return Err(TranspileError::Unsupported(
+                    return Err(TranspileError::unsupported(
                         "continuation step function is called directly outside a continuation"
                             .into(),
-                    ));
+                    )
+                    .at_offset(offset)
+                    .in_func(n_imports + i));
                 }
                 _ => {}
             }
@@ -782,13 +786,13 @@ pub(crate) fn reject_dual_use_continuations(
     }
     // A global initialiser or export names the function as a plain funcref too.
     if named_elsewhere.into_iter().any(is_step) {
-        return Err(TranspileError::Unsupported(
+        return Err(TranspileError::unsupported(
             "continuation step function is exported or used in a global initialiser".into(),
         ));
     }
     for seg in elements {
         if seg.funcs.iter().any(|f| is_step(*f)) {
-            return Err(TranspileError::Unsupported(
+            return Err(TranspileError::unsupported(
                 "continuation step function appears in an element segment".into(),
             ));
         }
@@ -825,7 +829,7 @@ pub(crate) fn rust_type(
         // A v128 is a 128-bit value; it is held as a `u128` and lane operations
         // reinterpret its bits (little-endian) into the relevant lane type.
         ValType::V128 => Ok("u128"),
-        other => Err(TranspileError::Unsupported(format!("value type {other:?}"))),
+        other => Err(TranspileError::unsupported(format!("value type {other:?}"))),
     }
 }
 /// Whether `ty` is a reference lowered to a `u32` handle (`funcref`, `externref`,
@@ -923,7 +927,7 @@ pub(crate) fn unsigned_type(ty: ValType) -> Result<&'static str, TranspileError>
     match ty {
         ValType::I32 => Ok("u32"),
         ValType::I64 => Ok("u64"),
-        other => Err(TranspileError::Unsupported(format!(
+        other => Err(TranspileError::unsupported(format!(
             "unsigned operation on {other:?}"
         ))),
     }

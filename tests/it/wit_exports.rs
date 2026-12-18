@@ -40,7 +40,7 @@ fn encoded(wit: &str, core: &str) -> Vec<u8> {
 
 fn exports_of(wat: &str) -> Result<Vec<wasm2rs::WitExport>, wasm2rs::TranspileError> {
     let component =
-        wat::parse_str(wat).map_err(|e| wasm2rs::TranspileError::Unsupported(e.to_string()));
+        wat::parse_str(wat).map_err(|e| wasm2rs::TranspileError::unsupported(e.to_string()));
     wit_exports(&component?)
 }
 

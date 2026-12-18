@@ -33,7 +33,7 @@ fn elem_slot(slot: u64) -> u64 {
 fn page_bytes(pages: u64) -> Result<u64, TranspileError> {
     pages
         .checked_mul(WASM_PAGE_SIZE)
-        .ok_or_else(|| TranspileError::Unsupported("memory too large".into()))
+        .ok_or_else(|| TranspileError::unsupported("memory too large".into()))
 }
 
 /// The opening and closing lines of the `Self { .. }` literal: bound to a mutable
@@ -458,7 +458,7 @@ impl<'a> CtorPlan<'a> {
             .parts
             .memories
             .first()
-            .ok_or_else(|| TranspileError::Unsupported("shared memory missing".into()))?;
+            .ok_or_else(|| TranspileError::unsupported("shared memory missing".into()))?;
         let bytes = page_bytes(mem0.min_pages)?;
 
         if mem0.imported {

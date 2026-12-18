@@ -35,7 +35,7 @@ impl Budget {
 
     pub(crate) fn spend(&mut self) -> Result<(), TranspileError> {
         self.0 = self.0.checked_sub(1).ok_or_else(|| {
-            TranspileError::Unsupported(format!(
+            TranspileError::unsupported(format!(
                 "type too large (it expands to more than {NODE_BUDGET} type nodes)"
             ))
         })?;

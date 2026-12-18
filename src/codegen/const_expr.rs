@@ -64,14 +64,14 @@ fn eval_int_const_expr(
             Operator::I64Mul => binary_i64(&mut stack, u64::wrapping_mul)?,
             Operator::GlobalGet { global_index } => {
                 let value = globals.get(global_index).ok_or_else(|| {
-                    TranspileError::Unsupported(format!(
+                    TranspileError::unsupported(format!(
                         "{what}: global.get of an imported, mutable or non-integer global"
                     ))
                 })?;
                 stack.push(value);
             }
             Operator::End => {}
-            other => return Err(TranspileError::Unsupported(format!("{what}: {other:?}"))),
+            other => return Err(TranspileError::unsupported(format!("{what}: {other:?}"))),
         }
     }
     single_result(stack, what)
@@ -84,18 +84,18 @@ fn eval_int_const_expr(
 fn single_result<T>(mut stack: Vec<T>, what: &str) -> Result<T, TranspileError> {
     let value = stack
         .pop()
-        .ok_or_else(|| TranspileError::Unsupported(format!("empty {what}")))?;
+        .ok_or_else(|| TranspileError::unsupported(format!("empty {what}")))?;
     if stack.is_empty() {
         Ok(value)
     } else {
-        Err(TranspileError::Unsupported(format!(
+        Err(TranspileError::unsupported(format!(
             "{what}: leftover operand on the stack"
         )))
     }
 }
 
 fn operand_mismatch(expected: &str) -> TranspileError {
-    TranspileError::Unsupported(format!(
+    TranspileError::unsupported(format!(
         "constant expression: operand type mismatch (expected two {expected} operands)"
     ))
 }
@@ -131,7 +131,7 @@ pub(crate) fn const_expr_u32(
 ) -> Result<u32, TranspileError> {
     match eval_int_const_expr(expr, "element offset", globals)? {
         ConstInt::I32(v) => Ok(v),
-        ConstInt::I64(_) => Err(TranspileError::Unsupported(
+        ConstInt::I64(_) => Err(TranspileError::unsupported(
             "element offset: an i64 offset".into(),
         )),
     }
@@ -220,14 +220,14 @@ pub(crate) fn const_expr_to_rust(
                         .map(|g| format!("({})", g.init)),
                 };
                 stack.push(constant.ok_or_else(|| {
-                    TranspileError::Unsupported(
+                    TranspileError::unsupported(
                         "global.get of a mutable or later global in a constant expression".into(),
                     )
                 })?);
             }
             Operator::End => {}
             other => {
-                return Err(TranspileError::Unsupported(format!(
+                return Err(TranspileError::unsupported(format!(
                     "global initializer: {other:?}"
                 )));
             }
@@ -298,7 +298,7 @@ mod tests {
     )]
     fn unsupported_msg(err: TranspileError) -> String {
         match err {
-            TranspileError::Unsupported(m) => m,
+            TranspileError::Unsupported(info) => info.feature,
             other => panic!("expected Unsupported, got {other:?}"),
         }
     }

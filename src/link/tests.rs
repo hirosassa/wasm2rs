@@ -86,9 +86,23 @@ fn run_source(test: &str, generated: &str, main_body: &str) {
     );
 }
 
+/// A rejection raised by the linker is module-level: it names no function and no offset.
+fn link_error_location(
+    wasms: &[Vec<u8>],
+    sources: Vec<ImportSources>,
+) -> (Option<usize>, Option<u64>) {
+    match linked_source(wasms, sources) {
+        Err(TranspileError::Unsupported(info)) => (info.func_idx, info.offset),
+        other => panic!(
+            "expected an Unsupported link error, got {:?}",
+            other.map(|_| ())
+        ),
+    }
+}
+
 fn link_error(wasms: &[Vec<u8>], sources: Vec<ImportSources>) -> String {
     match linked_source(wasms, sources) {
-        Err(TranspileError::Unsupported(what)) => what,
+        Err(TranspileError::Unsupported(info)) => info.feature,
         Err(other) => panic!("expected Unsupported, got {other}"),
         Ok(_) => panic!("expected the link to fail"),
     }
@@ -871,4 +885,17 @@ fn an_appended_module_with_gc_types_tags_or_runtime_offsets_is_refused() {
         );
         assert!(got.contains(what), "{got}");
     }
+}
+
+#[test]
+fn a_link_rejection_carries_no_location() {
+    // The linker rewrites the appended bodies, so a rejection there has no offset in any input
+    // file to point at, and it is raised outside the per-function codegen that adds the index.
+    let main = r#"(module (func (export "f")))"#;
+    let tail = r#"(module (func $f return_call $f))"#;
+    let location = link_error_location(
+        &[wasm(main), wasm(tail)],
+        vec![ImportSources::default(), ImportSources::default()],
+    );
+    assert_eq!(location, (None, None));
 }

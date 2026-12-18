@@ -64,8 +64,9 @@ pub use wit::{
 pub enum TranspileError {
     /// The wasm binary could not be parsed, or failed validation.
     Parse(wasmparser::BinaryReaderError),
-    /// The module used a feature that is not supported yet.
-    Unsupported(String),
+    /// The module used a feature that is not supported yet; see
+    /// [`UnsupportedInfo`] for where.
+    Unsupported(UnsupportedInfo),
     /// The options passed to the transpiler contradict each other, or the
     /// module (for example `entry_exports` naming a missing export).
     InvalidOptions(String),
@@ -90,17 +91,82 @@ impl std::fmt::Display for TranspileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Parse(e) => write!(f, "failed to parse wasm: {e}"),
-            Self::Unsupported(what) => write!(f, "unsupported: {what}"),
+            Self::Unsupported(info) => info.fmt_with(f, true),
             Self::InvalidOptions(what) => write!(f, "invalid options: {what}"),
             Self::InvalidInput(what) => write!(f, "invalid input: {what}"),
             Self::Internal(what) => write!(f, "internal error: {what}"),
-            Self::InFunction { index, source } => write!(f, "in function {index}: {source}"),
+            Self::InFunction { index, source } => {
+                write!(f, "in function {index}: ")?;
+                match &**source {
+                    // The prefix already names the function.
+                    Self::Unsupported(info) if info.func_idx == Some(*index) => {
+                        info.fmt_with(f, false)
+                    }
+                    other => write!(f, "{other}"),
+                }
+            }
             Self::StackUnderflow => write!(f, "operand stack underflow"),
         }
     }
 }
 
+/// Where and why a module was rejected as [`TranspileError::Unsupported`].
+///
+/// The location is filled in as far as the rejecting code knows it: a rejection
+/// raised inside a function body carries that function's index in the module's
+/// function index space (imports included) and the byte offset of the offending
+/// operator in the wasm binary; module-level rejections carry neither.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsupportedInfo {
+    /// The unsupported feature, proposal or operator, in words.
+    pub feature: String,
+    /// The function being transpiled, if the rejection came from a function.
+    pub func_idx: Option<usize>,
+    /// The byte offset in the wasm binary, if known.
+    pub offset: Option<u64>,
+}
+
+impl UnsupportedInfo {
+    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, with_func: bool) -> std::fmt::Result {
+        write!(f, "unsupported: {}", self.feature)?;
+        match (self.func_idx.filter(|_| with_func), self.offset) {
+            (Some(i), Some(o)) => write!(f, " (function {i}, wasm offset {o:#x})"),
+            (Some(i), None) => write!(f, " (function {i})"),
+            (None, Some(o)) => write!(f, " (wasm offset {o:#x})"),
+            (None, None) => Ok(()),
+        }
+    }
+}
+
 impl TranspileError {
+    /// An [`Unsupported`](Self::Unsupported) rejection of `feature` with no location yet.
+    pub fn unsupported(feature: String) -> Self {
+        Self::Unsupported(UnsupportedInfo {
+            feature,
+            func_idx: None,
+            offset: None,
+        })
+    }
+
+    /// Records the wasm byte offset on an [`Unsupported`](Self::Unsupported) error
+    /// that has none yet; other errors pass through unchanged.
+    #[must_use]
+    pub(crate) fn at_offset(mut self, offset: u64) -> Self {
+        if let Self::Unsupported(info) = &mut self {
+            info.offset.get_or_insert(offset);
+        }
+        self
+    }
+
+    /// Records the function on an [`Unsupported`](Self::Unsupported) error that has none yet.
+    #[must_use]
+    pub(crate) fn in_func(mut self, index: usize) -> Self {
+        if let Self::Unsupported(info) = &mut self {
+            info.func_idx.get_or_insert(index);
+        }
+        self
+    }
+
     /// The underlying error, with any [`InFunction`](Self::InFunction) context removed.
     pub fn root(&self) -> &TranspileError {
         match self {
@@ -1036,6 +1102,68 @@ fn generate_from_ir<R>(
 mod error_tests {
     use super::*;
     use std::error::Error;
+
+    fn unsupported(func_idx: Option<usize>, offset: Option<u64>) -> TranspileError {
+        TranspileError::Unsupported(UnsupportedInfo {
+            feature: "thing".to_string(),
+            func_idx,
+            offset,
+        })
+    }
+
+    #[test]
+    fn unsupported_display_appends_whatever_location_is_known() {
+        let shown = |f, o| unsupported(f, o).to_string();
+        assert_eq!(shown(None, None), "unsupported: thing");
+        assert_eq!(shown(Some(3), None), "unsupported: thing (function 3)");
+        assert_eq!(
+            shown(None, Some(0x1a)),
+            "unsupported: thing (wasm offset 0x1a)"
+        );
+        assert_eq!(
+            shown(Some(3), Some(0x1a)),
+            "unsupported: thing (function 3, wasm offset 0x1a)"
+        );
+    }
+
+    #[test]
+    fn in_function_does_not_repeat_its_own_index() {
+        let wrap = |index, inner| TranspileError::InFunction {
+            index,
+            source: Box::new(inner),
+        };
+        assert_eq!(
+            wrap(3, unsupported(Some(3), Some(0x1a))).to_string(),
+            "in function 3: unsupported: thing (wasm offset 0x1a)"
+        );
+        // A different index in the inner error is information the prefix lacks.
+        assert_eq!(
+            wrap(4, unsupported(Some(3), None)).to_string(),
+            "in function 4: unsupported: thing (function 3)"
+        );
+        assert_eq!(
+            wrap(4, TranspileError::StackUnderflow).to_string(),
+            "in function 4: operand stack underflow"
+        );
+    }
+
+    #[test]
+    fn the_first_recorded_location_wins() {
+        let err = unsupported(None, None)
+            .at_offset(5)
+            .in_func(1)
+            .at_offset(9)
+            .in_func(2);
+        assert_eq!(
+            err.to_string(),
+            "unsupported: thing (function 1, wasm offset 0x5)"
+        );
+        // Other kinds pass through untouched.
+        assert!(matches!(
+            TranspileError::StackUnderflow.at_offset(1).in_func(1),
+            TranspileError::StackUnderflow
+        ));
+    }
 
     #[test]
     fn source_chains_through_in_function_to_the_parse_error() {

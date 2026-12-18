@@ -90,7 +90,7 @@ pub(crate) struct Rewritten {
 }
 
 fn unsupported(what: impl Into<String>) -> TranspileError {
-    TranspileError::Unsupported(what.into())
+    TranspileError::unsupported(what.into())
 }
 
 fn to_u32(n: usize) -> Result<u32, TranspileError> {
