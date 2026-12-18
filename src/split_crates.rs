@@ -37,6 +37,14 @@ pub struct CrateSource {
     pub deps: Vec<String>,
 }
 
+/// The lines of functions a part puts in one `mod` (a target: a function is never cut, and
+/// the `mod`s are private, re-exported by `pub use`). The top crate instantiates the generic
+/// functions of a part, and `rustc` gives the instances of one `mod` of another crate one codegen
+/// unit: a part in one `mod` is one huge unit, and the unit count of the top crate would not
+/// matter (#520). The CLI's `build.sh` builds the top crate with `-C codegen-units=64`, tuned
+/// with this size: retune them together.
+const LINES_PER_CGU: usize = 25_000;
+
 /// The name of the first crate (`wasm2rs_core`), the one every other crate depends on.
 pub const CORE_CRATE: &str = "wasm2rs_core";
 /// The name of the last crate (`wasm2rs_top`), which depends on all the others.
@@ -93,6 +101,10 @@ struct Item<'a> {
 /// order, `1/parts` of the lines each.
 ///
 /// A module without state is returned as it is, as the one crate `wasm2rs_top`.
+///
+/// Build the last crate with `-C codegen-units=64` (the parts are written as `mod`s of about
+/// 25 000 lines, which are its codegen units): at the default 16 its peak memory is higher than
+/// with one `mod` per part (#520).
 ///
 /// # Errors
 /// `TranspileError::Internal` when `source` is not a `--cgu` output of a stateful module in one
@@ -258,23 +270,42 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
     let total: usize = funcs.iter().map(|f| f.lines.len()).sum();
     let per = total.div_ceil(parts).max(1);
     let mut part_of = Vec::with_capacity(funcs.len());
-    let mut bodies = vec![String::new(); parts];
+    // one buffer per part: the header, then `mod cgu_j` blocks; `(source, mods opened, lines of the open one)`
+    let mut bodies: Vec<(String, usize, usize)> = (0..parts)
+        .map(|_| {
+            (
+                format!("#![allow(warnings)]\nextern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n"),
+                0,
+                LINES_PER_CGU,
+            )
+        })
+        .collect();
     let mut acc = 0usize;
     for f in &funcs {
         let k = (acc / per).min(parts - 1);
         acc += f.lines.len();
         part_of.push(k);
-        if let Some(body) = bodies.get_mut(k) {
-            render_func(f, generics, body)?;
+        if let Some((text, mods, in_last)) = bodies.get_mut(k) {
+            if *in_last >= LINES_PER_CGU {
+                if *mods > 0 {
+                    text.push_str(&format!("}}\npub use cgu_{}::*;\n", *mods - 1));
+                }
+                text.push_str(&format!("mod cgu_{mods} {{\nuse super::*;\n"));
+                *mods += 1;
+                *in_last = 0;
+            }
+            *in_last += f.lines.len();
+            render_func(f, generics, text)?;
         }
     }
-    for (k, body) in bodies.into_iter().enumerate() {
+    for (k, (mut source, mods, _)) in bodies.into_iter().enumerate() {
+        if mods > 0 {
+            source.push_str(&format!("}}\npub use cgu_{}::*;\n", mods - 1));
+        }
         out.push(CrateSource {
             name: part_crate(k),
             deps: vec![CORE_CRATE.to_string()],
-            source: format!(
-                "#![allow(warnings)]\nextern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n{body}"
-            ),
+            source,
         });
     }
 

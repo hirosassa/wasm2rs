@@ -121,7 +121,8 @@ fn write_crates(output: Option<String>, rust: &str, parts: usize) -> Result<(), 
     let mut script = String::from(
         "#!/bin/sh\n# Builds the crates in order; the parts are independent and can run in parallel.\n\
          # The last crate is the program: append `fn main` to it (and build it as a binary), or link it. `-C opt-level` is yours.\n\
-         set -e\npids=\ncd \"$(dirname \"$0\")\"\nOPT=\"${OPT:--C opt-level=1}\"\nEDITION=\"${EDITION:-2024}\"\n",
+         # TOP_OPT is for the top crate only (before OPT, so a `-C codegen-units` in OPT wins): its codegen units are what bound its memory (the parts' `mod`s are its units; 64 is tuned to LINES_PER_CGU in split_crates.rs).\n\
+         set -e\npids=\ncd \"$(dirname \"$0\")\"\nOPT=\"${OPT:--C opt-level=1}\"\nEDITION=\"${EDITION:-2024}\"\nTOP_OPT=\"${TOP_OPT:--C codegen-units=64}\"\n",
     );
     let last = crates.len().saturating_sub(1);
     for (i, c) in crates.iter().enumerate() {
@@ -136,8 +137,9 @@ fn write_crates(output: Option<String>, rust: &str, parts: usize) -> Result<(), 
         // the parts depend on the core only, so they build together
         let is_part = i > 0 && i < last;
         script.push_str(&format!(
-            "rustc --edition \"$EDITION\" $OPT --crate-type=lib --crate-name {n} -L . {externs}{n}.rs -o lib{n}.rlib{bg}\n",
+            "rustc --edition \"$EDITION\" {top_opt}$OPT --crate-type=lib --crate-name {n} -L . {externs}{n}.rs -o lib{n}.rlib{bg}\n",
             n = c.name,
+            top_opt = if i == last { "$TOP_OPT " } else { "" },
             bg = if is_part { " &\npids=\"$pids $!\"" } else { "" },
         ));
         if i + 1 == last {

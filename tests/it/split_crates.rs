@@ -316,3 +316,36 @@ fn a_method_that_calls_a_method_of_the_top_crate_goes_there_too() {
         "{top}"
     );
 }
+
+/// Six functions of 6000 statements each: more lines than a part puts in one `mod`.
+fn long_functions() -> String {
+    let mut wat = String::from("(module (memory 1)\n");
+    for f in 0..6 {
+        wat.push_str(&format!(
+            "(func (export \"f{f}\") (param i32) (result i32)\n"
+        ));
+        for k in 0..6000 {
+            wat.push_str(&format!(
+                "(local.set 0 (i32.add (local.get 0) (i32.const {})))\n",
+                k % 7 + f
+            ));
+        }
+        wat.push_str("(i32.store (i32.const 0) (local.get 0))\n(local.get 0))\n");
+    }
+    wat.push(')');
+    wat
+}
+
+#[test]
+fn a_part_with_many_lines_is_several_mods() {
+    let source = transpile(&long_functions(), &options());
+    let crates = wasm2rs::split_crates(&source, 1).expect("split");
+    let part = &crates[1].source;
+    // the instances of one `mod` of an upstream crate share a codegen unit of the top crate, so
+    // one `mod` for the whole part would be one huge unit (#520)
+    assert!(part.contains("\nmod cgu_1 {"), "one mod only");
+    assert!(part.contains("pub use cgu_1::*;"));
+    let main = r#"fn main() { let mut m = Instance::new(); println!("{} {} {}", m.f0(1), m.f3(2), m.f5(3)); }"#;
+    let want = unsplit("split_long_plain", &source, main);
+    assert_eq!(run_split("split_long", &source, 1, main), want);
+}
