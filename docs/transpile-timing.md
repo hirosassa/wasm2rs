@@ -39,6 +39,8 @@ shows the per-function work without the thread overlap.
 | `per function: cgu split (cpu)` | summed over the worker threads: the `--cgu` free-function split | `codegen/cgu.rs` |
 | `consume (concat, in order)` | the consuming thread appending each function in order (inside `codegen (wall)`) | `codegen/driver.rs` |
 | `of which deps.merge` | inside `consume`: merging a function's helper dependencies |
+| `of which concat (append to the output buffer)` | inside `consume`: appending the function's source to the output buffer | `codegen/driver.rs` |
+| `freeing consumed pieces (outside consume)` | the consuming thread freeing each piece after `consume` (parallel path only) | `codegen/parallel.rs` |
 | `emit (chunk flush, incl. the last)` | handing a finished chunk to the sink (chunk and split output); the last flush runs after `codegen (wall)` ends, so this is not part of `consume` | `codegen/driver.rs` |
 | `consumer waiting for a piece` | the consuming thread asleep until the next function in order lands: large means generation is the limit | `codegen/parallel.rs` |
 | `workers throttled (cpu)` | summed over the workers: asleep past the window or the byte budget: large means the in-order hand-over is the limit (or one slow function holds the window) | `codegen/parallel.rs` |
