@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use wast::core::{NanPattern, WastArgCore, WastRetCore};
+use wast::core::{NanPattern, V128Pattern, WastArgCore, WastRetCore};
 use wast::parser::{self, ParseBuffer};
 use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet};
 
@@ -114,6 +114,8 @@ thread_local! {
     /// Whether the spec modules replayed on this thread are transpiled with
     /// `typed_traps` (each test runs on its own thread).
     static TYPED_TRAPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Likewise for `simd_intrinsics` (NEON/SSE2 instead of the scalar lane loops).
+    static SIMD_INTRINSICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Emitted after [`TRAP_HELPER`]: whether a reference result is null, for the
@@ -199,6 +201,10 @@ fn arg_expr(arg: &WastArg<'_>) -> Result<String, String> {
             Ok("u32::MAX".to_string())
         }
         WastArg::Core(WastArgCore::RefExtern(n)) => Ok(format!("{n}u32")),
+        // A `v128` is a `u128` of the vector's little-endian bytes.
+        WastArg::Core(WastArgCore::V128(v)) => {
+            Ok(format!("{}u128", u128::from_le_bytes(v.to_le_bytes())))
+        }
         other => Err(format!("unsupported argument {}", variant_name(other))),
     }
 }
@@ -241,10 +247,62 @@ fn return_assertion(call: &str, ret: &WastRet<'_>, ctx: &str) -> Result<String, 
         WastRet::Core(WastRetCore::RefFunc(Some(wast::token::Index::Num(n, _)))) => {
             Ok(format!("assert_eq!({call}, {n}u32, \"{ctx}\");"))
         }
+        WastRet::Core(WastRetCore::V128(pattern)) => Ok(v128_assertion(call, pattern, ctx)),
         other => Err(format!(
             "unsupported expected value {}",
             variant_name(other)
         )),
+    }
+}
+
+/// Assertion for a `v128` result: integer patterns compare the whole `u128`, a
+/// float pattern checks each lane against its NaN pattern or exact bits.
+fn v128_assertion(call: &str, pattern: &V128Pattern, ctx: &str) -> String {
+    let le = |bytes: Vec<u8>| -> String {
+        let mut raw = [0u8; 16];
+        raw.copy_from_slice(&bytes);
+        let v = u128::from_le_bytes(raw);
+        format!("assert_eq!({call}, {v}u128, \"{ctx}\");")
+    };
+    match pattern {
+        V128Pattern::I8x16(l) => le(l.iter().flat_map(|x| x.to_le_bytes()).collect()),
+        V128Pattern::I16x8(l) => le(l.iter().flat_map(|x| x.to_le_bytes()).collect()),
+        V128Pattern::I32x4(l) => le(l.iter().flat_map(|x| x.to_le_bytes()).collect()),
+        V128Pattern::I64x2(l) => le(l.iter().flat_map(|x| x.to_le_bytes()).collect()),
+        V128Pattern::F32x4(lanes) => {
+            let mut out = format!("{{ let v: u128 = {call};\n");
+            for (i, p) in lanes.iter().enumerate() {
+                let lane = format!("f32::from_bits((v >> {}) as u32)", 32 * i);
+                out += &nan_assertion(
+                    &lane,
+                    ctx,
+                    "u32",
+                    "0x7fff_ffff",
+                    "0x7fc0_0000",
+                    "0x7fc0_0000",
+                    p,
+                );
+                out.push('\n');
+            }
+            out + "}"
+        }
+        V128Pattern::F64x2(lanes) => {
+            let mut out = format!("{{ let v: u128 = {call};\n");
+            for (i, p) in lanes.iter().enumerate() {
+                let lane = format!("f64::from_bits((v >> {}) as u64)", 64 * i);
+                out += &nan_assertion(
+                    &lane,
+                    ctx,
+                    "u64",
+                    "0x7fff_ffff_ffff_ffff",
+                    "0x7ff8_0000_0000_0000",
+                    "0x7ff8_0000_0000_0000",
+                    p,
+                );
+                out.push('\n');
+            }
+            out + "}"
+        }
     }
 }
 
@@ -778,7 +836,8 @@ fn transpile_module(wasm: &[u8]) -> Result<String, wasm2rs::TranspileError> {
         wasm,
         &wasm2rs::TranspileOptions::default()
             .with_call_depth_limit(Some(SPEC_CALL_DEPTH_LIMIT))
-            .with_typed_traps(TYPED_TRAPS.get()),
+            .with_typed_traps(TYPED_TRAPS.get())
+            .with_simd_intrinsics(SIMD_INTRINSICS.get()),
     )
 }
 
@@ -1350,10 +1409,10 @@ fn unsupported_directives_are_skipped_with_a_reason() {
         r#"
 (module (func (export "id") (param i32) (result i32) local.get 0)
         (func (export "pair") (result i32 i32) i32.const 1 i32.const 2)
-        (func (export "v") (param v128) (result v128) local.get 0))
+        (func (export "v") (param anyref) (result anyref) local.get 0))
 (assert_return (invoke "id" (i32.const 5)) (i32.const 5))
 (assert_return (invoke "pair") (i32.const 1) (i32.const 2))
-(assert_return (invoke "v" (v128.const i32x4 1 2 3 4)) (v128.const i32x4 1 2 3 4))
+(assert_return (invoke "v" (ref.null any)) (ref.null any))
 (assert_invalid (module (func (result i32))) "type mismatch")
 (module $imp (import "env" "g" (func (param i32)))
   (func (export "f") (result i32) i32.const 1))
@@ -1364,7 +1423,7 @@ fn unsupported_directives_are_skipped_with_a_reason() {
     // The first assertion and the `assert_invalid` (checked by validation) run.
     assert_eq!(report.executed, 2);
     let reasons = report.skipped.join("\n");
-    for needle in ["multi-value", "v128", "imports", "register"] {
+    for needle in ["multi-value", "refnull", "imports", "register"] {
         assert!(
             reasons.contains(needle),
             "no skip reason {needle:?} in:\n{reasons}"
@@ -1437,6 +1496,37 @@ typed_spec_test! {
     typed_spec_float_exprs => "float_exprs",
     typed_spec_try_table => "try_table",
     typed_spec_throw => "throw",
+}
+
+/// Replay a vendored SIMD `tests/spec/<file>.wast` with `simd_intrinsics` on, so the
+/// NEON/SSE2 lane helpers are checked against the same assertions as the scalar
+/// loops. Only the integer files are listed: the float helpers have no intrinsic path.
+macro_rules! simd_intrinsics_spec_test {
+    ($($name:ident => $file:literal),+ $(,)?) => {$(
+        #[test]
+        fn $name() {
+            SIMD_INTRINSICS.set(true);
+            replay_vendored(concat!("spec_simd_intrinsics_", $file), $file);
+        }
+    )+};
+}
+
+simd_intrinsics_spec_test! {
+    simd_intrinsics_spec_i8x16_arith => "simd_i8x16_arith",
+    simd_intrinsics_spec_i8x16_arith2 => "simd_i8x16_arith2",
+    simd_intrinsics_spec_i8x16_cmp => "simd_i8x16_cmp",
+    simd_intrinsics_spec_i8x16_sat_arith => "simd_i8x16_sat_arith",
+    simd_intrinsics_spec_i16x8_arith => "simd_i16x8_arith",
+    simd_intrinsics_spec_i16x8_arith2 => "simd_i16x8_arith2",
+    simd_intrinsics_spec_i16x8_cmp => "simd_i16x8_cmp",
+    simd_intrinsics_spec_i16x8_sat_arith => "simd_i16x8_sat_arith",
+    simd_intrinsics_spec_i16x8_q15mulr_sat_s => "simd_i16x8_q15mulr_sat_s",
+    simd_intrinsics_spec_i32x4_arith => "simd_i32x4_arith",
+    simd_intrinsics_spec_i32x4_arith2 => "simd_i32x4_arith2",
+    simd_intrinsics_spec_i32x4_cmp => "simd_i32x4_cmp",
+    simd_intrinsics_spec_i64x2_arith => "simd_i64x2_arith",
+    simd_intrinsics_spec_i64x2_arith2 => "simd_i64x2_arith2",
+    simd_intrinsics_spec_i64x2_cmp => "simd_i64x2_cmp",
 }
 
 /// Files whose module the transpiler rejects today (see `assert_known_gap`).
@@ -1563,6 +1653,63 @@ spec_test! {
     spec_ref_func => "ref_func",
     spec_imports => "imports",
     spec_table => "table",
+    spec_simd_address => "simd_address",
+    spec_simd_align => "simd_align",
+    spec_simd_bit_shift => "simd_bit_shift",
+    spec_simd_bitwise => "simd_bitwise",
+    spec_simd_boolean => "simd_boolean",
+    spec_simd_const => "simd_const",
+    spec_simd_conversions => "simd_conversions",
+    spec_simd_f32x4 => "simd_f32x4",
+    spec_simd_f32x4_arith => "simd_f32x4_arith",
+    spec_simd_f32x4_cmp => "simd_f32x4_cmp",
+    spec_simd_f32x4_pmin_pmax => "simd_f32x4_pmin_pmax",
+    spec_simd_f32x4_rounding => "simd_f32x4_rounding",
+    spec_simd_f64x2 => "simd_f64x2",
+    spec_simd_f64x2_arith => "simd_f64x2_arith",
+    spec_simd_f64x2_cmp => "simd_f64x2_cmp",
+    spec_simd_f64x2_pmin_pmax => "simd_f64x2_pmin_pmax",
+    spec_simd_f64x2_rounding => "simd_f64x2_rounding",
+    spec_simd_i16x8_arith => "simd_i16x8_arith",
+    spec_simd_i16x8_arith2 => "simd_i16x8_arith2",
+    spec_simd_i16x8_cmp => "simd_i16x8_cmp",
+    spec_simd_i16x8_extadd_pairwise_i8x16 => "simd_i16x8_extadd_pairwise_i8x16",
+    spec_simd_i16x8_extmul_i8x16 => "simd_i16x8_extmul_i8x16",
+    spec_simd_i16x8_q15mulr_sat_s => "simd_i16x8_q15mulr_sat_s",
+    spec_simd_i16x8_sat_arith => "simd_i16x8_sat_arith",
+    spec_simd_i32x4_arith => "simd_i32x4_arith",
+    spec_simd_i32x4_arith2 => "simd_i32x4_arith2",
+    spec_simd_i32x4_cmp => "simd_i32x4_cmp",
+    spec_simd_i32x4_dot_i16x8 => "simd_i32x4_dot_i16x8",
+    spec_simd_i32x4_extadd_pairwise_i16x8 => "simd_i32x4_extadd_pairwise_i16x8",
+    spec_simd_i32x4_extmul_i16x8 => "simd_i32x4_extmul_i16x8",
+    spec_simd_i32x4_trunc_sat_f32x4 => "simd_i32x4_trunc_sat_f32x4",
+    spec_simd_i32x4_trunc_sat_f64x2 => "simd_i32x4_trunc_sat_f64x2",
+    spec_simd_i64x2_arith => "simd_i64x2_arith",
+    spec_simd_i64x2_arith2 => "simd_i64x2_arith2",
+    spec_simd_i64x2_cmp => "simd_i64x2_cmp",
+    spec_simd_i64x2_extmul_i32x4 => "simd_i64x2_extmul_i32x4",
+    spec_simd_i8x16_arith => "simd_i8x16_arith",
+    spec_simd_i8x16_arith2 => "simd_i8x16_arith2",
+    spec_simd_i8x16_cmp => "simd_i8x16_cmp",
+    spec_simd_i8x16_sat_arith => "simd_i8x16_sat_arith",
+    spec_simd_int_to_int_extend => "simd_int_to_int_extend",
+    spec_simd_lane => "simd_lane",
+    spec_simd_load => "simd_load",
+    spec_simd_load16_lane => "simd_load16_lane",
+    spec_simd_load32_lane => "simd_load32_lane",
+    spec_simd_load64_lane => "simd_load64_lane",
+    spec_simd_load8_lane => "simd_load8_lane",
+    spec_simd_load_extend => "simd_load_extend",
+    spec_simd_load_splat => "simd_load_splat",
+    spec_simd_load_zero => "simd_load_zero",
+    spec_simd_select => "simd_select",
+    spec_simd_splat => "simd_splat",
+    spec_simd_store => "simd_store",
+    spec_simd_store16_lane => "simd_store16_lane",
+    spec_simd_store32_lane => "simd_store32_lane",
+    spec_simd_store64_lane => "simd_store64_lane",
+    spec_simd_store8_lane => "simd_store8_lane",
 }
 
 #[test]
@@ -1609,16 +1756,16 @@ fn an_unmapped_trap_message_only_requires_a_trap() {
 
 #[test]
 fn assertions_after_a_skipped_state_change_are_skipped_not_replayed() {
-    // `set` takes a v128 argument the harness cannot express, so the call that
+    // `set` takes an anyref argument the harness cannot express, so the call that
     // would set the global is skipped. Replaying the later assertions against the
     // stale state would fail for a reason that is no bug in the transpiler.
     let report = run_wast(
         "spec_taint",
         r#"
 (module (global $g (mut i32) (i32.const 0))
-  (func (export "set") (param v128) (global.set $g (i32.const 9)))
+  (func (export "set") (param anyref) (global.set $g (i32.const 9)))
   (func (export "get") (result i32) global.get $g))
-(invoke "set" (v128.const i32x4 0 0 0 0))
+(invoke "set" (ref.null any))
 (assert_return (invoke "get") (i32.const 9))
 "#,
     );
@@ -1638,8 +1785,8 @@ fn a_skipped_call_does_not_taint_the_next_module() {
     let report = run_wast(
         "spec_taint_next_module",
         r#"
-(module (func (export "set") (param v128)))
-(invoke "set" (v128.const i32x4 0 0 0 0))
+(module (func (export "set") (param anyref)))
+(invoke "set" (ref.null any))
 (module (func (export "one") (result i32) i32.const 1))
 (assert_return (invoke "one") (i32.const 1))
 "#,
@@ -1719,4 +1866,49 @@ fn an_overflowing_bulk_range_counts_as_out_of_bounds() {
 "#,
     );
     assert_eq!(report.executed, 1);
+}
+
+#[test]
+fn v128_arguments_and_results_are_replayed() {
+    let report = run_wast(
+        "spec_v128",
+        r#"
+(module
+  (func (export "id") (param v128) (result v128) local.get 0)
+  (func (export "f32") (param v128) (result v128) (f32x4.add (local.get 0) (v128.const f32x4 nan nan 0 0))))
+(assert_return (invoke "id" (v128.const i32x4 1 2 3 4)) (v128.const i32x4 1 2 3 4))
+(assert_return (invoke "id" (v128.const i8x16 -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 -128))
+               (v128.const i8x16 -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 -128))
+(assert_return (invoke "id" (v128.const i64x2 -1 5)) (v128.const i16x8 -1 -1 -1 -1 5 0 0 0))
+(assert_return (invoke "f32" (v128.const f32x4 1 2 3 4))
+               (v128.const f32x4 nan:canonical nan:arithmetic 3 4))
+"#,
+    );
+    assert_eq!(report.executed, 4);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+#[should_panic(expected = "generated program assertions failed")]
+fn a_wrong_v128_result_fails() {
+    run_wast(
+        "spec_v128_wrong",
+        r#"
+(module (func (export "id") (param v128) (result v128) local.get 0))
+(assert_return (invoke "id" (v128.const i32x4 1 2 3 4)) (v128.const i32x4 1 2 3 5))
+"#,
+    );
+}
+
+#[test]
+#[should_panic(expected = "generated program assertions failed")]
+fn a_non_canonical_nan_lane_does_not_satisfy_nan_canonical_in_a_v128() {
+    run_wast(
+        "spec_v128_nan_lane",
+        r#"
+(module (func (export "id") (param v128) (result v128) local.get 0))
+(assert_return (invoke "id" (v128.const f32x4 nan:0x200000 0 0 0))
+               (v128.const f32x4 nan:canonical 0 0 0))
+"#,
+    );
 }

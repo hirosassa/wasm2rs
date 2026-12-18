@@ -130,6 +130,19 @@ const LANE: &[Lane] = &[
     lane("i64x2_abs", "i64", 8, Shape::Unary, Combine::Method("wrapping_abs")),
     lane("i8x16_avgr_u", "u8", 1, Shape::Binary, Combine::Avgr),
     lane("i16x8_avgr_u", "u16", 2, Shape::Binary, Combine::Avgr),
+    // Integer lane min/max (`_s` reads signed lanes, `_u` unsigned).
+    lane("i8x16_min_s", "i8", 1, Shape::Binary, Combine::Method("min")),
+    lane("i8x16_min_u", "u8", 1, Shape::Binary, Combine::Method("min")),
+    lane("i8x16_max_s", "i8", 1, Shape::Binary, Combine::Method("max")),
+    lane("i8x16_max_u", "u8", 1, Shape::Binary, Combine::Method("max")),
+    lane("i16x8_min_s", "i16", 2, Shape::Binary, Combine::Method("min")),
+    lane("i16x8_min_u", "u16", 2, Shape::Binary, Combine::Method("min")),
+    lane("i16x8_max_s", "i16", 2, Shape::Binary, Combine::Method("max")),
+    lane("i16x8_max_u", "u16", 2, Shape::Binary, Combine::Method("max")),
+    lane("i32x4_min_s", "i32", 4, Shape::Binary, Combine::Method("min")),
+    lane("i32x4_min_u", "u32", 4, Shape::Binary, Combine::Method("min")),
+    lane("i32x4_max_s", "i32", 4, Shape::Binary, Combine::Method("max")),
+    lane("i32x4_max_u", "u32", 4, Shape::Binary, Combine::Method("max")),
     lane("i8x16_popcnt", "u8", 1, Shape::Unary, Combine::Expr("x.count_ones() as u8")),
     // Float arithmetic.
     lane("f32x4_add", "f32", 4, Shape::Binary, Combine::Infix("+")),
@@ -642,6 +655,8 @@ fn neon_op(lane: &Lane) -> Option<ArchOp> {
         (Combine::Method("saturating_add"), _) => ("vqaddq", ab, false),
         (Combine::Method("saturating_sub"), _) => ("vqsubq", ab, false),
         (Combine::Avgr, _) => ("vrhaddq", ab, false),
+        (Combine::Method("min"), _) => ("vminq", ab, false),
+        (Combine::Method("max"), _) => ("vmaxq", ab, false),
         (Combine::Compare("=="), _) => ("vceqq", ab, false),
         (Combine::Compare("!="), _) => ("vceqq", ab, true),
         // NEON has no unsigned 64-bit ordering compare (wasm has none either).
@@ -694,6 +709,12 @@ fn sse2_op(lane: &Lane) -> Option<ArchOp> {
             Some(plain(format!("_mm_subs_{sfx}{bits}(a, b)"), false))
         }
         Combine::Avgr => Some(plain(format!("_mm_avg_epu{bits}(a, b)"), false)),
+        // SSE2 only has unsigned 8-bit and signed 16-bit min/max.
+        Combine::Method(m @ ("min" | "max"))
+            if (lane.bytes, signed) == (1, false) || (lane.bytes, signed) == (2, true) =>
+        {
+            Some(plain(format!("_mm_{m}_{sfx}{bits}(a, b)"), false))
+        }
         // SSE2 has no 64-bit compare (`pcmpeqq`/`pcmpgtq` are SSE4).
         Combine::Compare(_) if lane.bytes == 8 => None,
         Combine::Compare("==") => Some(plain(format!("_mm_cmpeq_epi{bits}(a, b)"), false)),
@@ -1092,6 +1113,8 @@ mod tests {
             ("i16x8_sub_sat_u", "vqsubq_u16(t(a), t(b))", false),
             ("i8x16_avgr_u", "vrhaddq_u8(t(a), t(b))", false),
             ("i16x8_avgr_u", "vrhaddq_u16(t(a), t(b))", false),
+            ("i8x16_min_s", "vminq_s8(t(a), t(b))", false),
+            ("i32x4_max_u", "vmaxq_u32(t(a), t(b))", false),
             ("i8x16_eq", "vceqq_s8(t(a), t(b))", false),
             ("i64x2_eq", "vceqq_s64(t(a), t(b))", false),
             ("i32x4_ne", "vceqq_s32(t(a), t(b))", true),
@@ -1136,6 +1159,8 @@ mod tests {
             ("i16x8_sub_sat_s", "_mm_subs_epi16(a, b)", false),
             ("i8x16_avgr_u", "_mm_avg_epu8(a, b)", false),
             ("i16x8_avgr_u", "_mm_avg_epu16(a, b)", false),
+            ("i8x16_min_u", "_mm_min_epu8(a, b)", false),
+            ("i16x8_max_s", "_mm_max_epi16(a, b)", false),
             ("i8x16_eq", "_mm_cmpeq_epi8(a, b)", false),
             ("i32x4_eq", "_mm_cmpeq_epi32(a, b)", false),
             ("i16x8_ne", "_mm_cmpeq_epi16(a, b)", true),
@@ -1187,6 +1212,10 @@ mod tests {
             "i8x16_abs",
             "i32x4_abs",
             "i8x16_popcnt",
+            // `pminsb`/`pminuw`/`pminsd`/... are SSE4.1.
+            "i8x16_min_s",
+            "i16x8_min_u",
+            "i32x4_max_s",
         ] {
             assert_eq!(intrinsic_return(name, CFG_X86_64), None, "{name}");
         }
