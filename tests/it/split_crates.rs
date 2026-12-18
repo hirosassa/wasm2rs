@@ -279,3 +279,40 @@ fn the_crates_as_written_build_without_a_main() {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[test]
+fn text_that_is_not_a_cgu_output_is_an_error_not_wrong_code() {
+    let err = |text: &str| wasm2rs::split_crates(text, 2).expect_err(text).to_string();
+    assert!(err("pub struct Instance<T> {\n}").contains("generics"));
+    assert!(err("pub struct Instance {\n}\n").contains("impl Instance"));
+    assert!(err("pub struct Instance {\n}\nimpl Instance {\n}\n").contains("no attribute line"),);
+    // a module without functions has no `mod cgu_0`: the text after the impl is the tail
+    let none = wasm2rs::split_crates(
+        "pub struct Instance {\n}\n#[allow(dead_code)]\nimpl Instance {\n}\nconst X: u8 = 1;\n",
+        2,
+    )
+    .expect("no functions");
+    assert_eq!(none.len(), 4);
+    assert!(
+        none.last()
+            .expect("top")
+            .source
+            .contains("const X: u8 = 1;")
+    );
+    // a function of another shape
+    let odd = "pub struct Instance {\n}\n#[allow(dead_code)]\nimpl Instance {\n}\n#[allow(dead_code)]\nmod cgu_0 {\npub fn func0(x: i32) {\n}\n}\nuse cgu_0::*;\n";
+    assert!(err(odd).contains("another shape"));
+}
+
+#[test]
+fn a_method_that_calls_a_method_of_the_top_crate_goes_there_too() {
+    // `wrapper` calls `new`, which stays in the top crate (it builds the instance)
+    let text = "pub struct Instance {\n    pub a: i32,\n}\n#[allow(dead_code)]\nimpl Instance {\n    pub fn new() -> Self { Instance { a: 0 } }\n    pub fn wrapper(&mut self) -> i32 { let n = self.new(); n.a }\n    pub fn plain(&self) -> i32 { self.a }\n}\n#[allow(dead_code)]\nmod cgu_0 {\npub fn func0(__inst: &mut Instance) {\n}\n}\nuse cgu_0::*;\n";
+    let crates = wasm2rs::split_crates(text, 1).expect("split");
+    let (core, top) = (&crates[0].source, &crates[2].source);
+    assert!(core.contains("pub fn plain"), "{core}");
+    assert!(
+        !core.contains("fn wrapper") && top.contains("fn wrapper"),
+        "{top}"
+    );
+}
