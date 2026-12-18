@@ -146,16 +146,43 @@ pub(super) fn render_rt_helpers(used: &HashSet<Rt>, typed: bool) -> String {
 }
 
 /// The flags and the dump function of `TranspileOptions::profile_funcs`: one byte per defined
-/// function, and the `--hot-funcs` text of the ones that ran (by full function index).
-pub(super) fn profile_lines(n_defined: usize, first_index: usize) -> String {
+/// function, and the `--hot-funcs` text of the ones that ran (by full function index). A
+/// function with a `name` section entry gets it as a trailing `# $name` comment, which the
+/// `--hot-funcs` reader skips.
+pub(super) fn profile_lines(n_defined: usize, first_index: usize, names: &[&str]) -> String {
+    // Listed only when the module has names, so an unnamed module's output is unchanged.
+    // `{:?}` of a `str` is a valid Rust string literal.
+    let (table, push) = if names.iter().any(|n| !n.is_empty()) {
+        let items: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
+        (
+            format!(
+                "static WASM2RS_PROFILE_NAMES: [&str; {n_defined}] = [{}];\n",
+                items.join(", ")
+            ),
+            format!(
+                "let name = WASM2RS_PROFILE_NAMES[slot];\n            \
+                 if name.is_empty() {{\n                \
+                 out.push_str(&format!(\"{{}}\\n\", slot + {first_index}));\n            \
+                 }} else {{\n                \
+                 out.push_str(&format!(\"{{}}  # ${{}}\\n\", slot + {first_index}, name));\n            \
+                 }}"
+            ),
+        )
+    } else {
+        (
+            String::new(),
+            format!("out.push_str(&format!(\"{{}}\\n\", slot + {first_index}));"),
+        )
+    };
     format!(
         "static WASM2RS_PROFILE: [::std::sync::atomic::AtomicU8; {n_defined}] = [const {{ ::std::sync::atomic::AtomicU8::new(0) }}; {n_defined}];\n\
+         {table}\
          /// The functions that ran so far, as a `wasm2rs --hot-funcs` file.\n\
          pub fn wasm2rs_profile_hot_funcs() -> String {{\n    \
          let mut out = String::from(\"# functions that ran (wasm2rs --profile-funcs)\\n\");\n    \
          for (slot, flag) in WASM2RS_PROFILE.iter().enumerate() {{\n        \
          if flag.load(::std::sync::atomic::Ordering::Relaxed) != 0 {{\n            \
-         out.push_str(&format!(\"{{}}\\n\", slot + {first_index}));\n        }}\n    }}\n    \
+         {push}\n        }}\n    }}\n    \
          out\n}}\n"
     )
 }

@@ -1092,6 +1092,7 @@ fn generate_from_ir<R>(
         exports: &ir.exports,
         global_exports: &ir.global_exports,
         start: ir.start,
+        func_names: &ir.func_names,
         opts: topts,
         reentrant_imports,
     };

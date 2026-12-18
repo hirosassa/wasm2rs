@@ -88,6 +88,9 @@ pub(crate) struct ModuleIr<'a> {
     pub(crate) exports: Vec<codegen::ExportInfo>,
     pub(crate) global_exports: Vec<codegen::GlobalExportInfo>,
     pub(crate) start: Option<u32>,
+    /// Function names from the `name` custom section, by full function index. Debug
+    /// information only: it never changes what is generated, just comments it.
+    pub(crate) func_names: std::collections::BTreeMap<u32, String>,
     /// Functions named by `ref.func` in a global or table initialiser (roots for
     /// `entry_exports`).
     pub(crate) global_funcs: Vec<u32>,
@@ -301,6 +304,7 @@ struct ModuleBuilder<'a, 'o> {
     exports: Vec<codegen::ExportInfo>,
     global_exports: Vec<codegen::GlobalExportInfo>,
     start: Option<u32>,
+    func_names: std::collections::BTreeMap<u32, String>,
     global_funcs: Vec<u32>,
     memory_imports: usize,
     global_inits: Vec<wasmparser::ConstExpr<'a>>,
@@ -328,9 +332,28 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             exports: Vec::new(),
             global_exports: Vec::new(),
             start: None,
+            func_names: std::collections::BTreeMap::new(),
             global_funcs: Vec::new(),
             memory_imports: 0,
             global_inits: Vec::new(),
+        }
+    }
+
+    /// Collects the function names of a `name` section. A malformed one is dropped
+    /// (keeping the names read so far): names are debug information, and a broken
+    /// one must not fail an otherwise valid module.
+    fn name_section(&mut self, section: &wasmparser::CustomSectionReader<'a>) {
+        let wasmparser::KnownCustom::Name(reader) = section.as_known() else {
+            return;
+        };
+        for name in reader {
+            let Ok(wasmparser::Name::Function(map)) = name else {
+                continue;
+            };
+            for naming in map.into_iter().flatten() {
+                self.func_names
+                    .insert(naming.index, naming.name.to_string());
+            }
         }
     }
 
@@ -376,6 +399,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                 }
             }
             Payload::StartSection { func, .. } => self.start = Some(func),
+            Payload::CustomSection(reader) => self.name_section(&reader),
             Payload::CodeSectionEntry(body) => self.bodies.push(body),
             _ => {}
         }
@@ -826,6 +850,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             exports: self.exports,
             global_exports: self.global_exports,
             start: self.start,
+            func_names: self.func_names,
             global_funcs: self.global_funcs,
             memory_imports: self.memory_imports,
             global_inits: self.global_inits,

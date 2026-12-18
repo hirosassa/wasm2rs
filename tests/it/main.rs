@@ -91,6 +91,7 @@ mod extract_core;
 mod flatten;
 mod float;
 mod fuel;
+mod func_names;
 mod funcref_dispatch;
 mod gc_aggregate;
 mod gc_array_seg;

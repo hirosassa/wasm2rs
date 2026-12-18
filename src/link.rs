@@ -784,6 +784,8 @@ pub(crate) fn link<'b>(
     merge_tables(&layout, &mut ir, &appended)?;
     merge_segments(&layout, &mut ir, &appended)?;
 
+    // Linking renumbers functions, so the main module's names no longer match its indices.
+    ir.func_names.clear();
     ir.start = match (starts.as_slice(), &rewritten.start_body) {
         ([], _) => None,
         ([only], _) => Some(*only),

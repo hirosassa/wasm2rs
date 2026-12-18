@@ -20,7 +20,7 @@ const WAT: &str = r#"(module
 /// Appended to a generated program: `ran()` is the indices the dump lists, without its header.
 const PRELUDE: &str = r#"
 fn ran() -> Vec<String> {
-    wasm2rs_profile_hot_funcs().lines().filter(|l| !l.starts_with('#')).map(String::from).collect()
+    wasm2rs_profile_hot_funcs().lines().filter(|l| !l.starts_with('#')).map(|l| l.split('#').next().unwrap().trim().to_string()).collect()
 }
 "#;
 
@@ -155,4 +155,30 @@ fn recording_combines_with_fuel_and_epoch() {
     assert_eq!(ran(), ["0"]);
 }"#,
     );
+}
+
+/// The dump shows each function's `name` section name after a `#`, which `--hot-funcs` skips.
+#[test]
+fn the_dump_names_the_functions_that_ran() {
+    run_ok(
+        "profile_funcs_names",
+        &transpile_wat(WAT, &profiled()),
+        r#"struct Host;
+impl Imports for Host { fn import0(&mut self) {} }
+fn main() {
+    let mut m = Instance::new(Host);
+    m.func1();
+    assert_eq!(ran(), ["1", "2"]);
+    let dump = wasm2rs_profile_hot_funcs();
+    assert!(dump.contains("\n1  # $ran\n"), "{dump}");
+    assert!(dump.contains("\n2  # $leaf\n"), "{dump}");
+}"#,
+    );
+}
+
+/// A module without names dumps bare indices, exactly as before.
+#[test]
+fn an_unnamed_module_dumps_bare_indices() {
+    let out = transpile_wat(r#"(module (func (export "f")))"#, &profiled());
+    assert!(!out.contains("WASM2RS_PROFILE_NAMES"), "{out}");
 }
