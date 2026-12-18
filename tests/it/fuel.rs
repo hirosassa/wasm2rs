@@ -724,3 +724,139 @@ fn a_legacy_try_with_delegate_in_an_arm_does_not_hide_the_recursion_after_the_if
          assert_eq!(m.fuel(), 0);",
     );
 }
+
+/// Bodies of the shape `<plain> (block|if, no loop/call/try)+ <rest>`: the entry charge
+/// sinks to the end of the last such leading construct, so a path that leaves the function
+/// from inside them costs 0. The usual LLVM form of a base case is `block`/`br_if`/`return`.
+const SINK_MODULE: &str = r#"(module
+    (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+    (func $fib (export "fib") (param i32) (result i32)
+      (block
+        (br_if 0 (i32.ge_s (local.get 0) (i32.const 2)))
+        (return (local.get 0)))
+      (i32.add
+        (call $fib (i32.sub (local.get 0) (i32.const 1)))
+        (call $fib (i32.sub (local.get 0) (i32.const 2)))))
+    ;; Two leading constructs (a `block`, then an `if`); both exits are free.
+    (func $two (export "two") (param i32) (result i32)
+      (block
+        (br_if 0 (i32.ge_s (local.get 0) (i32.const 2)))
+        (return (i32.const 1)))
+      (if (i32.eqz (local.get 0)) (then (return (i32.const 2))))
+      (call $two (i32.sub (local.get 0) (i32.const 1))))
+    ;; Never terminates: the recursion sits behind the construct.
+    (func $forever (export "forever") (param i32) (result i32)
+      (block
+        (br_if 0 (local.get 0))
+        (return (i32.const 1)))
+      (call $forever (local.get 0)))
+    ;; Never terminates: a loop behind the construct.
+    (func (export "spin_after") (param i32) (result i32)
+      (block
+        (br_if 0 (local.get 0))
+        (return (i32.const 1)))
+      (loop $l (br $l))
+      (i32.const 0))
+    ;; The call is inside the first construct: nothing to sink past, the entry stays.
+    (func $inside (export "inside") (param i32)
+      (block (br_if 0 (local.get 0)) (call $inside (local.get 0))))
+    ;; The second construct calls: the charge sinks past the first only.
+    (func (export "second_calls") (param i32) (result i32)
+      (block
+        (br_if 0 (i32.ge_s (local.get 0) (i32.const 2)))
+        (return (local.get 0)))
+      (if (result i32) (local.get 0)
+        (then (call $leaf (local.get 0)))
+        (else (i32.const 0))))
+    ;; A `try` is not a call-free construct: it stops the sink.
+    (func (export "try_first") (param i32) (result i32)
+      try nop catch_all nop end
+      (call $leaf (local.get 0)))
+    ;; The construct never falls through, so the code after it is dead: the entry stays.
+    (func $dead (export "dead")
+      (block (return))
+      (call $dead)))"#;
+
+#[test]
+fn a_path_that_leaves_through_a_leading_construct_is_not_charged() {
+    run(
+        "fuel_sink",
+        SINK_MODULE,
+        "let mut m = Instance::new();
+         m.set_fuel(0);
+         // Base cases leave from inside the block, on an empty budget.
+         assert_eq!(m.fib(1), 1);
+         assert_eq!(m.two(1), 1);
+         assert_eq!(m.two(0), 1);
+         // fib(2): one charged activation + 2 free ones; fib(3): 2 charged + 3 free.
+         m.set_fuel(10);
+         assert_eq!(m.fib(2), 1);
+         assert_eq!(m.fuel(), 9);
+         m.set_fuel(10);
+         assert_eq!(m.fib(3), 2);
+         assert_eq!(m.fuel(), 8);
+         // two(3) -> two(2) -> two(1): the first two activations pass the block and the `if`.
+         m.set_fuel(10);
+         assert_eq!(m.two(3), 1);
+         assert_eq!(m.fuel(), 8);
+         // The second construct calls, so only the first is skipped.
+         m.set_fuel(10);
+         assert_eq!(m.second_calls(2), 3);
+         assert_eq!(m.fuel(), 9);
+         m.set_fuel(0);
+         assert_eq!(m.second_calls(1), 1);
+         expect_out_of_fuel(|| m.second_calls(2));
+         // Charged paths still trap on an empty budget.
+         m.set_fuel(0);
+         expect_out_of_fuel(|| m.fib(2));",
+    );
+}
+
+#[test]
+fn a_budget_still_bounds_what_hides_behind_a_leading_construct() {
+    run(
+        "fuel_sink_bound",
+        SINK_MODULE,
+        "let mut m = Instance::new();
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.forever(1));
+         assert_eq!(m.fuel(), 0);
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.spin_after(1));
+         assert_eq!(m.fuel(), 0);
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.fib(60));
+         m.set_fuel(100_000);
+         expect_out_of_fuel(|| m.inside(0));
+         // `inside(1)` leaves the block without calling, yet pays the entry (it did before).
+         m.set_fuel(10);
+         m.inside(1);
+         assert_eq!(m.fuel(), 9);
+         m.set_fuel(10);
+         m.dead();
+         assert_eq!(m.fuel(), 9);
+         m.set_fuel(10);
+         assert_eq!(m.try_first(1), 2);
+         assert_eq!(m.fuel(), 9);",
+    );
+}
+
+#[test]
+fn the_sunk_charge_sits_after_the_leading_constructs_in_the_generated_code() {
+    let generated = transpile(SINK_MODULE, true, false);
+    // fib, two, forever, spin_after (+ its loop header), second_calls: one charge after the
+    // constructs; inside, try_first, dead keep the entry charge. 5 + 1 + 3 = 9.
+    assert_eq!(
+        generated.matches("self.fuel -= 1;").count(),
+        9,
+        "{generated}"
+    );
+    let fib = generated
+        .split("pub fn func1(")
+        .nth(1)
+        .and_then(|s| s.split("pub fn func2(").next())
+        .expect("fib body");
+    let charge = fib.find("self.fuel -= 1;").expect("fib charges");
+    let ret = fib.find("return").expect("fib returns from the block");
+    assert!(charge > ret, "the charge belongs after the block:\n{fib}");
+}
