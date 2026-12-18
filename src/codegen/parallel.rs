@@ -191,13 +191,21 @@ where
         };
 
     let jobs = resolve_jobs(parts.opts.jobs, live.len());
-    run_ordered(
-        live.len(),
-        jobs,
-        Limits::for_jobs(jobs),
-        &generate,
-        &mut consume,
-    )
+    let mut timed_consume = |src: &str, meta: GenMeta| {
+        let span = crate::timing::Span::start();
+        let out = consume(src, meta);
+        span.end_hot(crate::timing::Hot::Consume);
+        out
+    };
+    crate::timing::time("codegen (wall)", || {
+        run_ordered(
+            live.len(),
+            jobs,
+            Limits::for_jobs(jobs),
+            &generate,
+            &mut timed_consume,
+        )
+    })
 }
 
 /// Runs `generate` for `0..total` on up to `jobs` threads and feeds the results

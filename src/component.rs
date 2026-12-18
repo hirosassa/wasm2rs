@@ -265,8 +265,9 @@ fn transpile_component_split_impl<F>(
 where
     F: FnMut(OutputFile) -> Result<(), TranspileError>,
 {
-    let layout = scan(component)?;
-    let exports = wit_exports(component)?;
+    let (layout, exports) = crate::timing::time("component: scan + wit_exports", || {
+        Ok::<_, TranspileError>((scan(component)?, wit_exports(component)?))
+    })?;
     // Without `exports` nothing generates the callback loop that drives an async lift, and its
     // built-ins would come out as plain imports.
     let has_async = exports.iter().any(|e| e.async_abi.is_some());
@@ -310,7 +311,9 @@ where
             data_files,
             wit.external_types.as_deref(),
             |core_imports, imports_trait| {
-                wit_host_glue_for_module(component, &wit, &core_imports, None, imports_trait)
+                crate::timing::time("wit glue", || {
+                    wit_host_glue_for_module(component, &wit, &core_imports, None, imports_trait)
+                })
             },
             sink,
         )?,

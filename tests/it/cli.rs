@@ -971,3 +971,68 @@ fn split_crates_refuses_what_it_cannot_do() {
         .expect("run wasm2rs");
     assert!(String::from_utf8_lossy(&dump.stderr).contains("--split-crates"));
 }
+
+/// `--time` prints one line per transpile phase to stderr and leaves the output untouched.
+#[test]
+fn time_flag_reports_phases_on_stderr_without_changing_the_output() {
+    let (dir, input) = write_sample_wasm("time");
+    let plain = dir.join("plain.rs");
+    let timed = dir.join("timed.rs");
+
+    let run = |out: &std::path::Path, time: bool| {
+        let mut cmd = Command::new(wasm2rs_bin());
+        if time {
+            cmd.arg("--time");
+        }
+        cmd.arg(&input).arg(out).output().expect("run wasm2rs")
+    };
+    let quiet = run(&plain, false);
+    let loud = run(&timed, true);
+    assert!(quiet.status.success() && loud.status.success());
+    assert!(
+        quiet.stderr.is_empty(),
+        "stderr without --time: {}",
+        String::from_utf8_lossy(&quiet.stderr)
+    );
+    let report = String::from_utf8_lossy(&loud.stderr);
+    for phase in [
+        "\n  parse (validate + parse): ",
+        "\n  build_ctx: ",
+        "\n  codegen (wall): ",
+        "\n    per function: render (cpu): ",
+        "\n    per function: strip parens (cpu): ",
+        "\n    consume (concat, in order): ",
+        "\n  finish (helpers, head, tail): ",
+        "\n  write: ",
+        "\n  total: ",
+    ] {
+        assert!(report.contains(phase), "no `{phase}` in:\n{report}");
+    }
+    assert_eq!(
+        std::fs::read(&plain).unwrap(),
+        std::fs::read(&timed).unwrap(),
+        "--time changed the generated code"
+    );
+}
+
+/// `--split-crates` adds its own phase to the report.
+#[test]
+fn time_flag_reports_the_split_crates_phase() {
+    let (dir, input) = write_sample_wasm("time_crates");
+    let out = Command::new(wasm2rs_bin())
+        .args(["--time", "--split-crates=2"])
+        .arg(&input)
+        .arg(dir.join("crates"))
+        .output()
+        .expect("run wasm2rs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        report.contains("split_crates"),
+        "no split phase in:\n{report}"
+    );
+}
