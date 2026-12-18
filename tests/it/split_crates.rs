@@ -246,3 +246,36 @@ fn the_default_output_does_not_change() {
     let again = wasm2rs::transpile_with_options(&wasm, &TranspileOptions::default()).expect("ok");
     assert_eq!(plain, again);
 }
+
+#[test]
+fn the_crates_as_written_build_without_a_main() {
+    // what `build.sh` does: every crate a library, the top one too (nothing follows its last item)
+    for cgu in [1, 2] {
+        let source = transpile(MIXED, &options().with_cgu(cgu));
+        let crates = wasm2rs::split_crates(&source, 2).expect("split");
+        let dir = common::scratch_dir("split_lib");
+        let mut externs: Vec<String> = Vec::new();
+        for (i, c) in crates.iter().enumerate() {
+            let file = format!("{}.rs", c.name);
+            std::fs::write(dir.join(&file), &c.source).expect("write");
+            let mut cmd = Command::new("rustc");
+            cmd.current_dir(&dir)
+                .args(["--edition", "2024", "-A", "warnings", "-L", "."]);
+            cmd.args(["--crate-type=lib", "--crate-name", &c.name, "-o"]);
+            cmd.arg(format!("lib{}.rlib", c.name));
+            let last = i + 1 == crates.len();
+            for e in externs.iter().filter(|e| last || e.as_str() == CORE_CRATE) {
+                cmd.arg("--extern").arg(format!("{e}=lib{e}.rlib"));
+            }
+            let out = cmd.arg(&file).output().expect("rustc");
+            assert!(
+                out.status.success(),
+                "{}: {}",
+                c.name,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            externs.push(c.name.clone());
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

@@ -151,18 +151,57 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
         tail_start -= 1;
     }
     let slice = |a: usize, b: usize| lines.get(a..b).unwrap_or_default();
+    let is_attr = |i: usize| lines.get(i).is_some_and(|l| l.starts_with("#["));
+    if !is_attr(impl_line.saturating_sub(1)) {
+        return Err(fail("`impl Instance` has no attribute line above it"));
+    }
+    if first_cgu > impl_end + 1 && !is_attr(first_cgu - 1) {
+        return Err(fail("`mod cgu_0` has no attribute line above it"));
+    }
     let impl_attr = slice(impl_line.saturating_sub(1), impl_line);
     let items = impl_items(slice(impl_line + 1, impl_end))?;
     let funcs = functions(slice(first_cgu, tail_start), generics)?;
 
-    let mut core_items = Vec::new();
-    let mut top_items = Vec::new();
-    for item in &items {
-        let name = item.name;
-        if name == "new"
-            || name.starts_with("call_ref_t")
-            || item.lines.iter().any(|l| calls_function(l))
-        {
+    // `new`, the dispatchers and what calls a function go to the top crate, and so does what
+    // calls one of those
+    let mut in_top: Vec<bool> = items
+        .iter()
+        .map(|item| {
+            item.name == "new"
+                || item.name.starts_with("call_ref_t")
+                || item.lines.iter().any(|l| calls_function(l))
+        })
+        .collect();
+    loop {
+        let moved: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !in_top.get(*i).copied().unwrap_or(true))
+            .filter(|(_, item)| {
+                items
+                    .iter()
+                    .zip(&in_top)
+                    .filter(|(_, top)| **top)
+                    .any(|(t, _)| {
+                        let call = format!("self.{}(", t.name);
+                        item.lines.iter().any(|l| l.contains(&call))
+                    })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if moved.is_empty() {
+            break;
+        }
+        for i in moved {
+            if let Some(flag) = in_top.get_mut(i) {
+                *flag = true;
+            }
+        }
+    }
+    let mut top_items: Vec<&Item> = Vec::new();
+    let mut core_items: Vec<&Item> = Vec::new();
+    for (item, top) in items.iter().zip(&in_top) {
+        if *top {
             top_items.push(item);
         } else {
             core_items.push(item);
@@ -510,7 +549,7 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
 }
 
 fn render_func(f: &Func, g: &Generics, out: &mut String) -> Result<(), TranspileError> {
-    let (first, rest) = f
+    let (_, rest) = f
         .lines
         .split_first()
         .ok_or_else(|| fail("an empty function"))?;
@@ -523,7 +562,6 @@ fn render_func(f: &Func, g: &Generics, out: &mut String) -> Result<(), Transpile
         params_of_keep_mut(f.params),
         f.ret
     ));
-    let _ = first;
     let body = rest.join("\n");
     // `__s` is the instance in the closures of a tail call
     let routed = via_funcs(&body, "__inst", "F::");
@@ -669,7 +707,18 @@ fn render_top(
     ));
 
     let mut in_mod = false;
-    for l in tail.iter().filter(|l| !l.starts_with("use cgu_")) {
+    // the `use cgu_k::*;` lines and the attribute above each
+    let kept: Vec<&&str> = tail
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| {
+            !l.starts_with("use cgu_")
+                && !(l.starts_with("#[allow(unused_imports)]")
+                    && tail.get(i + 1).is_some_and(|n| n.starts_with("use cgu_")))
+        })
+        .map(|(_, l)| l)
+        .collect();
+    for l in kept {
         s.push_str(l);
         s.push('\n');
         // a module of the glue finds `Api` through its own `use`, which `super::*` brings in

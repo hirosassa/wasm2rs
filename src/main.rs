@@ -121,7 +121,7 @@ fn write_crates(output: Option<String>, rust: &str, parts: usize) -> Result<(), 
     let mut script = String::from(
         "#!/bin/sh\n# Builds the crates in order; the parts are independent and can run in parallel.\n\
          # The last crate is the program: append `fn main` to it (and build it as a binary), or link it. `-C opt-level` is yours.\n\
-         set -e\ncd \"$(dirname \"$0\")\"\nOPT=\"${OPT:--C opt-level=1}\"\nEDITION=\"${EDITION:-2024}\"\n",
+         set -e\npids=\ncd \"$(dirname \"$0\")\"\nOPT=\"${OPT:--C opt-level=1}\"\nEDITION=\"${EDITION:-2024}\"\n",
     );
     let mut all_externs = String::new();
     let last = crates.len().saturating_sub(1);
@@ -141,16 +141,13 @@ fn write_crates(output: Option<String>, rust: &str, parts: usize) -> Result<(), 
         script.push_str(&format!(
             "rustc --edition \"$EDITION\" $OPT --crate-type=lib --crate-name {n} -L . {externs}{n}.rs -o lib{n}.rlib{bg}\n",
             n = c.name,
-            bg = if is_part { " &" } else { "" },
+            bg = if is_part { " &\npids=\"$pids $!\"" } else { "" },
         ));
         if i < last {
             all_externs.push_str(&format!("--extern {n}=lib{n}.rlib ", n = c.name));
         }
-        if i == 0 {
-            // the parts start together once the core is there
-        }
         if i + 1 == last {
-            script.push_str("wait\n");
+            script.push_str("for p in $pids; do wait $p; done\n");
         }
     }
     let script_path = std::path::Path::new(&dir).join("build.sh");
@@ -394,6 +391,9 @@ fn run() -> Result<(), String> {
     } else {
         cgu
     };
+    if split_crates > 0 && output.is_none() {
+        return Err("--split-crates requires an output directory".to_string());
+    }
     if split_crates > 0 && (funcs_per_file > 0 || max_bytes_per_file > 0) {
         return Err("--split-crates writes its own files and cannot be combined with funcs_per_file or max_bytes_per_file".to_string());
     }

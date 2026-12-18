@@ -429,7 +429,9 @@ pub fn run_wasm2rs(
     if split_crates > 0 {
         let crates = wasm2rs::split_crates(&generated, split_crates)
             .map_err(|e| Verdict::Broken(format!("split_crates: {e}")))?;
-        let main = program.get(generated.len()..).unwrap_or_default();
+        let main = program
+            .strip_prefix(generated.as_str())
+            .ok_or_else(|| Verdict::Skip("rust_program no longer starts with the source".into()))?;
         let mut libs: Vec<String> = Vec::new();
         for (i, c) in crates.iter().enumerate() {
             if i + 1 == crates.len() {
