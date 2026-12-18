@@ -59,8 +59,12 @@ pub(crate) enum Hot {
     Consume,
     /// Inside `Consume`: `deps.merge`.
     ConsumeMerge,
+    /// Inside `Consume`: appending the piece to the output buffer.
+    ConsumeConcat,
     /// Inside `Consume`: handing a finished chunk to the sink (split output only).
     ConsumeEmit,
+    /// Outside `Consume`: the consumer freeing a piece it has taken.
+    PieceDrop,
     /// The consumer sleeping until the next piece in order lands: generation is the limit.
     ConsumerWait,
     /// A worker sleeping because it is past the window or the byte budget: consumption is
@@ -70,18 +74,20 @@ pub(crate) enum Hot {
     Regen,
 }
 
-const HOT_NAMES: [&str; 9] = [
+const HOT_NAMES: [&str; 11] = [
     "  per function: render (cpu)",
     "  per function: strip parens (cpu)",
     "  per function: cgu split (cpu)",
     "  consume (concat, in order)",
     "    of which deps.merge",
+    "    of which concat (append to the output buffer)",
     "  emit (chunk flush, incl. the last)",
+    "  freeing consumed pieces (outside consume)",
     "  consumer waiting for a piece",
     "  workers throttled (cpu)",
     "  discarded first pass of regenerated fns (cpu)",
 ];
-static HOT_NANOS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static HOT_NANOS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
 /// Functions regenerated because a tail-call variant would flatten.
 static REGEN_COUNT: AtomicU64 = AtomicU64::new(0);
 /// Upper bounds (ns) of the per-function generation time buckets; the last is unbounded.
@@ -300,6 +306,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("  per function <10us: "), "{text}");
+        assert!(text.contains("of which concat"), "{text}");
+        assert!(text.contains("freeing consumed pieces"), "{text}");
         assert!(text.contains("  slowest function: "), "{text}");
         assert!(text.contains("  worker busy: "), "{text}");
     }

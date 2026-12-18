@@ -858,7 +858,9 @@ fn generate_module_pieces_with(
         if stateful {
             funcs_buf.push('\n');
         }
+        let span = crate::timing::Span::start();
         funcs_buf.push_str(src);
+        span.end_hot(crate::timing::Hot::ConsumeConcat);
         if ctx.cgu.is_some() {
             free_buf.push('\n');
             free_buf.push_str(&meta.free_fns);
@@ -1144,8 +1146,10 @@ pub(crate) fn generate_module_split(
         }
         // A blank line separates each function from the prelude or its
         // predecessor, matching the single-file rendering.
+        let span = crate::timing::Span::start();
         chunk.push('\n');
         chunk.push_str(src);
+        span.end_hot(crate::timing::Hot::ConsumeConcat);
         if cgu {
             free_chunk.push('\n');
             free_chunk.push_str(&meta.free_fns);
