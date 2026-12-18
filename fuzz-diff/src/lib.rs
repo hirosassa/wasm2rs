@@ -376,7 +376,13 @@ pub fn run_wasm2rs(
     let outline = number("FUZZ_OUTLINE");
     // `FUZZ_CGU=N` likewise runs them through `TranspileOptions::cgu` (`N = 2`: a module per two
     // functions), so wasmtime checks that free functions in modules change nothing.
-    let cgu = number("FUZZ_CGU");
+    // `FUZZ_SPLIT_CRATES=N` builds them as `N` crates (`wasm2rs::split_crates`; it implies `--cgu`).
+    let split_crates = number("FUZZ_SPLIT_CRATES");
+    let cgu = if split_crates > 0 && number("FUZZ_CGU") == 0 {
+        2
+    } else {
+        number("FUZZ_CGU")
+    };
     let generated = match wasm2rs::transpile_with_options(
         wasm,
         &wasm2rs::TranspileOptions::default()
@@ -392,21 +398,51 @@ pub fn run_wasm2rs(
     };
     let program = rust_program(&generated, exports, has_memory);
     std::fs::create_dir_all(work).map_err(|e| Verdict::Skip(e.to_string()))?;
-    let src = work.join("gen.rs");
     let bin = work.join("gen");
-    std::fs::write(&src, &program).map_err(|e| Verdict::Skip(e.to_string()))?;
-    let out = Command::new("rustc")
-        .args(["--edition", "2024", "-C", "opt-level=0", "-A", "warnings"])
-        .arg(&src)
-        .arg("-o")
-        .arg(&bin)
-        .output()
-        .map_err(|e| Verdict::Skip(e.to_string()))?;
-    if !out.status.success() {
-        return Err(Verdict::Broken(format!(
-            "does not compile:\n{}",
+    let compile = |name: &str, src: &str, externs: &[String], lib: bool| -> Result<(), Verdict> {
+        let path = work.join(format!("{name}.rs"));
+        std::fs::write(&path, src).map_err(|e| Verdict::Skip(e.to_string()))?;
+        let mut cmd = Command::new("rustc");
+        cmd.args(["--edition", "2024", "-C", "opt-level=0", "-A", "warnings"])
+            .arg("-L")
+            .arg(work);
+        if lib {
+            cmd.args(["--crate-type=lib", "--crate-name", name]);
+        }
+        for e in externs {
+            cmd.arg("--extern").arg(format!("{e}={}", work.join(format!("lib{e}.rlib")).display()));
+        }
+        cmd.arg(&path).arg("-o").arg(if lib {
+            work.join(format!("lib{name}.rlib"))
+        } else {
+            bin.clone()
+        });
+        let out = cmd.output().map_err(|e| Verdict::Skip(e.to_string()))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(Verdict::Broken(format!(
+            "does not compile ({name}):\n{}",
             String::from_utf8_lossy(&out.stderr)
-        )));
+        )))
+    };
+    if split_crates > 0 {
+        let crates = wasm2rs::split_crates(&generated, split_crates)
+            .map_err(|e| Verdict::Broken(format!("split_crates: {e}")))?;
+        let main = program.get(generated.len()..).unwrap_or_default();
+        let mut libs: Vec<String> = Vec::new();
+        for (i, c) in crates.iter().enumerate() {
+            if i + 1 == crates.len() {
+                compile("top", &format!("{}{main}", c.source), &libs, false)?;
+            } else {
+                // the parts depend on the core only
+                let deps: Vec<String> = libs.iter().take(1).cloned().collect();
+                compile(&c.name, &c.source, &deps, true)?;
+                libs.push(c.name.clone());
+            }
+        }
+    } else {
+        compile("gen", &program, &[], false)?;
     }
     // The generated program has no fuel; one that outlives wasmtime's run by this
     // much is stuck, which is a finding in its own right.

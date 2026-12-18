@@ -64,6 +64,9 @@ const NO_HOST: Generics = Generics {
     full: "",
 };
 
+/// A `call_ref_tN` method: its name, parameters after `&mut self`, what follows them, the item.
+type Dispatcher<'a> = (&'a str, &'a str, &'a str, &'a Item<'a>);
+
 /// A function of the module: its `fn` line parsed, and its text.
 struct Func<'a> {
     name: &'a str,
@@ -86,6 +89,8 @@ struct Item<'a> {
 /// `parts` is the number of `wasm2rs_part{k}` crates, at least 1. The functions are dealt out in
 /// order, `1/parts` of the lines each.
 ///
+/// A module without state is returned as it is, as the one crate `wasm2rs_top`.
+///
 /// # Errors
 /// `TranspileError::Internal` when `source` is not a `--cgu` output of a stateful module in one
 /// file.
@@ -101,8 +106,14 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
             .skip(from)
             .find_map(|(i, l)| pred(l).then_some(i))
     };
-    let inst = find(0, &|l| l.starts_with("pub struct Instance"))
-        .ok_or_else(|| fail("no `Instance`: a module without state has no functions to move"))?;
+    // a module without state has free functions already, which `rustc` does not hold against
+    // each other: one crate, the text as it is
+    let Some(inst) = find(0, &|l| l.starts_with("pub struct Instance")) else {
+        return Ok(vec![CrateSource {
+            name: TOP_CRATE.into(),
+            source: source.into(),
+        }]);
+    };
     let generics = if lines.get(inst).is_some_and(|l| l.contains("<H: Imports>")) {
         &HOST
     } else if lines
@@ -123,11 +134,20 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
     })
     .ok_or_else(|| fail("no `impl Instance`"))?;
     let impl_end = find(impl_line, &|l| l == "}").ok_or_else(|| fail("`impl Instance` ends"))?;
-    let first_cgu = find(impl_end, &|l| l.starts_with("mod cgu_0 {"))
-        .ok_or_else(|| fail("no `mod cgu_0`: run the transpiler with `--cgu`"))?;
-    let mut tail_start = find(first_cgu, &|l| l.starts_with("use cgu_0::*;"))
-        .ok_or_else(|| fail("no `use cgu_0::*;`"))?;
-    while tail_start > 0 && lines.get(tail_start - 1).is_some_and(|l| l.starts_with("#[")) {
+    // a module without functions has no `mod cgu_0`: the rest of the text is the tail
+    let (first_cgu, mut tail_start) = match find(impl_end, &|l| l.starts_with("mod cgu_0 {")) {
+        Some(first) => {
+            let uses = find(first, &|l| l.starts_with("use cgu_0::*;"))
+                .ok_or_else(|| fail("no `use cgu_0::*;`"))?;
+            (first, uses)
+        }
+        None => (impl_end + 1, impl_end + 1),
+    };
+    while tail_start > first_cgu
+        && lines
+            .get(tail_start - 1)
+            .is_some_and(|l| l.starts_with("#["))
+    {
         tail_start -= 1;
     }
     let slice = |a: usize, b: usize| lines.get(a..b).unwrap_or_default();
@@ -149,8 +169,11 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
         }
     }
 
-    let mut dispatchers: Vec<(&str, &str, &str, &Item)> = Vec::new();
-    for item in top_items.iter().filter(|i| i.name.starts_with("call_ref_t")) {
+    let mut dispatchers: Vec<Dispatcher> = Vec::new();
+    for item in top_items
+        .iter()
+        .filter(|i| i.name.starts_with("call_ref_t"))
+    {
         let fn_line = item
             .lines
             .iter()
@@ -165,13 +188,15 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
     out.push(CrateSource {
         name: CORE_CRATE.into(),
         source: render_core(
-            slice(0, hdr_end),
-            slice(hdr_end, impl_line.saturating_sub(1)),
-            impl_attr,
-            &core_items,
-            slice(impl_end + 1, first_cgu.saturating_sub(1)),
-            &funcs,
-            &dispatchers,
+            &CoreText {
+                header: slice(0, hdr_end),
+                inst_struct: slice(hdr_end, impl_line.saturating_sub(1)),
+                impl_attr,
+                items: &core_items,
+                externs: slice(impl_end + 1, first_cgu.saturating_sub(1)),
+                funcs: &funcs,
+                dispatchers: &dispatchers,
+            },
             generics,
         ),
     });
@@ -309,10 +334,12 @@ fn functions<'a>(
             i += 1;
         }
         let rest = line.trim_start_matches("pub ").trim_start_matches("fn ");
-        let (name, rest) = rest
-            .split_once(generics.full)
-            .or_else(|| rest.split_once('('))
-            .ok_or_else(|| fail(format!("cannot read the signature `{line}`")))?;
+        let (name, rest) = if generics.full.is_empty() {
+            rest.split_once('(')
+        } else {
+            rest.split_once(generics.full)
+        }
+        .ok_or_else(|| fail(format!("cannot read the signature `{line}`")))?;
         let rest = rest
             .strip_prefix('(')
             .unwrap_or(rest)
@@ -374,13 +401,14 @@ fn params_of(params: &str) -> String {
 fn publicize(lines: &[&str], out: &mut String) {
     let mut in_literal = false;
     let mut in_struct = false;
+    let mut in_inherent = false;
     for line in lines {
         let mut text = (*line).to_string();
         if in_literal {
             in_literal = !ends_literal(line);
-        } else if line.starts_with("static DATA") {
+        } else if line.starts_with("static ") {
             text = format!("pub {line}");
-            in_literal = !ends_literal(line);
+            in_literal = line.contains("= *b\"") && !ends_literal(line);
         } else if ["fn ", "struct ", "enum ", "const ", "type "]
             .iter()
             .any(|p| line.starts_with(p))
@@ -391,29 +419,44 @@ fn publicize(lines: &[&str], out: &mut String) {
             in_struct = line.ends_with('{');
         } else if in_struct && *line == "}" {
             in_struct = false;
-        } else if in_struct {
-            if let Some(field) = line.strip_prefix("    ") {
-                if !field.starts_with("pub ") && !field.starts_with('#') {
-                    text = format!("    pub {field}");
-                }
-            }
+        } else if line.starts_with("impl") && line.ends_with('{') {
+            in_inherent = !line.contains(" for ");
+        } else if *line == "}" {
+            in_inherent = false;
+        } else if let Some(method) = line.strip_prefix("    fn ").filter(|_| in_inherent) {
+            text = format!("    pub fn {method}");
+        } else if let Some(field) = line.strip_prefix("    ").filter(|f| {
+            in_struct && !f.starts_with("pub ") && !f.starts_with('#') && !f.starts_with("//")
+        }) {
+            text = format!("    pub {field}");
         }
         out.push_str(&text);
         out.push('\n');
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_core(
-    header: &[&str],
-    inst_struct: &[&str],
-    impl_attr: &[&str],
-    core_items: &[&Item],
-    externs: &[&str],
-    funcs: &[Func],
-    dispatchers: &[(&str, &str, &str, &Item)],
-    g: &Generics,
-) -> String {
+/// What the core crate is made of.
+#[derive(Clone, Copy)]
+struct CoreText<'a> {
+    header: &'a [&'a str],
+    inst_struct: &'a [&'a str],
+    impl_attr: &'a [&'a str],
+    items: &'a [&'a Item<'a>],
+    externs: &'a [&'a str],
+    funcs: &'a [Func<'a>],
+    dispatchers: &'a [Dispatcher<'a>],
+}
+
+fn render_core(c: &CoreText, g: &Generics) -> String {
+    let CoreText {
+        header,
+        inst_struct,
+        impl_attr,
+        items: core_items,
+        externs,
+        funcs,
+        dispatchers,
+    } = *c;
     let mut s = String::from("#![allow(warnings)]\n");
     publicize(header, &mut s);
     publicize(inst_struct, &mut s);
@@ -438,7 +481,11 @@ fn render_core(
     publicize(externs, &mut s);
     s.push_str(&format!(
         "pub trait Funcs{}: Sized {{\n",
-        if g.full.is_empty() { "" } else { "<H: Imports>" }
+        if g.full.is_empty() {
+            ""
+        } else {
+            "<H: Imports>"
+        }
     ));
     for f in funcs {
         s.push_str(&format!(
@@ -454,54 +501,12 @@ fn render_core(
         s.push_str(&format!(
             "    fn {name}(__inst: &mut Instance{}{}){};\n",
             g.args,
-            params_of(params),
-            ret_text(ret)
+            params_of(&sub_self(params, g)),
+            ret_text(&sub_self(ret, g))
         ));
     }
     s.push_str("}\n");
     s
-}
-
-/// `funcN(__inst` and `__inst.call_ref_tN(` become calls through `F`.
-fn route_calls(body: &str, out: &mut String) {
-    let bytes = body.as_bytes();
-    let mut copied = 0;
-    let mut i = 0;
-    while let Some(off) = body.get(i..).and_then(|r| r.find("__inst")) {
-        let at = i + off;
-        let after = body.get(at + 6..).unwrap_or_default();
-        i = at + 6;
-        if let Some(rest) = after.strip_prefix(".call_ref_t") {
-            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-            if digits > 0 && rest.get(digits..).is_some_and(|r| r.starts_with('(')) {
-                let name_end = at + 6 + ".call_ref_t".len() + digits;
-                out.push_str(body.get(copied..at).unwrap_or_default());
-                out.push_str("F::call_ref_t");
-                out.push_str(body.get(at + 6 + ".call_ref_t".len()..name_end).unwrap_or_default());
-                out.push_str("(__inst, ");
-                copied = name_end + 1;
-                i = copied;
-            }
-            continue;
-        }
-        // `funcN(__inst`: the identifier before the parenthesis
-        if at == 0 || bytes.get(at - 1) != Some(&b'(') {
-            continue;
-        }
-        let ident_end = at - 1;
-        let mut start = ident_end;
-        while start > 0 && bytes.get(start - 1).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
-            start -= 1;
-        }
-        let ident = body.get(start..ident_end).unwrap_or_default();
-        let before = if start == 0 { b' ' } else { bytes.get(start - 1).copied().unwrap_or(b' ') };
-        if ident.starts_with("func") && before != b'.' && before != b':' {
-            out.push_str(body.get(copied..start).unwrap_or_default());
-            out.push_str("F::");
-            copied = start;
-        }
-    }
-    out.push_str(body.get(copied..).unwrap_or_default());
 }
 
 fn render_func(f: &Func, g: &Generics, out: &mut String) -> Result<(), TranspileError> {
@@ -520,14 +525,25 @@ fn render_func(f: &Func, g: &Generics, out: &mut String) -> Result<(), Transpile
     ));
     let _ = first;
     let body = rest.join("\n");
-    route_calls(&body, out);
+    // `__s` is the instance in the closures of a tail call
+    let routed = via_funcs(&body, "__inst", "F::");
+    out.push_str(&via_funcs(&routed, "__s", "F::"));
     out.push('\n');
     Ok(())
 }
 
+/// `Self`, the instance in a method, as the type in a trait of the functions.
+fn sub_self(text: &str, g: &Generics) -> String {
+    replace_word(text, "Self", &format!("Instance{}", g.args))
+}
+
 /// `-> R` as ` -> R`, nothing as nothing.
 fn ret_text(ret: &str) -> String {
-    if ret.is_empty() { String::new() } else { format!(" {ret}") }
+    if ret.is_empty() {
+        String::new()
+    } else {
+        format!(" {ret}")
+    }
 }
 
 /// `from` as a whole word replaced by `to`.
@@ -560,18 +576,21 @@ fn params_of_keep_mut(params: &str) -> String {
 fn render_top(
     funcs: &[Func],
     part_of: &[usize],
-    dispatchers: &[(&str, &str, &str, &Item)],
+    dispatchers: &[Dispatcher],
     top_items: &[&Item],
     tail: &[&str],
     g: &Generics,
     parts: usize,
 ) -> Result<String, TranspileError> {
     let mut s = String::from("#![allow(warnings)]\n");
-    s.push_str(&format!("extern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n"));
+    s.push_str(&format!(
+        "extern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n"
+    ));
     for k in 0..parts {
         s.push_str(&format!("extern crate {};\n", part_crate(k)));
     }
     let funcs_trait = format!("Funcs{}", g.args);
+    let qual = format!("<Top as {funcs_trait}>::");
     s.push_str("pub struct Top;\n");
     s.push_str(&format!("impl{} {funcs_trait} for Top {{\n", g.full));
     for (f, k) in funcs.iter().zip(part_of) {
@@ -602,9 +621,13 @@ fn render_top(
         s.push_str(&format!(
             "    fn {name}(__inst: &mut Instance{}{}){} {{\n{}\n    }}\n",
             g.args,
-            params_of(params),
-            ret_text(ret),
-            via_funcs(&replace_word(&inner, "self", "__inst"), "__inst", &funcs_trait)
+            params_of(&sub_self(params, g)),
+            ret_text(&sub_self(ret, g)),
+            via_funcs(
+                &sub_self(&replace_word(&inner, "self", "__inst"), g),
+                "__inst",
+                &qual
+            )
         ));
     }
     s.push_str("}\n");
@@ -612,7 +635,10 @@ fn render_top(
     // the methods that need the functions: `Api`, implemented for `Instance`
     let mut sigs = String::new();
     let mut bodies = String::new();
-    for item in top_items.iter().filter(|i| !i.name.starts_with("call_ref_t")) {
+    for item in top_items
+        .iter()
+        .filter(|i| !i.name.starts_with("call_ref_t"))
+    {
         let fi = item
             .lines
             .iter()
@@ -632,7 +658,7 @@ fn render_top(
             } else {
                 (*l).to_string()
             };
-            bodies.push_str(&via_funcs(&text, "self", &funcs_trait));
+            bodies.push_str(&via_funcs(&text, "self", &qual));
             bodies.push('\n');
         }
     }
@@ -659,8 +685,7 @@ fn render_top(
 
 /// In text that calls `recv.funcN(..)`, `funcN(recv, ..)` and `recv.call_ref_tN(..)`, `recv`
 /// being the instance: the same calls through `Funcs`.
-fn via_funcs(text: &str, recv: &str, funcs_trait: &str) -> String {
-    let qual = format!("<Top as {funcs_trait}>::");
+fn via_funcs(text: &str, recv: &str, qual: &str) -> String {
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     // `recv.funcN(` and `recv.call_ref_tN(`
     let method = format!("{recv}.");
@@ -678,7 +703,7 @@ fn via_funcs(text: &str, recv: &str, funcs_trait: &str) -> String {
             && after_name.starts_with('(')
         {
             pass1.push_str(before);
-            pass1.push_str(&qual);
+            pass1.push_str(qual);
             pass1.push_str(name);
             pass1.push('(');
             pass1.push_str(recv);
@@ -707,7 +732,7 @@ fn via_funcs(text: &str, recv: &str, funcs_trait: &str) -> String {
         let qualified = prev.is_some_and(|b| b == b'.' || b == b':' || b == b'>');
         out.push_str(before.get(..ident_at).unwrap_or_default());
         if ident.starts_with("func") && !qualified {
-            out.push_str(&qual);
+            out.push_str(qual);
         }
         out.push_str(ident);
         out.push_str(&call);

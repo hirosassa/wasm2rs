@@ -146,6 +146,7 @@ mod simd_coverage;
 mod simd_intrinsics;
 mod spec_wast;
 mod split;
+mod split_crates;
 mod split_dispatch;
 mod state;
 mod streaming;

@@ -389,7 +389,11 @@ fn run() -> Result<(), String> {
     };
 
     // the functions of every crate are free functions of `--cgu`
-    let cgu = if split_crates > 0 && cgu == 0 { 500 } else { cgu };
+    let cgu = if split_crates > 0 && cgu == 0 {
+        500
+    } else {
+        cgu
+    };
     if split_crates > 0 && (funcs_per_file > 0 || max_bytes_per_file > 0) {
         return Err("--split-crates writes its own files and cannot be combined with funcs_per_file or max_bytes_per_file".to_string());
     }
