@@ -645,8 +645,12 @@ fn spectest_host(generated: &str, spectest: &SpectestImports, links: &Links) -> 
         .iter()
         .map(|(e, ty)| format!(", pub x{e}: std::rc::Rc<std::cell::RefCell<{ty}>>"))
         .collect();
+    let memory_max = links.memory_max.map_or_else(String::new, |max| {
+        let max = max.map_or_else(|| "None".to_string(), |m| format!("Some({m})"));
+        format!("fn memory_max_pages(&self) -> Option<u64> {{ {max} }}\n")
+    });
     format!(
-        "pub struct Host {{ pub table: Vec<u32>, pub memory: Vec<u8>{exporters} }}\n#[allow(unused_variables)]\nimpl Imports for Host {{\n{methods}}}\n"
+        "pub struct Host {{ pub table: Vec<u32>, pub memory: Vec<u8>{exporters} }}\n#[allow(unused_variables)]\nimpl Imports for Host {{\n{methods}{memory_max}}}\n"
     )
 }
 
@@ -660,11 +664,6 @@ fn grows_imported_spectest(wasm: &[u8], spectest: &SpectestImports) -> bool {
         Operator::MemoryGrow { .. } => spectest.memory || spectest.shared_memory,
         _ => false,
     })
-}
-
-/// Whether a function body runs `memory.grow`.
-fn grows_memory(wasm: &[u8]) -> bool {
-    all_ops(wasm).any(|op| matches!(op, Operator::MemoryGrow { .. }))
 }
 
 /// The operators of every function body of a binary.
@@ -810,9 +809,6 @@ fn start_group_inner(
         && grows_imported_spectest(&wasm, &spectest)
     {
         return Err("grows an imported spectest table or memory: its limit is not enforced".into());
-    }
-    if links.memory_max_differs && grows_memory(&wasm) {
-        return Err("grows an imported memory whose maximum is the exporter's, not its own".into());
     }
     let generated = transpile_module(&wasm).map_err(|e| format!("transpile failed: {e:?}"))?;
     let stateful = generated.contains("pub struct Instance");
@@ -1992,8 +1988,8 @@ fn a_skipped_module_taints_the_instances_it_imports_from() {
 }
 
 #[test]
-fn a_memory_whose_maximum_differs_from_the_exporters_is_not_grown() {
-    // The generated code enforces the importer's declared maximum (8), the memory's own is 2.
+fn growing_an_imported_memory_is_bounded_by_the_exporters_maximum() {
+    // The importer declares 8 pages, the memory's own maximum is 2.
     let report = run_wast(
         "spec_link_memory_max",
         r#"
@@ -2002,14 +1998,28 @@ fn a_memory_whose_maximum_differs_from_the_exporters_is_not_grown() {
 (module (memory (import "M" "m") 1 8)
   (func (export "grow") (param i32) (result i32) local.get 0 memory.grow))
 (assert_return (invoke "grow" (i32.const 3)) (i32.const -1))
+(assert_return (invoke "grow" (i32.const 1)) (i32.const 1))
+(assert_return (invoke "grow" (i32.const 1)) (i32.const -1))
 "#,
     );
-    assert_eq!(report.executed, 0);
-    assert!(
-        report.skipped.iter().any(|s| s.contains("maximum")),
-        "{:?}",
-        report.skipped
+    assert_eq!(report.executed, 3);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+fn an_imported_memory_with_no_exporter_maximum_grows_past_the_importers() {
+    let report = run_wast(
+        "spec_link_memory_unbounded",
+        r#"
+(module $M (memory (export "m") 1))
+(register "M" $M)
+(module (memory (import "M" "m") 1 2)
+  (func (export "grow") (param i32) (result i32) local.get 0 memory.grow))
+(assert_return (invoke "grow" (i32.const 3)) (i32.const 1))
+"#,
     );
+    assert_eq!(report.executed, 1);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
 }
 
 #[test]

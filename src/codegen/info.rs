@@ -27,6 +27,11 @@ pub(crate) struct MemInfo {
     /// The declared maximum, in pages (`memory.grow` fails past it).
     pub max_pages: Option<u64>,
     pub imported: bool,
+    /// Declared by a wasm `(import .. (memory ..))`: the exporter's maximum governs
+    /// `memory.grow`, which the host reports through `Imports::memory_max_pages`
+    /// (`max_pages` is only that method's default). False for a `--import-memory`
+    /// memory, which is the module's own.
+    pub host_max: bool,
     /// Whether the memory is declared `shared` (threads proposal). A single
     /// defined shared memory is backed by a thread-shareable, lock-free
     /// `SharedMemory` so its atomics are genuinely atomic across OS threads.

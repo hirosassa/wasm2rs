@@ -62,8 +62,6 @@ initializing its segments (no vendored file has one yet: the unit tests cover it
 - a tag import, and a function imported from a module that defines tags: `Wasm2RsException` is a type of each
   generated module, so an exception thrown by another module is not one to the importer;
 - a re-exported function or global (an import the exporter did not define), a reference-typed global import, a shared or multi-memory import, a function whose type differs only by GC subtyping;
-- a module that grows an imported memory whose declared maximum is not its exporter's (the generated code
-  enforces the importer's own maximum).
 
 Vendored for this: `linking`, `imports2`, `imports4`.
 

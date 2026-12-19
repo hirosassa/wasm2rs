@@ -1020,6 +1020,7 @@ fn merge_memories(ir: &mut ModuleIr<'_>, appended: &[(usize, ModuleIr<'_>)]) {
                 max_pages: mem.max_pages,
                 // Only the first memory of the merged module can be host-lent.
                 imported: mem.imported && ir.memories.is_empty(),
+                host_max: mem.host_max && ir.memories.is_empty(),
                 shared: mem.shared,
                 memory64: mem.memory64,
             });

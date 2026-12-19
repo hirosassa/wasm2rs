@@ -3,7 +3,7 @@
 use crate::TranspileError;
 use crate::codegen::helpers::table_accessor;
 use crate::codegen::{
-    ImportInfo, ImportedGlobalInfo, ModuleCtx, ModuleParts, WasiFn, index_u32, rust_type,
+    ImportInfo, ImportedGlobalInfo, MemInfo, ModuleCtx, ModuleParts, WasiFn, index_u32, rust_type,
     rust_types, table_elem_rust,
 };
 use std::collections::{HashMap, HashSet};
@@ -283,7 +283,7 @@ pub(super) fn import_trait_lines(
     ctx: &ModuleCtx<'_>,
     imports: &[ImportInfo],
     imported_globals: &[ImportedGlobalInfo],
-    mem_imported: bool,
+    host_memory: Option<&MemInfo>,
     imported_tables: usize,
     dispatch_sigs: &HashSet<u32>,
 ) -> Result<Vec<String>, TranspileError> {
@@ -300,9 +300,18 @@ pub(super) fn import_trait_lines(
         "&mut self"
     };
     // Imported memory: the host lends its buffer for loads/stores/grow.
-    if mem_imported {
+    if let Some(mem) = host_memory {
         lines.push("    fn memory(&self) -> &[u8];".to_string());
         lines.push("    fn memory_mut(&mut self) -> &mut Vec<u8>;".to_string());
+        // The exporter's maximum bounds `memory.grow`; the default is the one this module declares.
+        if mem.host_max {
+            let default = mem
+                .max_pages
+                .map_or_else(|| "None".to_string(), |m| format!("Some({m})"));
+            lines.push("    fn memory_max_pages(&self) -> Option<u64> {".to_string());
+            lines.push(format!("        {default}"));
+            lines.push("    }".to_string());
+        }
     }
     // Imported tables: the host lends each `Vec<u32>` (`Vec<GcRef>` for an
     // `exnref` table) for get/set/size/grow and for indirect-call dispatch (each

@@ -361,6 +361,34 @@ fn only_a_non_shared_imported_memory_is_lent_by_the_host() {
 }
 
 #[test]
+fn a_wasm_imported_memory_asks_the_host_for_its_maximum_with_the_declared_one_as_default() {
+    let grow = |memory: &str| {
+        gen_src(&format!(
+            "(module (import \"env\" \"memory\" {memory}) (func (export \"g\") (result i32) (memory.grow (i32.const 1))))"
+        ))
+    };
+    let bounded = grow("(memory 1 8)");
+    assert!(
+        bounded.contains("fn memory_max_pages(&self) -> Option<u64> {\n        Some(8)"),
+        "{bounded}"
+    );
+    assert!(
+        bounded.contains("self.imports.memory_max_pages()"),
+        "{bounded}"
+    );
+    let unbounded = grow("(memory 1)");
+    assert!(
+        unbounded.contains("fn memory_max_pages(&self) -> Option<u64> {\n        None"),
+        "{unbounded}"
+    );
+    // A defined memory keeps its own maximum.
+    let defined = gen_src(
+        "(module (memory 1 8) (func (export \"g\") (result i32) (memory.grow (i32.const 1))))",
+    );
+    assert!(!defined.contains("memory_max_pages"), "{defined}");
+}
+
+#[test]
 fn a_pthread_stack_is_set_up_only_when_the_module_exports_both_stack_functions() {
     let module = |exports: &str| {
         gen_src(&format!(

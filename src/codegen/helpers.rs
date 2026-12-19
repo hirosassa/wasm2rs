@@ -224,16 +224,17 @@ pub(super) fn helper_lines(
     helper: Helper,
     mem: u32,
     max_pages: Option<u64>,
+    host_max: bool,
     unsafe_memory: bool,
     typed_traps: bool,
     memory64: bool,
 ) -> Vec<String> {
-    let base = base_helper_lines(helper, max_pages);
+    let base = base_helper_lines(helper, max_pages, host_max);
     // Order matters: widening replaces the grow/fill/copy templates (scalar
     // accesses are widened later by `AccessCtx::render`), and the unchecked form
     // is derived from the (possibly widened) template.
     let base = if memory64 {
-        widen_helper_lines(helper, max_pages, base)
+        widen_helper_lines(helper, max_pages, host_max, base)
     } else {
         base
     };
@@ -356,7 +357,12 @@ pub(super) fn index_expr64(code: &str) -> String {
 /// need no rewrite — their `@ADDR`/`@OFF`/`@EA` placeholders resolve to `i64`/`u64`
 /// and an effective address clamped like [`index_expr64`] (so an address whose sum
 /// with the offset overflows `u64` still traps) in [`AccessCtx::render`].
-fn widen_helper_lines(helper: Helper, max_pages: Option<u64>, base: Vec<String>) -> Vec<String> {
+fn widen_helper_lines(
+    helper: Helper,
+    max_pages: Option<u64>,
+    host_max: bool,
+    base: Vec<String>,
+) -> Vec<String> {
     let owned = |lines: &[&str]| lines.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
     match helper {
         Helper::Grow => {
@@ -369,7 +375,15 @@ fn widen_helper_lines(helper: Helper, max_pages: Option<u64>, base: Vec<String>)
             ];
             // The declared maximum, when any, bounds growth before the (possibly
             // huge) allocation is attempted.
-            if let Some(max) = max_pages {
+            // An imported memory is bounded by its exporter's maximum, which the host reports.
+            if host_max {
+                lines.push(
+                    "    if self.imports.memory_max_pages().is_some_and(|max| new_pages > max) {"
+                        .to_string(),
+                );
+                lines.push("        return -1;".to_string());
+                lines.push("    }".to_string());
+            } else if let Some(max) = max_pages {
                 lines.push(format!("    if new_pages > {max} {{"));
                 lines.push("        return -1;".to_string());
                 lines.push("    }".to_string());
@@ -495,7 +509,7 @@ pub(super) fn shared_helper_lines(helper: Helper) -> Vec<String> {
     // (`SharedMemory::with_max`, enforced in `SharedMemory::grow`); an imported
     // shared memory relies on the reservation the host made. Either way the
     // template's per-memory bound is not used here.
-    let base = base_helper_lines(helper, None);
+    let base = base_helper_lines(helper, None, false);
     let ctx = AccessCtx {
         name: helper_name(helper).to_string(),
         read: "__m".to_string(),
@@ -541,7 +555,7 @@ pub(super) fn shared_helper_lines(helper: Helper) -> Vec<String> {
     clippy::expect_used,
     reason = "every memory helper but `Grow` has a section in mem_helpers.tpl, which tests cover"
 )]
-fn base_helper_lines(helper: Helper, max_pages: Option<u64>) -> Vec<String> {
+fn base_helper_lines(helper: Helper, max_pages: Option<u64>, host_max: bool) -> Vec<String> {
     match helper {
         // `delta` is an unsigned page count. Growth past the memory's own bound,
         // `min(declared maximum, wasm32 limit of 65536 pages = 4 GiB)`, fails
@@ -550,10 +564,16 @@ fn base_helper_lines(helper: Helper, max_pages: Option<u64>) -> Vec<String> {
             "fn @NAME(&mut self, delta: i32) -> i32 {".to_string(),
             format!("    let old_pages = (@R.len() / {WASM_PAGE_SIZE}) as u64;"),
             "    let new_pages = old_pages + (delta as u32 as u64);".to_string(),
-            format!(
-                "    if new_pages > {} {{",
-                max_pages.map_or(WASM_MAX_PAGES, |m| m.min(WASM_MAX_PAGES))
-            ),
+            if host_max {
+                format!(
+                    "    if new_pages > self.imports.memory_max_pages().map_or({WASM_MAX_PAGES}, |m| m.min({WASM_MAX_PAGES})) {{"
+                )
+            } else {
+                format!(
+                    "    if new_pages > {} {{",
+                    max_pages.map_or(WASM_MAX_PAGES, |m| m.min(WASM_MAX_PAGES))
+                )
+            },
             "        return -1;".to_string(),
             "    }".to_string(),
             // `new_pages * 65536` can reach 2^32, which wraps a 32-bit `usize`; a
@@ -599,7 +619,7 @@ mod tests {
             .count();
         assert_eq!(sections, HELPER_ORDER.len() - 1);
         for helper in HELPER_ORDER.into_iter().filter(|h| *h != Helper::Grow) {
-            let lines = base_helper_lines(helper, None);
+            let lines = base_helper_lines(helper, None, false);
             assert!(
                 lines
                     .first()
@@ -622,6 +642,7 @@ mod tests {
                             helper,
                             mem,
                             Some(5),
+                            false,
                             unsafe_memory,
                             false,
                             memory64,
@@ -638,7 +659,7 @@ mod tests {
     #[test]
     fn address_templates_use_placeholders_not_32bit_literals() {
         for helper in HELPER_ORDER {
-            for line in base_helper_lines(helper, Some(5)) {
+            for line in base_helper_lines(helper, Some(5), false) {
                 assert!(
                     !line.contains("addr: i32") && !line.contains("offset: u32"),
                     "{}: {line}",
@@ -657,8 +678,8 @@ mod tests {
     fn memory64_widens_every_address_operand() {
         let widened = ["Grow", "MemoryFill", "MemoryCopy", "TableCopy", "TableFill"];
         for helper in HELPER_ORDER {
-            let narrow = helper_lines(helper, 0, None, false, false, false).join("\n");
-            let wide = helper_lines(helper, 0, None, false, false, true).join("\n");
+            let narrow = helper_lines(helper, 0, None, false, false, false, false).join("\n");
+            let wide = helper_lines(helper, 0, None, false, false, false, true).join("\n");
             if narrow.contains("addr: i32") {
                 assert!(
                     wide.contains("addr: i64, offset: u64"),

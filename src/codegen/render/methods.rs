@@ -97,10 +97,12 @@ pub(super) fn helper_method_lines(
                     let info = memories.get(mem as usize);
                     let is64 = info.is_some_and(|m| m.memory64);
                     let max_pages = info.and_then(|m| m.max_pages);
+                    let host_max = info.is_some_and(|m| m.host_max && !m.shared);
                     inner.extend(helper_lines(
                         helper,
                         mem,
                         max_pages,
+                        host_max,
                         unsafe_memory,
                         typed_traps,
                         is64,
