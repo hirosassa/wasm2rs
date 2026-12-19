@@ -25,7 +25,7 @@ Issue numbers are open issues unless stated otherwise. Unsupported input is refu
 | SIMD (128-bit) | supported | all `simd_*` vendored except `simd_linking`, `simd_memory-multi` (nothing executable); integer files replayed again with `--simd-intrinsics` | A `v128` exception payload or continuation value is rejected. |
 | Relaxed SIMD | supported | vendored (`relaxed_*`, `i8x16_relaxed_swizzle`, `i16x8_relaxed_q15mulr_s`); results the spec lets vary are skipped | |
 | Threads / atomics / shared memory | supported | vendored under `tests/spec/threads/` (`atomic`, `memory`, `imports`, `exports`); `atomic.wast` runs single-threaded, real threads in `tests/it/atomics_threads.rs` | Shared memory must be the module's only memory; no shared tables. |
-| Exception handling, new (`try_table`, `throw`, `throw_ref`, `exnref`) | supported | vendored (`throw`, `throw_ref`, `try_table`, `unwind`); `try_table` replays only 2 assertions (the rest need imports) | Payloads of managed GC reference or `v128` type are rejected (funcref/externref/exnref are fine). |
+| Exception handling, new (`try_table`, `throw`, `throw_ref`, `exnref`) | supported | vendored (`throw`, `throw_ref`, `try_table`, `unwind`); `try_table` replays 18 assertions (the rest import a tag from a registered module; an exception does not cross a module boundary) | Payloads of managed GC reference or `v128` type are rejected (funcref/externref/exnref are fine). |
 | Exception handling, legacy (`try`, `catch`, `delegate`, `rethrow`) | supported | no testsuite file (`tests/it/exceptions.rs`) | Same payload limits. |
 | Tail calls | supported | vendored (`return_call`, `return_call_indirect`, `return_call_ref`) | Not across a continuation. |
 | Function references | supported | vendored (`call_ref`, `return_call_ref`, `br_on_null`, `br_on_non_null`, `ref_as_non_null`) | |
@@ -33,9 +33,7 @@ Issue numbers are open issues unless stated otherwise. Unsupported input is refu
 | Stack switching (`cont.new`, `resume`, `suspend`, `switch`) | partial | `switch` vendored; `tag` deliberately not (the proposal allows tag results) | Values are `i32`/`i64`/`f32`/`f64` only; no suspension across `call_indirect`/`call_ref`; `try`/`try_table`/nested `resume` inside a continuation body are rejected. |
 | Wide arithmetic | supported | vendored (`wide-arithmetic`, 107 assertions) | Rejected in a module linked by `--component` (see section 2). |
 
-Things the testsuite harness cannot replay yet, for every file: `register`, multi-module
-linking and imports other than the standard `spectest` host (#539); text-format
-`assert_malformed` (rejected by the `wast` parser itself).
+What the testsuite harness cannot replay (details in `tests/spec/README.md`, "Linking"): a table shared between modules (#556), tag imports across modules, `assert_unlinkable` for a type mismatch (imports are typed Rust trait methods, so it is a compile-time error), and text-format `assert_malformed` (rejected by the `wast` parser itself). `register` and cross-module function/global/memory imports are replayed (`linking`, `imports2`, `imports4` are vendored).
 
 ## 2. WASI and components
 
@@ -76,7 +74,7 @@ Authoritative text: `wasm2rs --help` and [cli-reference.md](cli-reference.md).
 |---|---|---|
 | GC-typed tables, GC global initializers, GC element items | parse / const-expr | #547 |
 | Vendoring `i31`, `ref_test`, `ref_cast`, `extern` and replaying `br_on_cast*` | tests | #538 |
-| Spec harness: `register`, multi-module linking, non-spectest imports | tests | #539 |
+| Spec harness: cross-module tables, exception tags and imported-memory limits cannot be replayed (needs a transpiler change) | tests | #556 |
 | Linked lifts with several `realloc` functions | `--component` | #314 |
 | WASI 0.2.x `@unstable` items in `Host` | `wasm2rs-wasi` | #342 |
 | WASI 0.3 canonical built-ins / scheduler | `--component` | #365 |
