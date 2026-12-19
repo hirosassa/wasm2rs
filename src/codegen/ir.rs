@@ -205,7 +205,7 @@ pub(crate) enum Node {
     },
     /// A run of sibling statements moved into an immediately-called closure (see
     /// [`TranspileOptions::outline`](crate::TranspileOptions::outline)). Only produced by
-    /// the [`outline`](super::outline) pass on the nested rendering path.
+    /// the [`outline`] pass on the nested rendering path.
     Outlined(Box<OutlinedNode>),
 }
 /// A closure holding a run of statements of a large function body.
@@ -783,8 +783,8 @@ pub(crate) fn estimate_body_len(nodes: &[Node]) -> usize {
 /// parser's stack limit.
 pub(crate) const FLATTEN_DEPTH_THRESHOLD: usize = 40;
 /// Whether a body can be lowered to a flat dispatch loop. A body containing a
-/// `try` region or a condition-less (`br_if`-only) `if` has no flat lowering and
-/// stays nested.
+/// `try` region, an outlined closure ([`Node::Outlined`]) or a condition-less
+/// (`br_if`-only) `if` has no flat lowering and stays nested.
 ///
 /// Walked with an explicit stack rather than by recursion, so a deeply nested
 /// module (the very case that triggers flattening) cannot overflow the thread's
@@ -835,19 +835,6 @@ pub(crate) fn is_structurable_loop(region: &RegionNode) -> bool {
         && subtree_depth(&region.body) <= STRUCT_BUDGET
         && can_flatten(&region.body)
 }
-/// Lower a structured body to a flat state machine: `let mut pc = …; 'sm: loop {
-/// match pc { … } }`. Each control region becomes one or more flat `match` arms
-/// linked by `pc` assignments, so the rendered nesting is a small constant
-/// regardless of the wasm nesting depth. The caller must have checked
-/// [`can_flatten`] first.
-///
-/// `trailing` is the function's tail expression (the value produced by falling
-/// through the whole body), returned from the exit state. Every arm either loops
-/// (setting `pc`) or `return`s, so the dispatch loop diverges (`!`) and is a
-/// valid tail for any return type. `returns_value` says whether the function has
-/// a result: a value-returning function with no `trailing` never falls through,
-/// so its exit state is unreachable. Returns the flat body as already-indented
-/// [`Node::Line`]s.
 /// Max region-nesting depth within `nodes` (0 if nothing nested). Bounds how
 /// deep a structured loop would render; [`is_structurable_loop`] uses it to keep
 /// the specialised nesting well under rustc's parser limit.
@@ -866,6 +853,20 @@ pub(crate) fn subtree_depth(nodes: &[Node]) -> usize {
     }
     max
 }
+/// Lower a structured body to a flat state machine: `let mut pc = …; 'sm: loop {
+/// match pc { … } }`. Each control region becomes one or more flat `match` arms
+/// linked by `pc` assignments, so the rendered nesting is a small constant
+/// regardless of the wasm nesting depth. The caller must have checked
+/// [`can_flatten`] first.
+///
+/// `trailing` is the function's tail expression (the value produced by falling
+/// through the whole body), returned from the exit state. Every arm either loops
+/// (setting `pc`) or `return`s, so the dispatch loop diverges (`!`) and is a
+/// valid tail for any return type. `returns_value` says whether the function has
+/// a result: a value-returning function with no `trailing` never falls through,
+/// so its exit state is unreachable. `split` (see [`SplitPlan`]) lets an oversized
+/// dispatch be divided into part functions. Returns the flat body (and any split
+/// state structs) as [`DispatchArtifacts`].
 pub(crate) fn flatten_body(
     nodes: Vec<Node>,
     trailing: Option<String>,

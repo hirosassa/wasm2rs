@@ -8,7 +8,8 @@
 //! inlines a closure called once.
 //!
 //! A run is outlined when
-//! - nothing in it is a `try` (it has closures and escape handling of its own),
+//! - nothing in it is a `try`, `suspend`, `checkpoint` or `switch` (they have closures and escape
+//!   handling of their own),
 //! - a `let` in it is not used after it (the closure would hide the binding), and
 //! - every `return`/`break`/`continue`/`br_table` arm that leaves it can be passed back through
 //!   the closure's result: `Ok(code)` for a branch (`0` = fell through), `Err(result)` for a

@@ -1,7 +1,7 @@
 //! GC phase 4b: heap-allocated `struct` and `array` object operators.
 //!
-//! Every managed object is a `GcRef::Obj(Rc<RefCell<Vec<GcSlot>>>)` (see the
-//! module-scope `GCREF_DEF`): a struct's slots are its fields in declaration
+//! Every managed object is a `GcRef::Obj { ty, slots }` whose `slots` is an
+//! `Rc<RefCell<Vec<GcSlot>>>` (see the module-scope `GCREF_DEF`): a struct's slots are its fields in declaration
 //! order, an array's slots are its elements. `struct.new`/`array.new` allocate;
 //! the `get`/`set`/`len` operators dereference (trapping on a null handle via
 //! `GcRef::obj()`), reading or writing a slot by index. Packed (`i8`/`i16`)

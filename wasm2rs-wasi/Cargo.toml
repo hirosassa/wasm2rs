@@ -15,7 +15,8 @@ default = ["os-random"]
 # The OS's CSPRNG (through `getrandom`) as the default source of `wasi:random/random`.
 # Without it a `RandomSource` must be given to the builder.
 os-random = ["dep:getrandom"]
-# `UreqClient`, an `HttpClient` over `ureq` (TLS through rustls, as `ureq` enables it by default).
+# `UreqClient`, an `HttpClient` over `ureq` (TLS through rustls, as `ureq` enables it by default),
+# and `Http1Client`, a plain-HTTP client for trailers (no extra dependency).
 http-client = ["dep:ureq"]
 
 [dependencies]

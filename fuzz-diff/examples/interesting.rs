@@ -1,5 +1,5 @@
-//! Exit status 0 when the module (path given, or the file named by
-//! `$WASM_SHRINK_INPUT`... here simply argv[1]) makes wasmtime and wasm2rs disagree.
+//! Exit status 0 when the module (the path in argv[1]) makes wasmtime and wasm2rs disagree
+//! (a mismatch, or a generated program that does not build or run); 1 otherwise.
 //! Meant as the predicate for `wasm-tools shrink`.
 use wasm2rs_fuzz_diff::{Verdict, differential};
 

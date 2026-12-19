@@ -2,7 +2,7 @@
 // starts a section that runs to the next blank line. `@NAME` is the method name,
 // `@R` / `@W` the read / write accessors of the memory bytes, and `@ADDR` /
 // `@OFF` / `@EA` the address operand types and effective address. The
-// placeholders make these lines invalid Rust, so unlike the other `rt_src` files
+// placeholders make these lines invalid Rust, so unlike the plain `rt_src` files
 // they are not compiled here; the rendered methods are compiled by the e2e tests.
 // `memory.grow` depends on the memory's bound, so it stays in `helpers.rs`.
 
