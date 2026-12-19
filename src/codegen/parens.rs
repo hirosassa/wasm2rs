@@ -496,9 +496,11 @@ mod tests {
         assert_eq!(strip(src), src);
         let src = "f((a), '\\x";
         assert_eq!(strip(src), src);
-        // A lone trailing quote is not a literal and must not panic.
-        let src = "f((a)); '";
-        assert_eq!(strip(src), "f(a); '");
+    }
+
+    #[test]
+    fn a_lone_trailing_quote_is_a_lifetime_start_not_an_imbalance() {
+        assert_eq!(strip("f((a)); '"), "f(a); '");
     }
 
     #[test]
