@@ -32,7 +32,7 @@ Not vendored yet: `type`, `token`, `annotations`, `id`, `obsolete-keywords`, `ut
 `memory64-imports`, `i32x4_relaxed_trunc` and `linking` (nothing would run: only
 `assert_malformed`/`assert_unlinkable`/`register`), `names` (the `wast` parser's confusing-unicode lint
 rejects it), `tag` (the stack-switching proposal allows tag results, so its `assert_invalid`
-"non-empty tag result type" is intentionally accepted), and the `gc` and threads files.
+"non-empty tag result type" is intentionally accepted), and the `gc` files (the threads files are vendored, see below).
 
 `return_call*`, `switch` and the exception-handling files
 (`throw`, `throw_ref`, `try_table`, `unwind`) are vendored. `global`, `elem` and `data` are vendored
@@ -64,3 +64,18 @@ Deliberately not vendored (each would execute nothing, or cannot pass for a stat
 - `tag`: see above (the stack-switching proposal allows tag results).
 - `skip-stack-guard-page`: it probes an engine's guard page. The leaf function has 1056 `i64` locals,
   so its unoptimized native frame alone overflows the thread stack before `--call-depth-limit` can matter.
+
+## Threads (`threads/`)
+
+`atomic`, `memory`, `imports` and `exports` of `proposals/threads/` (same testsuite commit), under
+`tests/spec/threads/` because their names clash with the merged-proposal files. Each is replayed
+plain and with `typed_traps` (`spec_threads_*`, `typed_spec_threads_*`): the option changes the shared-memory
+misaligned/out-of-bounds atomic traps. `atomic.wast` has no multi-thread directive (the wast format has none), so all
+294 assertions run single-threaded; real multi-thread behaviour is covered by `tests/it/atomics_threads.rs`.
+`spectest.shared_memory` is replayed as a host-created `SharedMemory`.
+
+Skipped, with the reason reported by the harness:
+- `assert_invalid` "multiple memories" / "multiple tables": the files predate multi-memory and reference types,
+  where a second memory or table is valid (and supported).
+- `imports`: `assert_unlinkable` and `register` (no multi-module linking), text-format `assert_malformed`.
+- Shared memory x memory64 and shared x multi-memory (rejected by the transpiler) do not occur in these files.

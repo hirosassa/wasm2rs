@@ -397,6 +397,9 @@ struct SpectestImports {
     table: bool,
     /// The module imports `spectest.memory`.
     memory: bool,
+    /// The module imports `spectest.shared_memory`. The generated `Instance` takes it as
+    /// a `SharedMemory` constructor argument, not through the `Imports` trait.
+    shared_memory: bool,
 }
 
 impl SpectestImports {
@@ -469,6 +472,19 @@ fn replay_spectest_import(
                 && m.maximum.is_none_or(|max| max >= SPECTEST_MEMORY_MAX) =>
         {
             out.memory = true;
+            true
+        }
+        // Like `spectest.memory` but `shared`: 1 page, maximum 2 (the host-created
+        // `SharedMemory` takes its maximum from the importing module).
+        TypeRef::Memory(m)
+            if import.name == "shared_memory"
+                && m.shared
+                && !out.shared_memory
+                && !m.memory64
+                && m.initial <= SPECTEST_MEMORY_PAGES
+                && m.maximum.is_some_and(|max| max >= SPECTEST_MEMORY_MAX) =>
+        {
+            out.shared_memory = true;
             true
         }
         _ => false,
@@ -595,11 +611,21 @@ fn start_group(wasm: Vec<u8>) -> Result<Group, String> {
             "impl NullRef for GcRef { fn is_null_ref(&self) -> bool { matches!(self, GcRef::Null) } }\n",
         );
     }
-    let ctor = if has_imports {
+    // The shared memory is the first constructor argument, ahead of the host.
+    let shared_arg = if spectest.shared_memory {
+        format!("SharedMemory::new({SPECTEST_MEMORY_PAGES} * {WASM_PAGE})")
+    } else {
+        String::new()
+    };
+    let ctor = if generated.contains("pub trait Imports {") {
         body.push_str(&spectest_host(&generated, &spectest));
-        Some(format!("Instance::new({})", spectest.host_init()))
+        let sep = if shared_arg.is_empty() { "" } else { ", " };
+        Some(format!(
+            "Instance::new({shared_arg}{sep}{})",
+            spectest.host_init()
+        ))
     } else if stateful {
-        Some("Instance::new()".to_string())
+        Some(format!("Instance::new({shared_arg})"))
     } else {
         None
     };
@@ -638,6 +664,18 @@ fn assert_rejected(
         "{ctx}: {what} module was not rejected by validation (expected {message:?})"
     );
     Ok(())
+}
+
+/// The threads-proposal files were written before multi-memory and reference types
+/// merged, so they assert that a second memory or table is invalid. Both are valid
+/// (and supported) now: those assertions cannot hold, and no other vendored file
+/// uses these messages.
+fn predates_merged_proposal(message: &str) -> Option<&'static str> {
+    match message {
+        "multiple memories" => Some("predates multi-memory: a second memory is valid"),
+        "multiple tables" => Some("predates reference types: a second table is valid"),
+        _ => None,
+    }
 }
 
 fn trapping_instantiation(wasm: Vec<u8>, message: &str, ctx: &str) -> Result<Group, String> {
@@ -750,10 +788,14 @@ fn run_wast(name: &str, src: &str) -> Report {
                 module, message, ..
             } => (
                 "assert_invalid",
-                assert_rejected(module, message, "invalid", &ctx).map(|()| {
-                    report.executed += 1;
-                    None
-                }),
+                if let Some(why) = predates_merged_proposal(message) {
+                    Err(why.to_string())
+                } else {
+                    assert_rejected(module, message, "invalid", &ctx).map(|()| {
+                        report.executed += 1;
+                        None
+                    })
+                },
             ),
             // A malformed *text* module is rejected by the wast parser before it reaches
             // us (skipped); a malformed *binary* module must be rejected by `transpile`.
@@ -1535,6 +1577,31 @@ simd_intrinsics_spec_test! {
     simd_intrinsics_spec_i64x2_cmp => "simd_i64x2_cmp",
 }
 
+/// The threads-proposal files vendored under `tests/spec/threads/` (their names clash
+/// with the merged-proposal files of the same name), plain and with `typed_traps` on:
+/// the option types the shared-memory traps (misaligned / out-of-bounds atomic access).
+macro_rules! threads_spec_test {
+    ($($name:ident, $typed:ident => $file:literal),+ $(,)?) => {$(
+        #[test]
+        fn $name() {
+            replay_vendored(concat!("spec_threads_", $file), concat!("threads/", $file));
+        }
+
+        #[test]
+        fn $typed() {
+            TYPED_TRAPS.set(true);
+            replay_vendored(concat!("spec_threads_typed_", $file), concat!("threads/", $file));
+        }
+    )+};
+}
+
+threads_spec_test! {
+    spec_threads_atomic, typed_spec_threads_atomic => "atomic",
+    spec_threads_memory, typed_spec_threads_memory => "memory",
+    spec_threads_imports, typed_spec_threads_imports => "imports",
+    spec_threads_exports, typed_spec_threads_exports => "exports",
+}
+
 /// Files whose module the transpiler rejects today (see `assert_known_gap`).
 #[allow(
     unused_macros,
@@ -1937,4 +2004,28 @@ fn a_non_canonical_nan_lane_does_not_satisfy_nan_canonical_in_a_v128() {
                (v128.const f32x4 nan:canonical 0 0 0))
 "#,
     );
+}
+
+#[test]
+fn a_spectest_shared_memory_import_is_replayed() {
+    // The host builds the `SharedMemory` (1 page, as `spectest.shared_memory`) and the
+    // module's atomics run on it; with a host import too, the memory comes first.
+    let report = run_wast(
+        "spec_shared_memory_import",
+        r#"
+(module
+  (import "spectest" "shared_memory" (memory 1 2 shared))
+  (func (export "rmw") (result i32) (i32.atomic.rmw.add (i32.const 0) (i32.const 5)))
+  (func (export "get") (result i32) (i32.atomic.load (i32.const 0))))
+(assert_return (invoke "rmw") (i32.const 0))
+(assert_return (invoke "get") (i32.const 5))
+(module
+  (import "spectest" "shared_memory" (memory 1 2 shared))
+  (import "spectest" "print_i32" (func (param i32)))
+  (func (export "get") (result i32) (i32.atomic.load (i32.const 0))))
+(assert_return (invoke "get") (i32.const 0))
+"#,
+    );
+    assert_eq!(report.executed, 3);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
 }
