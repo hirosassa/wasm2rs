@@ -988,7 +988,7 @@ fn classify_import(
                 min_pages: mem_ty.initial,
                 max_pages: mem_ty.maximum,
                 imported: true,
-                host_max: true,
+                host_max: !mem_ty.shared,
                 shared: mem_ty.shared,
                 memory64: mem_ty.memory64,
             });

@@ -245,7 +245,7 @@ fn numbered(name: &str, prefix: &str) -> bool {
 
 /// `Imports` method names for `(module, field, function index)` imports, in order
 /// (`TranspileOptions::named_imports`). Kept clear of keywords, the other trait
-/// members (`memory`, `table`, `table{i}`, `get_global{k}`, `call_ref_t{n}`, ...; the `Instance`'s own
+/// members (`memory`, `memory_max_pages`, `table`, `table{i}`, `get_global{k}`, `call_ref_t{n}`, ...; the `Instance`'s own
 /// members are in another namespace and cannot clash) and each
 /// other.
 pub(crate) fn assign_import_names<'a>(
@@ -255,7 +255,14 @@ pub(crate) fn assign_import_names<'a>(
         imports.into_iter().map(|(m, f, i)| (import_ident(m, f), i)),
         |n| {
             KEYWORDS.contains(&n)
-                || ["memory", "memory_mut", "table", "table_mut"].contains(&n)
+                || [
+                    "memory",
+                    "memory_mut",
+                    "memory_max_pages",
+                    "table",
+                    "table_mut",
+                ]
+                .contains(&n)
                 || numbered(n, "get_global")
                 || numbered(n, "set_global")
                 || numbered(n, "table")

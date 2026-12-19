@@ -186,10 +186,7 @@ pub(super) fn render_module_head(
             ctx,
             parts.imports,
             parts.imported_globals,
-            layout
-                .mem_imported
-                .then(|| parts.memories.first())
-                .flatten(),
+            parts.memories.first().filter(|_| layout.mem_imported),
             parts
                 .table
                 .into_iter()
