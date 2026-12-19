@@ -1538,3 +1538,95 @@ fn generated_continuation_code_carries_no_type_argument() {
     assert!(src.contains("Switch { tag: u32, target: u32, args: Vec<i64> }"));
     assert!(!src.contains("__ty"), "vestigial type argument remains");
 }
+
+/// The driver shared by the frame-state tests below: resumes `$gen` until it returns,
+/// summing every yielded value and the final result.
+const SUM_DRIVER: &str = r#"
+            (func (export "run") (result i32)
+              (local $acc i32) (local $k (ref null $ct))
+              ref.func $gen cont.new $ct local.set $k
+              (loop $again
+                (block $on_yield (result i32 (ref $ct))
+                  local.get $k resume $ct (on $yield $on_yield)
+                  local.get $acc i32.add return)
+                local.set $k
+                local.get $acc i32.add local.set $acc
+                br $again)
+              unreachable)"#;
+
+#[test]
+fn v128_locals_survive_a_suspend_and_are_independent() {
+    // The frame must save and restore every v128 local: one set before the suspend and left
+    // alone (lane 2 = 30), one set before and overwritten after (lane 1 = 2000). Yielded 5
+    // -> 5 + 30 + 2000 = 2035; a lost, zeroed or aliased vector gives something else.
+    let wat = format!(
+        r#"(module
+            (elem declare func $gen)
+            (type $ft (func (result i32)))
+            (type $ct (cont $ft))
+            (tag $yield (param i32))
+            (func $gen (result i32)
+              (local $a v128) (local $b v128)
+              (local.set $a (v128.const i32x4 10 20 30 40))
+              (local.set $b (v128.const i32x4 100 200 300 400))
+              i32.const 5 suspend $yield
+              (local.set $b (v128.const i32x4 1000 2000 3000 4000))
+              (i32x4.extract_lane 2 (local.get $a))
+              (i32x4.extract_lane 1 (local.get $b))
+              i32.add)
+            {SUM_DRIVER})"#
+    );
+    compile_run(
+        "cont_v128_across_suspend",
+        &wat,
+        "let mut inst = Instance::new(); assert_eq!(inst.func1(), 2035);",
+    );
+}
+
+#[test]
+fn a_v128_tag_payload_is_refused_by_name() {
+    // Only scalar payloads cross a suspend; a v128 one must fail loudly, never mis-lower.
+    let wasm = wat::parse_str(
+        r#"(module
+            (elem declare func $gen)
+            (type $ft (func))
+            (type $ct (cont $ft))
+            (tag $yield (param v128))
+            (func $gen (suspend $yield (v128.const i32x4 10 20 30 40)))
+            (func (export "run") (drop (cont.new $ct (ref.func $gen)))))"#,
+    )
+    .unwrap();
+    let err = wasm2rs::transpile(&wasm).unwrap_err();
+    assert!(
+        matches!(&err, wasm2rs::TranspileError::InFunction { source, .. }
+            if source.to_string().contains("continuation value type V128")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_funcref_local_survives_a_suspend_and_stays_non_null() {
+    // A reference-typed local must come back from the saved frame as the same handle:
+    // non-null after the suspend (is_null = 0) and still callable through `call_ref`.
+    let wat = format!(
+        r#"(module
+            (elem declare func $gen $seven)
+            (type $ft (func (result i32)))
+            (type $ct (cont $ft))
+            (tag $yield (param i32))
+            (func $seven (result i32) i32.const 7)
+            (func $gen (result i32)
+              (local $r (ref null $ft))
+              (local.set $r (ref.func $seven))
+              i32.const 100 suspend $yield
+              (ref.is_null (local.get $r))
+              (call_ref $ft (local.get $r))
+              i32.add)
+            {SUM_DRIVER})"#
+    );
+    compile_run(
+        "cont_funcref_across_suspend",
+        &wat,
+        "let mut inst = Instance::new(); assert_eq!(inst.func2(), 107);",
+    );
+}
