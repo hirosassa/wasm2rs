@@ -3,8 +3,7 @@
 `*.wast` files are copied unmodified from <https://github.com/WebAssembly/testsuite>
 at commit `63908677d00585fdab4c4eccbf01f781d3a454d5` (Apache-2.0, see `LICENSE`).
 They are run by `tests/it/spec_wast.rs`, which reports every directive it cannot
-replay (imports, `register`, ...) instead of
-dropping it silently. `assert_invalid` and binary `assert_malformed` modules are
+replay (a table shared between modules, tags, ...) instead of dropping it silently. `assert_invalid` and binary `assert_malformed` modules are
 replayed as "`transpile` must reject it" (text-format `assert_malformed` is rejected by
 the wast parser itself and is skipped).
 
@@ -15,7 +14,7 @@ The set also covers files from the merged proposals (bulk memory, memory64, mult
 reference types, the `*64.wast` variants). The harness skips what it cannot replay and
 reports it: modules importing anything but the standard `spectest` host (`print*`, the
 `global_*` constants, a 10-slot `table`, a 1-page `memory`, all replayed with a small
-host), `register` and the other modules' instances and GC reference types. A module that grows an imported
+host) or a module registered earlier in the same file (see "Linking" below) and GC reference types. A module that grows an imported
 `spectest` table or memory is skipped (the host does not enforce their maximums). A
 module-level `assert_trap (module ...)` is replayed as "instantiation traps" (a stateless
 module has no instantiation, so it is skipped). If a state-changing call is skipped, the rest of
@@ -29,8 +28,8 @@ Also vendored (C9): `float_exprs`, `float_literals`, `float_memory`, `int_exprs`
 `br_on_non_null`.
 
 Not vendored yet: `type`, `token`, `annotations`, `id`, `obsolete-keywords`, `utf8-invalid-encoding`,
-`memory64-imports`, `i32x4_relaxed_trunc` and `linking` (nothing would run: only
-`assert_malformed`/`assert_unlinkable`/`register`), `names` (the `wast` parser's confusing-unicode lint
+`memory64-imports`, `imports0`, `imports1`, `imports3`, `simd_linking` and `i32x4_relaxed_trunc` (nothing would
+run: only `assert_malformed`/`assert_unlinkable` or a table shared between modules), `names` (the `wast` parser's confusing-unicode lint
 rejects it), `tag` (the stack-switching proposal allows tag results, so its `assert_invalid`
 "non-empty tag result type" is intentionally accepted), and the `gc` files that are not vendored (the threads files are
 vendored, see below; the GC section lists the rest).
@@ -39,11 +38,39 @@ vendored, see below; the GC section lists the rest).
 (`throw`, `throw_ref`, `try_table`, `unwind`) are vendored. `global`, `elem` and `data` are vendored
 but replay only part of their assertions.
 
-`try_table` replays only 2 assertions: its main modules need imports, so the rest are skipped and reported.
+`try_table` replays only 18 assertions: its main modules import a tag (and a function that throws it) from a
+registered module, and an exception does not cross a module boundary (see "Linking").
+
+## Linking (`register`, several instances)
+
+Every module of a file is a `mod gN` of one generated program; its `Instance` is an `Rc<RefCell<..>>` in `main`,
+which runs the directives in `.wast` order. `(register "M" $m)` names an instance, `(invoke $m ..)` and
+`(get $m ..)` run on a named one, and a later module's `Host` forwards each import to it
+(`tests/it/spec_wast/link.rs`):
+
+- a function import calls the exporter's `func{N}` (a re-exported import is called on the host);
+- a numeric global import reads/writes the exporter's field through accessors added to its `mod`;
+- a memory import lends the exporter's own `Vec<u8>` (not shared, not multi-memory).
+
+A skipped module (or call) taints the instances it shares state with, so their later assertions are skipped
+instead of replayed against stale state. `assert_unlinkable` is replayed when the module links but traps while
+initializing its segments. Skipped, with the reason reported:
+
+- `assert_unlinkable` "incompatible import type" / "unknown import": an import's type is checked by the host that
+  links the modules, the generated code does not check it (93 in `imports`, 43 in `linking`, ...);
+- a table shared between modules: a slot holds an index into the *owning* module's functions, so another module's
+  `call_indirect` or `elem` on it has no meaning;
+- a tag import, and a function imported from a module that defines tags: `Wasm2RsException` is a type of each
+  generated module, so an exception thrown by another module is not one to the importer;
+- a reference-typed global import, a shared or multi-memory import, a function whose type differs only by GC subtyping;
+- a module that grows an imported memory whose declared maximum is not its exporter's (the generated code
+  enforces the importer's own maximum).
+
+Vendored for this: `linking`, `imports2`, `imports4`.
 
 ## SIMD (`simd_*`)
 
-All `simd_*` files are vendored except `simd_linking` (only `register`/imports) and `simd_memory-multi`
+All `simd_*` files are vendored except `simd_linking` (only a table shared between modules) and `simd_memory-multi`
 (a single module with no assertion), neither of which would execute anything. A `v128` argument or
 result is a `u128` of the vector's little-endian bytes; a float result is checked lane by lane
 (including the NaN patterns). The skipped directives are text-format `assert_malformed` (rejected by
