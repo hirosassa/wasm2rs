@@ -1136,7 +1136,14 @@ impl<'a> FuncGen<'a> {
     /// Freeze only the deferred operands that may trap into stable temporaries,
     /// so a conditional branch that skips them still evaluates them first.
     fn freeze_trapping(&mut self) -> Result<(), TranspileError> {
-        for i in 0..self.stack.len() {
+        self.freeze_trapping_below(0)
+    }
+
+    /// [`Self::freeze_trapping`] for the operands below the top `keep` ones. A
+    /// tail call discards those operands, but their traps still precede the
+    /// arguments' in wasm order, so they are pinned before the arguments run.
+    fn freeze_trapping_below(&mut self, keep: usize) -> Result<(), TranspileError> {
+        for i in 0..self.stack.len().saturating_sub(keep) {
             if self.stack[i].stable || !self.stack[i].may_trap {
                 continue;
             }
