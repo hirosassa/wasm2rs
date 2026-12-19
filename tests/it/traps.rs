@@ -396,3 +396,19 @@ fn an_earlier_oob_load_traps_before_a_return_call_ref_argument_table_get() {
         "out of range",
     );
 }
+
+// The funcref/table index is read after the arguments, so an argument's trap
+// precedes an out-of-bounds index even when the call is not trampolined.
+#[test]
+fn a_return_call_indirect_argument_trap_precedes_an_out_of_bounds_index() {
+    expect_trap_with(
+        "trap_order_return_call_indirect_arg",
+        r#"(module (memory 1) (table 1 funcref)
+             (type $t (func (param i32) (result i32)))
+             (func (export "f") (result i32)
+               (i32.load (i32.const 65536))
+               (return_call_indirect (type $t) (i32.const 5))))"#,
+        "let mut inst = Instance::new();\n    inst.func0();",
+        "out of range",
+    );
+}

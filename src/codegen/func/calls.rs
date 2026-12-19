@@ -290,7 +290,7 @@ impl<'a> super::FuncGen<'a> {
         // tail call discards the survivors below the arguments, so only their
         // deferred traps are pinned (they precede the arguments' in wasm order).
         if tail {
-            self.freeze_trapping_below(sig.params.len() + 1)?;
+            self.freeze_trapping_below(1)?;
         } else {
             self.freeze_survivors(1)?;
         }
@@ -381,10 +381,10 @@ impl<'a> super::FuncGen<'a> {
         // arguments must stay spilled to temporaries so they are evaluated in
         // wasm order (arguments before the funcref) and pinned against the
         // callee's side effects (spill-before-mutation). A tail call discards the
-        // survivors below the arguments, so only their deferred traps are pinned
-        // (they precede the arguments' in wasm order).
+        // survivors below the arguments, so only deferred traps are pinned: the
+        // dropped operands' and the arguments' own, ahead of the `entry` read.
         if tail {
-            self.freeze_trapping_below(param_count + 1)?;
+            self.freeze_trapping_below(1)?;
         } else {
             self.freeze_survivors(1)?;
         }
@@ -398,7 +398,7 @@ impl<'a> super::FuncGen<'a> {
             tail && self.tc_enabled && (self.ctx.has_tc_dispatch(type_index) || self.in_try_body());
         // The null check below runs before the dispatch call, so arguments that may
         // trap are bound first to keep wasm's order (arguments, then the funcref).
-        let arg_list = if use_tc || tail {
+        let arg_list = if use_tc {
             self.bind_args(args)?
         } else {
             self.join_call_args(args)?
