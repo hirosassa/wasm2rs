@@ -257,22 +257,21 @@ fn return_assertion(call: &str, ret: &WastRet<'_>, ctx: &str) -> Result<String, 
         // A managed reference is checked by its kind through the `GcKind` helper, which
         // only exists when the generated module defines `GcRef`.
         WastRet::Core(
-            ret @ (WastRetCore::RefI31
+            gc @ (WastRetCore::RefI31
             | WastRetCore::RefStruct
             | WastRetCore::RefArray
             | WastRetCore::RefEq
             | WastRetCore::RefAny),
         ) => {
-            let check = match ret {
-                WastRetCore::RefI31 => "is_i31",
-                WastRetCore::RefStruct => "is_struct",
-                WastRetCore::RefArray => "is_array",
-                WastRetCore::RefEq => "is_eq",
-                _ => "is_any",
+            let kind = match gc {
+                WastRetCore::RefI31 => "i31",
+                WastRetCore::RefStruct => "struct",
+                WastRetCore::RefArray => "array",
+                WastRetCore::RefEq => "eq",
+                _ => "any",
             };
             Ok(format!(
-                "assert!(GcKind::{check}(&{call}), \"{ctx}: expected {}\");",
-                check.trim_start_matches("is_")
+                "assert!(GcKind::is_{kind}(&{call}), \"{ctx}: expected {kind}\");"
             ))
         }
         other => Err(format!(
@@ -622,13 +621,10 @@ fn start_group(wasm: Vec<u8>) -> Result<Group, String> {
             Ok(wasmparser::Payload::TypeSection(reader)) => {
                 for group in reader.into_iter().flatten() {
                     for ty in group.types() {
+                        let index = no_result_types.len();
                         match &ty.composite_type.inner {
-                            wasmparser::CompositeInnerType::Struct(_) => {
-                                struct_types.push(no_result_types.len());
-                            }
-                            wasmparser::CompositeInnerType::Array(_) => {
-                                array_types.push(no_result_types.len());
-                            }
+                            wasmparser::CompositeInnerType::Struct(_) => struct_types.push(index),
+                            wasmparser::CompositeInnerType::Array(_) => array_types.push(index),
                             _ => {}
                         }
                         no_result_types.push(matches!(&ty.composite_type.inner,
