@@ -1440,6 +1440,33 @@ fn spectest_globals_are_replayed_with_their_standard_values() {
 }
 
 #[test]
+fn a_global_initialised_from_an_imported_global_can_place_a_segment() {
+    let report = run_wast(
+        "spec_global_derived_offset",
+        r#"
+(module (global (export "g") i32 (i32.const 4)))
+(register "G")
+(module
+  (global $g0 (import "G" "g") i32)
+  (global $g1 i32 (global.get $g0))
+  (global $g2 i32 (global.get $g1))
+  (table $t 10 funcref (ref.null func))
+  (func $f)
+  (elem (table $t) (global.get $g2) funcref (ref.func $f))
+  (memory 1)
+  (data (global.get $g2) "\44\44\44\44")
+  (func (export "get-elem") (param i32) (result funcref) (table.get $t (local.get 0)))
+  (func (export "get-data") (param i32) (result i32) (i32.load (local.get 0))))
+(assert_return (invoke "get-elem" (i32.const 0)) (ref.null))
+(assert_return (invoke "get-elem" (i32.const 4)) (ref.func))
+(assert_return (invoke "get-data" (i32.const 4)) (i32.const 0x44444444))
+"#,
+    );
+    assert_eq!(report.executed, 3);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
 fn spectest_table_and_memory_have_their_actual_sizes_whatever_the_declared_minimum() {
     let report = run_wast(
         "spec_spectest_table_memory",

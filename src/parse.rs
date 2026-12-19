@@ -305,6 +305,9 @@ struct ModuleBuilder<'a, 'o> {
     global_handles: Vec<Option<u32>>,
     /// For each defined global, its integer value if it is an immutable integer constant.
     global_ints: Vec<Option<codegen::ConstInt>>,
+    /// For each defined global, whether its initializer reads an imported global (directly or
+    /// through another such global), so its value is only known to the host.
+    global_host_valued: Vec<bool>,
     elements: Vec<codegen::ElemSegment>,
     data: Vec<codegen::DataSegment<'a>>,
     imports: Vec<codegen::ImportInfo>,
@@ -333,6 +336,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             pending_table_inits: Vec::new(),
             global_handles: Vec::new(),
             global_ints: Vec::new(),
+            global_host_valued: Vec::new(),
             elements: Vec::new(),
             data: Vec::new(),
             imports: Vec::new(),
@@ -630,6 +634,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                         &self.types.kinds,
                         &self.imported_globals,
                         &self.globals,
+                        &self.global_host_valued,
                     )?)
                 }
                 ElementKind::Passive => None,
@@ -735,6 +740,11 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                 .and_then(RefConst::handle)
                 .filter(|_| !global.ty.mutable),
             );
+            self.global_host_valued.push(reads_imported_global(
+                &global.init_expr,
+                self.imported_globals.len(),
+                &self.global_host_valued,
+            )?);
             self.global_inits.push(global.init_expr.clone());
             self.globals.push(codegen::GlobalInfo {
                 ty: global.ty.content_type,
@@ -773,6 +783,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                             &self.types.kinds,
                             &self.imported_globals,
                             &self.globals,
+                            &self.global_host_valued,
                         )?),
                         *memory_index,
                     )
@@ -1023,16 +1034,25 @@ fn signature_from(func_ty: &FuncType) -> Signature {
     }
 }
 
-/// Whether a constant expression reads an imported global (its value is the host's).
+/// Whether a constant expression reads an imported global (its value is the host's), either
+/// directly or through a defined global whose initializer does (`host_valued`, by defined index).
 fn reads_imported_global(
     expr: &wasmparser::ConstExpr<'_>,
     imported: usize,
+    host_valued: &[bool],
 ) -> Result<bool, TranspileError> {
     for op in expr.get_operators_reader() {
-        if let wasmparser::Operator::GlobalGet { global_index } = op?
-            && usize::try_from(global_index).is_ok_and(|i| i < imported)
-        {
-            return Ok(true);
+        if let wasmparser::Operator::GlobalGet { global_index } = op? {
+            let Ok(index) = usize::try_from(global_index) else {
+                continue;
+            };
+            let reads_host = match index.checked_sub(imported) {
+                None => true,
+                Some(defined) => host_valued.get(defined).copied().unwrap_or(false),
+            };
+            if reads_host {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -1086,12 +1106,13 @@ fn segment_offset(
     type_kinds: &[codegen::CompositeKind],
     imported_globals: &[codegen::ImportedGlobalInfo],
     globals: &[codegen::GlobalInfo],
+    host_valued: &[bool],
 ) -> Result<codegen::SegOffset, TranspileError> {
     let err = match constant {
         Ok(value) => return Ok(codegen::SegOffset::Const(value)),
         Err(err) => err,
     };
-    if !reads_imported_global(expr, imported_globals.len())? {
+    if !reads_imported_global(expr, imported_globals.len(), host_valued)? {
         return Err(err);
     }
     check_offset_width(expr, wide, imported_globals, globals)?;
@@ -1272,10 +1293,19 @@ mod tests {
     fn only_an_imported_index_counts_as_reading_an_imported_global() {
         let get = |i: u8| [GLOBAL_GET, i, END];
         // One import: index 0 is the host's, index 1 is the first defined global.
-        assert!(reads_imported_global(&expr(&get(0)), 1).unwrap());
-        assert!(!reads_imported_global(&expr(&get(1)), 1).unwrap());
-        assert!(!reads_imported_global(&expr(&get(0)), 0).unwrap());
-        assert!(!reads_imported_global(&expr(&[I32_CONST, 1, END]), 1).unwrap());
+        assert!(reads_imported_global(&expr(&get(0)), 1, &[]).unwrap());
+        assert!(!reads_imported_global(&expr(&get(1)), 1, &[false]).unwrap());
+        assert!(!reads_imported_global(&expr(&get(0)), 0, &[false]).unwrap());
+        assert!(!reads_imported_global(&expr(&[I32_CONST, 1, END]), 1, &[]).unwrap());
+    }
+
+    #[test]
+    fn a_defined_global_initialised_from_an_import_reads_the_host() {
+        let get = |i: u8| [GLOBAL_GET, i, END];
+        // One import: index 1 is a defined global that reads it, index 2 one that does not.
+        let host_valued = [true, false];
+        assert!(reads_imported_global(&expr(&get(1)), 1, &host_valued).unwrap());
+        assert!(!reads_imported_global(&expr(&get(2)), 1, &host_valued).unwrap());
     }
 
     fn width_ok(bytes: &[u8], wide: bool, globals: &[codegen::ImportedGlobalInfo]) -> bool {
