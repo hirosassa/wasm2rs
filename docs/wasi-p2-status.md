@@ -88,8 +88,8 @@ Transpilation of a component (errors that say why):
   path, with unchanged output apart from typed traps now being the default (see `--no-typed-traps`). See [core-module-linking-design.md](core-module-linking-design.md) and
   [f2-dynamic-linking-design.md](f2-dynamic-linking-design.md). Which real toolchains work
   (Rust, Rust + preview1 adapter, Go, `jco`, `componentize-py`, `wasi:http` handlers) is in
-  [component-toolchain-survey.md](component-toolchain-survey.md); JS guests need
-  `-C opt-level=0` (#331) and Python ones a long `rustc` run.
+  [component-toolchain-survey.md](component-toolchain-survey.md); JS and Python
+  guests need a long `rustc` run (JS at `-C opt-level=1` takes about 345 s since #331).
 - The CLI cannot turn `external_types` off (`--component` always uses a library, `wasm2rs_wasi`
   by default); only the library API can emit the types into the output.
 - The component bytes are parsed several times inside one transpilation (layout scan,
@@ -142,5 +142,3 @@ the next release is expected in 2027-02.
 - Escape attempts through symlinks and junctions on Windows (everything else of #205 is done, see [windows.md](windows.md)).
 - Trailers over `https` (`Http1Client` has no TLS and `UreqClient` has no trailers).
 - Lifts that allocate through different `realloc` functions of several linked core modules (#314).
-- `rustc` at `-C opt-level=1` does not finish on the 125 MB source of a `jco` JS component (#331);
-  `-C opt-level=0` works.

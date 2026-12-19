@@ -15,7 +15,7 @@ The generated code preserves WebAssembly semantics (wrapping arithmetic, linear-
 
 - **Standalone Rust source**: the output is a normal crate with no runtime dependency on a WebAssembly engine.
 - **Memory-efficient** on very large modules: output can be split across many files ([split output](docs/cli-reference.md#single-file-vs-split-output)).
-- **Wide proposal coverage**: SIMD and relaxed SIMD, atomics and shared memory, multi-memory, tail calls, exception handling (including legacy), GC, stack-switching continuations, wide arithmetic.
+- **Wide proposal coverage** ([support matrix](docs/support-matrix.md)): SIMD and relaxed SIMD, atomics and shared memory, multi-memory, tail calls, exception handling (including legacy), GC, stack-switching continuations, wide arithmetic.
 - **WASI**: preview1 is implemented natively, other imports go through a generated host `Imports` trait; wasi-threads and emscripten builds run on native threads ([docs/wasi-threads-e2e.md](docs/wasi-threads-e2e.md)). The preview1 preopen check is check-then-use and can be raced by a sibling wasi-threads thread or a host process that swaps in a symlink; see the known limitation in [docs/cli-reference.md](docs/cli-reference.md).
 - **Input pre-optimization**: running Binaryen's `wasm-opt` first does not pay off; measurements and the one safe flag set are in [docs/wasm-opt-guide.md](docs/wasm-opt-guide.md).
 - **Components (WASI 0.2)**: `--component` transpiles a component (Rust, Python, JS; preview1-adapter components too) against the typed `wasm2rs-wasi` host, including `wasi:http` ([verified toolchains](#components), [docs/wasi-p2-status.md](docs/wasi-p2-status.md)).
@@ -95,7 +95,7 @@ Each toolchain was run end to end (`transpile_component`, `rustc`, run) with `ex
 | Rust `wasm32-wasip2` | works | works | About 16 s to build and run a hello. |
 | Rust `wasm32-wasip1` + preview1 adapter | works | not tried | The adapter is linked into the same `Instance`. |
 | Python (`componentize-py`, CPython as 14 dynamically linked core modules) | works | works | `-C opt-level=1` takes about 5.5 minutes and 7.5 GB; `-C opt-level=0` serves in about 75 s. |
-| JS (`jco componentize`) | works | works | `-C opt-level=0` only (about 90 s). At `-C opt-level=1` LLVM did not finish in 80 minutes (#331). |
+| JS (`jco componentize`) | works | works | `-C opt-level=0` takes about 90 s. `-C opt-level=1` builds in about 345 s and 11.5 GB since the `--component` default `--split-dispatch=512` (#331, fixed). |
 | Go (`GOOS=wasip1` + adapter) | only with an empty environment | not tried | The adapter's pages overlap Go's heap when the environment is inherited; wasmtime fails the same way (#311). |
 | TinyGo (`-target=wasip2`) | works | not tried | About 24 s to build and run a hello. |
 | wasi-sdk C (`wasm32-wasip2`) | works | not tried | About 5 s to build and run a hello (warm `wasm2rs-wasi` build). |
@@ -160,6 +160,7 @@ mod foo {
 
 ## Documentation
 
+- [Support matrix](docs/support-matrix.md): what is supported and its limits, with issue numbers
 - [CLI reference](docs/cli-reference.md): every argument and flag
 - [Library API](docs/library-api.md): `TranspileOptions`, split API, `build.rs`, proc macros, components, WIT API
 - [Component toolchain survey](docs/component-toolchain-survey.md): which real components run, with timings and reproduction commands
