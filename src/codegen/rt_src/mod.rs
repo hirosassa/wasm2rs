@@ -356,6 +356,150 @@ mod shared_memory {
             let mem = SharedMemory::new(65536);
             assert_eq!(mem.wait(0, 1, 4, 0), 1);
             assert_eq!(mem.wait(0, 0, 4, 1_000), 2);
+            // A timed-out waiter must leave its queue so a later notify cannot
+            // spend its wake on a ghost.
+            assert_eq!(parked(&mem, 0), 0);
+            assert_eq!(mem.notify(0, 1), 0);
+        }
+
+        const WIDTHS: [usize; 4] = [1, 2, 4, 8];
+
+        fn mask(width: usize) -> u128 {
+            (1u128 << (width * 8)) - 1
+        }
+
+        #[test]
+        fn rmw_matches_a_wide_integer_model_for_every_op_and_width() {
+            // Operands with bits above every narrower width, so the masking of
+            // the operand and of the stored result is observable.
+            let old = 0x8899_aabb_ccdd_eeffu64;
+            let val = 0xf0e1_d2c3_b4a5_9687u64;
+            for width in WIDTHS {
+                let m = mask(width);
+                let (o, v) = (u128::from(old) & m, u128::from(val) & m);
+                let expected = [(o + v) & m, o.wrapping_sub(v) & m, o & v, o | v, o ^ v, v];
+                for (op, new) in expected.into_iter().enumerate() {
+                    let mem = SharedMemory::with_max(65536, 65536);
+                    mem.atomic_store(0, width, old);
+                    assert_eq!(
+                        u128::from(mem.atomic_rmw(0, width, op as u8, val)),
+                        o,
+                        "old value, op {op} width {width}"
+                    );
+                    assert_eq!(
+                        u128::from(mem.atomic_load(0, width)),
+                        new,
+                        "new value, op {op} width {width}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn store_truncates_and_load_zero_extends_at_every_width() {
+            for width in WIDTHS {
+                let mem = SharedMemory::with_max(65536, 65536);
+                mem.atomic_store(8, width, u64::MAX);
+                assert_eq!(u128::from(mem.atomic_load(8, width)), mask(width));
+                // Only `width` bytes were written.
+                let bytes = mem.bytes();
+                assert_eq!(bytes[8 + width - 1], 0xff);
+                if width < 8 {
+                    assert_eq!(bytes[8 + width], 0);
+                }
+            }
+        }
+
+        #[test]
+        fn cmpxchg_masks_operands_to_the_access_width() {
+            for width in [1usize, 2, 4] {
+                let mem = SharedMemory::with_max(65536, 65536);
+                mem.atomic_store(0, width, 5);
+                // Bits above the width in `expected` / `replacement` are ignored.
+                let above = 1u64 << (width * 8);
+                assert_eq!(mem.atomic_cmpxchg(0, width, 5 | above, 9 | above), 5);
+                assert_eq!(mem.atomic_load(0, width), 9, "width {width}");
+                assert_eq!(mem.bytes()[width], 0, "width {width} wrote past its cell");
+            }
+            let mem = SharedMemory::with_max(65536, 65536);
+            mem.atomic_store(0, 8, u64::MAX);
+            assert_eq!(mem.atomic_cmpxchg(0, 8, 0, 1), u64::MAX);
+            assert_eq!(mem.atomic_cmpxchg(0, 8, u64::MAX, 1), u64::MAX);
+            assert_eq!(mem.atomic_load(0, 8), 1);
+        }
+
+        fn parked(mem: &SharedMemory, addr: u64) -> usize {
+            mem.0
+                .park
+                .lock()
+                .unwrap()
+                .queues
+                .get(&addr)
+                .map_or(0, |q| q.len())
+        }
+
+        fn wait_until_parked(mem: &SharedMemory, addr: u64, n: usize) {
+            // A deadline turns a waiter that never parks into a failure, not a hang.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while parked(mem, addr) < n {
+                assert!(std::time::Instant::now() < deadline, "waiter never parked");
+                std::thread::yield_now();
+            }
+        }
+
+        #[test]
+        fn notify_wakes_the_longest_parked_waiters_first_and_reports_the_count() {
+            let mem = SharedMemory::new(65536);
+            // Checked before any waiter exists, so a failure cannot strand a
+            // thread parked forever.
+            assert_eq!(mem.notify(4, 10), 0);
+            let spawn_waiter = || {
+                let mem = mem.clone();
+                std::thread::spawn(move || mem.wait(0, 0, 4, -1))
+            };
+            let first = spawn_waiter();
+            wait_until_parked(&mem, 0, 1);
+            let second = spawn_waiter();
+            wait_until_parked(&mem, 0, 2);
+            assert_eq!(mem.notify(0, 1), 1);
+            assert_eq!(first.join().unwrap(), 0);
+            assert_eq!(parked(&mem, 0), 1);
+            // Asking for more than are parked wakes only what is there.
+            assert_eq!(mem.notify(0, 5), 1);
+            assert_eq!(second.join().unwrap(), 0);
+            assert_eq!(mem.notify(0, 5), 0);
+        }
+
+        #[test]
+        fn wait_and_notify_trap_on_misaligned_or_out_of_bounds_addresses() {
+            let mem = SharedMemory::new(65536);
+            assert!(std::panic::catch_unwind(|| mem.notify(2, 1)).is_err());
+            assert!(std::panic::catch_unwind(|| mem.notify(65536, 1)).is_err());
+            assert!(std::panic::catch_unwind(|| mem.wait(4, 0, 8, 0)).is_err());
+            // The traps happen outside the lock, so it is not poisoned.
+            assert_eq!(mem.wait(0, 1, 4, 0), 1);
+        }
+
+        #[test]
+        fn grow_rejects_overflowing_deltas_without_changing_the_length() {
+            let mem = SharedMemory::with_max(65536, 2 * 65536);
+            assert_eq!(mem.grow(u32::MAX), -1);
+            assert_eq!(mem.bytes().len(), 65536);
+            assert_eq!(mem.grow(0), 1);
+            assert_eq!(mem.grow(1), 1);
+            assert_eq!(mem.bytes().len(), 2 * 65536);
+        }
+
+        #[test]
+        fn view_range_with_start_after_end_reports_the_inverted_range() {
+            let mem = SharedMemory::new(65536);
+            let m = mem.bytes();
+            let err = std::panic::catch_unwind(|| m[5..3].len()).unwrap_err();
+            let msg = match err.downcast::<String>() {
+                Ok(s) => *s,
+                Err(e) => format!("{:?}", e.downcast_ref::<&str>()),
+            };
+            assert!(msg.contains("starts at 5 but ends at 3"), "{msg}");
         }
     }
 }
