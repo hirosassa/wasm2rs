@@ -282,17 +282,33 @@ fn an_earlier_oob_table_get_traps_before_a_later_f64_truncation() {
 }
 
 #[test]
-fn an_earlier_oob_load_traps_before_a_trapping_select_operand() {
+fn an_earlier_oob_table_get_traps_before_a_trapping_select_operand() {
     expect_trap_with(
-        "trap_order_load_select",
-        r#"(module (memory 1)
-             (func (export "f") (param i32) (result i32 i32)
+        "trap_order_table_select",
+        r#"(module (memory 1) (table 1 funcref)
+             (func (export "f") (result funcref i32)
+               (table.get (i32.const 5))
                (i32.load (i32.const 65536))
                (i32.load (i32.const 65536))
-               (i32.div_s (i32.const 1) (local.get 0))
-               (local.get 0)
+               (i32.const 1)
                select))"#,
-        "let mut inst = Instance::new();\n    inst.func0(0);",
-        "out of range",
+        "let mut inst = Instance::new();\n    inst.func0();",
+        "index out of bounds",
+    );
+}
+
+#[test]
+fn an_earlier_oob_table_get_traps_before_a_trapping_bitselect_mask() {
+    expect_trap_with(
+        "trap_order_table_bitselect",
+        r#"(module (memory 1) (table 1 funcref)
+             (func (export "f") (result funcref v128)
+               (table.get (i32.const 5))
+               (v128.const i32x4 0 0 0 0)
+               (v128.const i32x4 0 0 0 0)
+               (v128.load (i32.const 65536))
+               v128.bitselect))"#,
+        "let mut inst = Instance::new();\n    inst.func0();",
+        "index out of bounds",
     );
 }

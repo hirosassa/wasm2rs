@@ -878,6 +878,7 @@ impl super::FuncGen<'_> {
         // path and leaves the same value on the stack for fall-through, without
         // re-evaluating (and so re-allocating) the operand.
         let r = self.pop()?;
+        self.freeze_trapping()?;
         let temp = self.fresh_temp();
         let rust_ty = super::super::rust_type(r.ty, self.ctx.type_kinds)?;
         self.line(format!("let {temp}: {rust_ty} = {};", r.code));
@@ -1019,6 +1020,7 @@ impl super::FuncGen<'_> {
         // Pin the ref into a stable temp: it is dropped on the null (taken) path
         // and pushed back for fall-through, so it must not be re-evaluated.
         let r = self.pop()?;
+        self.freeze_trapping()?;
         let ty = r.ty;
         let temp = self.fresh_temp();
         let (is_null, rust_ty) = self.null_test(ty, &temp)?;
@@ -1050,6 +1052,7 @@ impl super::FuncGen<'_> {
     /// with the ref dropped.
     pub(super) fn br_on_non_null(&mut self, depth: u32) -> Result<(), TranspileError> {
         let r = self.pop()?;
+        self.freeze_trapping()?;
         let ty = r.ty;
         let temp = self.fresh_temp();
         let (is_null, rust_ty) = self.null_test(ty, &temp)?;
