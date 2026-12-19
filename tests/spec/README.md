@@ -57,8 +57,9 @@ instead of replayed against stale state. `assert_unlinkable` is replayed when th
 initializing its segments (no vendored file has one yet: the unit tests cover it). Skipped, with the reason reported:
 
 - `assert_unlinkable` "incompatible import type" / "unknown import" (93 in `imports`, 43 in `linking`, 6 in `imports2`, ...): imports are typed Rust trait methods, so a mismatch is a compile-time error of the host, not a run-time link failure;
-- a table shared between modules (#556): a slot holds an index into the *owning* module's functions, so another
-  module's `call_indirect` or `elem` on it has no meaning (needs a transpiler change, not a harness one);
+- a table shared between modules (#556): a slot holds an index into the *owning* module's functions, so it is
+  replayed by *linking* (below), not bridged between two instances (an `assert_trap` or `assert_unlinkable`
+  module that imports a table is still skipped, and marks its providers as changed);
 - a tag import, and a function imported from a module that defines tags: `Wasm2RsException` is a type of each
   generated module, so an exception thrown by another module is not one to the importer. These are replayed by
   *linking* (below), so only a module that also needs the host (`spectest` imports) is skipped;
@@ -66,21 +67,25 @@ initializing its segments (no vendored file has one yet: the unit tests cover it
 
 Vendored for this: `linking`, `imports2`, `imports4`.
 
-### Linked replay (tags)
+### Linked replay (tags and tables)
 
-A module that imports an exception tag, or a function of a module that defines tags, cannot be bridged
-between two instances. The harness instead links it with every module it imports from (`src/link.rs`, through
+A module that imports a table or an exception tag, or a function of a module that defines tags, cannot be
+bridged between two instances. The harness instead links it with every module it imports from (`src/link.rs`, through
 the hidden `wasm2rs::transpile_linked_modules`) into one instance: one function and tag space, so a
 `catch` sees what another module threw. The providers are instantiated again inside the linked
 instance and later calls on them (and on every module that imports from them) run on it; earlier
-assertions ran on the provider's own instance, so state they changed is not carried over. This is link
+assertions ran on the provider's own instance, so state they changed is not carried over: a link is skipped
+when an earlier call on one of those modules may have changed state (a store, a table or global update, a call
+that reaches one; `linked::mutating_exports`), and the modules that already import from the provider join the
+link so they keep sharing it. This is link
 semantics, not instance semantics: a module instantiated twice, or a start function that traps after
-a provider's side effects, cannot be expressed this way. A linked module cannot import from the host,
-and `get` of a global of a linked module is skipped.
+a provider's side effects, cannot be expressed this way. A linked module cannot import from the host
+(`spectest`), `get` of a global of a linked module is skipped, and an `assert_trap` of a module that imports from
+a linked one is skipped (the instantiation would trap in the middle of the carrier).
 
 ## SIMD (`simd_*`)
 
-All `simd_*` files are vendored except `simd_linking` (only a table shared between modules) and `simd_memory-multi`
+All `simd_*` files are vendored except `simd_linking` (only a `v128` global import, no assertion) and `simd_memory-multi`
 (a single module with no assertion), neither of which would execute anything. A `v128` argument or
 result is a `u128` of the vector's little-endian bytes; a float result is checked lane by lane
 (including the NaN patterns). The skipped directives are text-format `assert_malformed` (rejected by
