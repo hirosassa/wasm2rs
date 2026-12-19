@@ -179,6 +179,13 @@ type FuncJob<'a> = (
     wasmparser::FunctionBody<'a>,
 );
 
+/// Every proposal wasmparser knows, except custom descriptors: codegen has no support for
+/// them, and enabling the feature relaxes `br_on_cast`'s `rt2 <: rt1` rule to "same heap type
+/// hierarchy", so the spec's `type mismatch` modules would be accepted.
+fn validation_features() -> wasmparser::WasmFeatures {
+    wasmparser::WasmFeatures::all() - wasmparser::WasmFeatures::CUSTOM_DESCRIPTORS
+}
+
 /// Validates `wasm` like [`wasmparser::Validator::validate_all`], but checks the function
 /// bodies, which are independent of each other once the module-level sections are validated,
 /// on up to `jobs` threads (`0` = auto, as for code generation).
@@ -187,9 +194,9 @@ type FuncJob<'a> = (
 /// failing one in index order does, so the error is the one a serial validation reports.
 fn validate_module(wasm: &[u8], jobs: usize) -> Result<wasmparser::types::Types, TranspileError> {
     use wasmparser::ValidPayload;
-    let mut validator = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all());
+    let mut validator = wasmparser::Validator::new_with_features(validation_features());
     let mut parser = Parser::new(0);
-    parser.set_features(wasmparser::WasmFeatures::all());
+    parser.set_features(validation_features());
     let mut funcs: Vec<FuncJob<'_>> = Vec::new();
     let mut types = None;
     for payload in parser.parse_all(wasm) {
@@ -1234,7 +1241,7 @@ mod tests {
     fn parallel_validation_reports_the_first_failing_function_like_a_serial_one() {
         let wasm = module_with_bad_funcs(200, &[150, 37, 199]);
         let serial = validate_module(&wasm, 1).err().unwrap().to_string();
-        let reference = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        let reference = wasmparser::Validator::new_with_features(validation_features())
             .validate_all(&wasm)
             .err()
             .unwrap()

@@ -83,7 +83,7 @@ Skipped, with the reason reported by the harness:
 
 ## GC (`struct`, `array*`, `ref_eq`, `type-*`)
 
-Vendored: `struct`, `array`, `array_copy`, `array_fill`, `array_init_data`, `array_init_elem`, `array_new_data`,
+Vendored: `br_on_cast`, `br_on_cast_fail` (only their `assert_invalid` modules run today), `struct`, `array`, `array_copy`, `array_fill`, `array_init_data`, `array_init_elem`, `array_new_data`,
 `array_new_elem`, `ref_eq`, `ref_as_non_null`, `type-equivalence`, `type-rec`, `type-subtyping`. A managed
 `(ref.i31)`, `(ref.struct)`, `(ref.array)`, `(ref.eq)` or `(ref.any)` result is checked by the object's kind
 (a struct and an array are told apart by their type index in the module's type section). The spec files have no
@@ -95,5 +95,4 @@ the transpiler cannot build, and the assertions that depend on it are skipped wi
 - an element segment item that is not `ref.func`/`ref.null`/`global.get`
 
 Not vendored yet because they would execute nothing today: `i31`, `ref_test`, `ref_cast`, `extern` (each module
-needs one of the gaps above), `type-canon` (only `register`/imports), and `br_on_cast`, `br_on_cast_fail`
-(besides the gaps above, `transpile` accepts two `assert_invalid` modules the spec rejects with "type mismatch").
+needs one of the gaps above) and `type-canon` (only `register`/imports).
