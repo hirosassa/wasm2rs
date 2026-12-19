@@ -152,33 +152,42 @@ fn trap_text<R>(f: impl FnOnce() -> R) -> String {
     assert!(Command::new(&bin).status().expect("run").success());
 }
 
+// The spawning thread returns from `run` at once instead of parking in a wait: under `--epoch`
+// a blocking wait traps on the same bump, and then the process exit code would depend on whether
+// that trap or the child's abort wins the race. The child raises a flag before it spins.
 const SPAWN_MODULE: &str = r#"(module
     (import "env" "memory" (memory 1 1 shared))
     (import "wasi" "thread-spawn" (func $spawn (param i32) (result i32)))
     (func (export "wasi_thread_start") (param i32 i32)
+      i32.const 0
+      i32.const 1
+      i32.atomic.store
       (loop $l (br $l)))
-    (func (export "run") (result i32)
+    (func (export "started") (result i32)
+      i32.const 0
+      i32.atomic.load)
+    (func (export "run")
       i32.const 0
       call $spawn
-      drop
-      i32.const 0
-      i32.const 0
-      i64.const 5000000000
-      memory.atomic.wait32))"#;
+      drop))"#;
 
 #[test]
 fn one_bump_interrupts_a_spinning_wasi_thread() {
     let generated = transpile(SPAWN_MODULE, true, false, true);
     let program = format!(
         "{generated}\nfn main() {{
-         let mut m = Instance::new(SharedMemory::new(65536));
+         let memory = SharedMemory::new(65536);
+         let mut m = Instance::new(memory.clone());
          m.set_epoch_deadline(1);
-         let handle = m.epoch();
-         std::thread::spawn(move || {{
-             std::thread::sleep(std::time::Duration::from_millis(100));
-             handle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-         }});
          m.run();
+         // Bump only once the child has announced that it is about to spin.
+         let mut reader = Instance::with_memory(memory);
+         while reader.started() == 0 {{
+             std::thread::yield_now();
+         }}
+         m.epoch().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         // The child's trap aborts the process; reaching the end means it was never interrupted.
+         std::thread::sleep(std::time::Duration::from_secs(30));
 }}\n"
     );
     let bin = common::build("epoch_spawn_spin", &program);
