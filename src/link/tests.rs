@@ -874,17 +874,14 @@ fn imports_that_cannot_be_bound_are_refused() {
 }
 
 #[test]
-fn an_appended_module_with_gc_types_tags_or_runtime_offsets_is_refused() {
+fn an_appended_module_with_gc_types_or_runtime_offsets_is_refused() {
     let main = r#"(module (func (export "f")))"#;
     let gc = r#"(module (type (struct)))"#;
-    let tag = r#"(module (tag))"#;
-    for (extra, what) in [(gc, "GC"), (tag, "tag")] {
-        let got = link_error(
-            &[wasm(main), wasm(extra)],
-            vec![ImportSources::default(), ImportSources::default()],
-        );
-        assert!(got.contains(what), "{got}");
-    }
+    let got = link_error(
+        &[wasm(main), wasm(gc)],
+        vec![ImportSources::default(), ImportSources::default()],
+    );
+    assert!(got.contains("GC"), "{got}");
 }
 
 #[test]
@@ -898,4 +895,86 @@ fn a_link_rejection_carries_no_location() {
         vec![ImportSources::default(), ImportSources::default()],
     );
     assert_eq!(location, (None, None));
+}
+
+/// Main defines the tag and a function that throws it, and calls `catches` of B (func 0).
+const MAIN_THROWS: &str = r#"(module
+  (import "B" "catches" (func $catches (result i32)))
+  (tag $e (param i32))
+  (func $throw (param i32) (throw $e (local.get 0)))
+  (func (export "run") (result i32) (call $catches)))"#;
+
+/// B catches main's tag around a call to main's thrower.
+const B_CATCHES: &str = r#"(module
+  (import "M" "e" (tag $e (param i32)))
+  (import "M" "throw" (func $throw (param i32)))
+  (func (export "catches") (result i32)
+    (block (result i32)
+      (try_table (catch $e 0)
+        (call $throw (i32.const 7)))
+      (i32.const 0))))"#;
+
+fn tag_sources() -> Vec<ImportSources> {
+    vec![
+        ImportSources {
+            funcs: vec![func(1, 1)],
+            ..ImportSources::default()
+        },
+        ImportSources {
+            funcs: vec![func(0, 1)],
+            tags: vec![Source::Tag {
+                module: 0,
+                index: 0,
+            }],
+            ..ImportSources::default()
+        },
+    ]
+}
+
+#[test]
+fn a_tag_is_shared_so_the_importer_catches_what_the_exporter_throws() {
+    link_and_run(
+        "shared_tag",
+        &[wasm(MAIN_THROWS), wasm(B_CATCHES)],
+        tag_sources(),
+        "let mut inst = Instance::new();\n    assert_eq!(inst.func2(), 7);",
+    );
+}
+
+#[test]
+fn an_appended_module_defining_a_tag_gets_a_tag_of_its_own() {
+    // B's own tag is renumbered after the main module's, so B's `f` still catches it.
+    let main = r#"(module
+      (import "B" "f" (func $f (result i32)))
+      (tag $e)
+      (func (export "run") (result i32) (call $f)))"#;
+    let b = r#"(module
+      (tag $a)
+      (func (export "f") (result i32)
+        (block $out
+          (try_table (catch_all $out) (throw $a)))
+        (i32.const 5)))"#;
+    link_and_run(
+        "own_tag",
+        &[wasm(main), wasm(b)],
+        vec![
+            ImportSources {
+                funcs: vec![func(1, 0)],
+                ..ImportSources::default()
+            },
+            ImportSources::default(),
+        ],
+        "let mut inst = Instance::new();\n    assert_eq!(inst.func1(), 5);",
+    );
+}
+
+#[test]
+fn a_tag_import_of_an_appended_module_the_host_answers_is_refused() {
+    let main = r#"(module (func (export "f")))"#;
+    let b = r#"(module (import "env" "e" (tag)))"#;
+    let got = link_error(
+        &[wasm(main), wasm(b)],
+        vec![ImportSources::default(), ImportSources::default()],
+    );
+    assert!(got.contains("tag"), "{got}");
 }

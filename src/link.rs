@@ -26,7 +26,7 @@ const MAX_IMPORT_CHAIN: usize = 64;
 /// What provides an import of a linked module. Indices are in the providing module's own
 /// index space (an import of it is followed in turn).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Source {
+pub enum Source {
     /// Not provided by a linked module: the host's. Only the main module may keep one.
     Host,
     Func {
@@ -45,6 +45,10 @@ pub(crate) enum Source {
         module: usize,
         index: u32,
     },
+    Tag {
+        module: usize,
+        index: u32,
+    },
 }
 
 impl Source {
@@ -54,7 +58,8 @@ impl Source {
             (Self::Func { module, index }, Space::Func)
             | (Self::Global { module, index }, Space::Global)
             | (Self::Table { module, index }, Space::Table)
-            | (Self::Memory { module, index }, Space::Memory) => Some((*module, *index)),
+            | (Self::Memory { module, index }, Space::Memory)
+            | (Self::Tag { module, index }, Space::Tag) => Some((*module, *index)),
             _ => None,
         }
     }
@@ -63,11 +68,12 @@ impl Source {
 /// What provides each import of one module, in import order. A missing entry means
 /// [`Source::Host`].
 #[derive(Debug, Default, Clone)]
-pub(crate) struct ImportSources {
+pub struct ImportSources {
     pub funcs: Vec<Source>,
     pub globals: Vec<Source>,
     pub memory: Option<Source>,
     pub tables: Vec<Source>,
+    pub tags: Vec<Source>,
 }
 
 /// A parsed core module and where its imports come from.
@@ -109,6 +115,7 @@ enum Space {
     Global,
     Table,
     Memory,
+    Tag,
 }
 
 impl Space {
@@ -118,6 +125,7 @@ impl Space {
             Self::Global => "global",
             Self::Table => "table",
             Self::Memory => "memory",
+            Self::Tag => "tag",
         }
     }
 }
@@ -129,6 +137,7 @@ struct PerSpace {
     global: u32,
     table: u32,
     memory: u32,
+    tag: u32,
 }
 
 impl PerSpace {
@@ -138,6 +147,7 @@ impl PerSpace {
             Space::Global => self.global,
             Space::Table => self.table,
             Space::Memory => self.memory,
+            Space::Tag => self.tag,
         }
     }
 
@@ -147,6 +157,7 @@ impl PerSpace {
             global: add(self.global, other.global)?,
             table: add(self.table, other.table)?,
             memory: add(self.memory, other.memory)?,
+            tag: add(self.tag, other.tag)?,
         })
     }
 }
@@ -197,12 +208,14 @@ impl ModInfo {
                 global: to_u32(ir.imported_globals.len())?,
                 table: to_u32(table_imports)?,
                 memory: to_u32(ir.memory_imports)?,
+                tag: to_u32(ir.tag_imports)?,
             },
             defined: PerSpace {
                 func: to_u32(ir.bodies.len())?,
                 global: to_u32(ir.globals.len())?,
                 table: to_u32(tables.len().saturating_sub(table_imports))?,
                 memory: to_u32(ir.memories.len().saturating_sub(ir.memory_imports))?,
+                tag: to_u32(ir.tags.len().saturating_sub(ir.tag_imports))?,
             },
             types: to_u32(ir.types.kinds.len())?,
             data: to_u32(ir.data.len())?,
@@ -219,6 +232,7 @@ impl ModInfo {
             Space::Func => &self.sources.funcs,
             Space::Global => &self.sources.globals,
             Space::Table => &self.sources.tables,
+            Space::Tag => &self.sources.tags,
             Space::Memory => return self.sources.memory.as_ref().unwrap_or(&Source::Host),
         };
         usize::try_from(j)
@@ -240,6 +254,7 @@ impl ModInfo {
             Space::Global => format!("(global {j})"),
             Space::Table => format!("(table {j})"),
             Space::Memory => "(memory)".to_owned(),
+            Space::Tag => format!("(tag {j})"),
         }
     }
 }
@@ -349,15 +364,16 @@ impl Layout {
                     .iter()
                     .chain(info.sources.memory.iter())
                     .chain(info.sources.tables.iter())
+                    .chain(info.sources.tags.iter())
                     .any(|s| *s != Source::Host);
                 if moved {
                     return Err(unsupported(
-                        "the main module imports a global, memory or table that another module provides",
+                        "the main module imports a global, memory, table or tag that another module provides",
                     ));
                 }
                 continue;
             }
-            for space in [Space::Global, Space::Table, Space::Memory] {
+            for space in [Space::Global, Space::Table, Space::Memory, Space::Tag] {
                 for j in 0..info.imports.get(space) {
                     self.resolve(space, m, j)?;
                 }
@@ -387,7 +403,7 @@ impl Layout {
                                 TranspileError::Internal("host import without a tail slot".into())
                             }),
                         _ => Err(unsupported(format!(
-                            "host import {} of linked module {m}: only the main module can import a global, memory or table from the host",
+                            "host import {} of linked module {m}: only the main module can import a global, memory, table or tag from the host",
                             info.import_name(space, j)
                         ))),
                     },
@@ -422,6 +438,10 @@ impl Layout {
 
     fn memory(&self, m: usize, j: u32) -> Result<u32, TranspileError> {
         self.resolve(Space::Memory, m, j)
+    }
+
+    fn tag(&self, m: usize, j: u32) -> Result<u32, TranspileError> {
+        self.resolve(Space::Tag, m, j)
     }
 
     fn type_(&self, m: usize, t: u32) -> Result<u32, TranspileError> {
@@ -472,7 +492,12 @@ fn operator_origin(op: &Operator<'_>) -> (&'static str, &'static str) {
 fn allowed_proposal(proposal: &str) -> bool {
     matches!(
         proposal,
-        "mvp" | "sign_extension" | "bulk_memory" | "reference_types" | "saturating_float_to_int"
+        "mvp"
+            | "sign_extension"
+            | "bulk_memory"
+            | "reference_types"
+            | "saturating_float_to_int"
+            | "exceptions"
     )
 }
 
@@ -529,6 +554,10 @@ impl Reencode for Remap<'_> {
 
     fn memory_index(&mut self, i: u32) -> ReencodeResult<u32> {
         self.layout.memory(self.module, i).or_else(user_error)
+    }
+
+    fn tag_index(&mut self, i: u32) -> ReencodeResult<u32> {
+        self.layout.tag(self.module, i).or_else(user_error)
     }
 
     fn type_index(&mut self, i: u32) -> ReencodeResult<u32> {
@@ -670,9 +699,6 @@ pub(crate) fn rewrite_bodies(modules: &[LinkModule<'_>]) -> Result<Rewritten, Tr
 
 /// Reject what an appended module may not contain regardless of its bodies.
 fn check_appended(ir: &ModuleIr<'_>, m: usize) -> Result<(), TranspileError> {
-    if !ir.tags.is_empty() {
-        return Err(unsupported(format!("exception tag in linked module {m}")));
-    }
     for (kind, sig) in ir.types.kinds.iter().zip(&ir.types.signatures) {
         if !matches!(kind, codegen::CompositeKind::Func) {
             return Err(unsupported(format!(
@@ -781,6 +807,7 @@ pub(crate) fn link<'b>(
     carry_exports(&layout, &mut ir, &appended, &carried)?;
     merge_globals(&layout, &mut ir, &appended)?;
     merge_memories(&mut ir, &appended);
+    merge_tags(&mut ir, &appended);
     merge_tables(&layout, &mut ir, &appended)?;
     merge_segments(&layout, &mut ir, &appended)?;
 
@@ -1026,6 +1053,16 @@ fn merge_memories(ir: &mut ModuleIr<'_>, appended: &[(usize, ModuleIr<'_>)]) {
                 memory64: mem.memory64,
             });
         }
+    }
+}
+
+fn merge_tags(ir: &mut ModuleIr<'_>, appended: &[(usize, ModuleIr<'_>)]) {
+    for (_, a) in appended {
+        ir.tags
+            .extend(a.tags.iter().skip(a.tag_imports).map(|t| codegen::TagInfo {
+                params: t.params.clone(),
+                results: t.results.clone(),
+            }));
     }
 }
 
