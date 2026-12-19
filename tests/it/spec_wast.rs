@@ -1,18 +1,22 @@
 //! Spec-testsuite (`.wast`) harness.
 //!
-//! Each `module` directive and the assertions that follow it become one `mod`
-//! of a single generated Rust program per `.wast` file (one `rustc` run): the
-//! module is transpiled and its `__spec_run` replays the assertions against
-//! `Instance`. Directives the harness cannot express yet are skipped
-//! *explicitly* and reported, never dropped.
+//! Each `module` directive becomes one `mod gN` of a single generated Rust program per
+//! `.wast` file (one `rustc` run): the module is transpiled, and its instance is built and
+//! driven by `main`, which runs the directives in `.wast` order as `seg{K}` calls
+//! (so `register`ed modules can share state). Directives the harness cannot express yet
+//! are skipped *explicitly* and reported, never dropped.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use wasmparser::Operator;
 use wast::core::{NanPattern, V128Pattern, WastArgCore, WastRetCore};
 use wast::parser::{self, ParseBuffer};
 use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet};
 
 use crate::common;
+
+mod link;
+use link::{Export, ImportCursor, Links};
 
 /// What a `.wast` run did: how many assertions were executed and which
 /// directives were skipped (each with the reason).
@@ -28,30 +32,49 @@ impl Report {
     }
 }
 
-/// The module currently being replayed: its transpilable bytes, the export
-/// name -> absolute function index map, and the `main` body built so far.
+/// One module of the `.wast` file, transpiled as `mod g{N}` of the generated program.
 struct Group {
     wasm: Vec<u8>,
     /// Stateful modules (memory, globals, ...) are an `Instance`; stateless
     /// ones are plain free functions.
     stateful: bool,
-    /// The expression building the instance (`None` for a stateless module).
+    /// The expression building the instance (`None` for a stateless module), written
+    /// for `main`, so it names the module's items with its `mod` prefix.
     ctor: Option<String>,
+    /// The `Instance` type as written inside the module's `mod`.
+    instance_ty: &'static str,
     funcs: HashMap<String, u32>,
-    body: String,
+    exports: HashMap<String, Export>,
+    /// Signature of every function, to check an import against it.
+    func_sigs: Vec<String>,
+    /// How many functions are imports (an exported one has no `func{N}`).
+    func_imports: u32,
+    /// The module defines or imports a tag.
+    has_tags: bool,
+    /// Helpers (`expect_trap`, the `Host`, ...) every segment of the module may use.
+    prelude: String,
+    /// Accessors other modules call to reach this module's private state, added as
+    /// other modules import it.
+    bridges: BTreeMap<String, String>,
     /// `<file>.wast:<line>` of the `module` directive, named in the output when
     /// an assertion in this module fails.
     location: String,
+    /// For `(assert_trap (module ..))`: the context and `trap_needles` its instantiation
+    /// must trap with. Such a group is never the current module and cannot be registered.
+    trap: Option<(String, String)>,
     /// A state-changing call was skipped: the module's later assertions would see
     /// stale state, so they are skipped too.
     tainted: bool,
+    /// Groups whose exports this module imports: their state is shared, so a skipped call
+    /// on one of them taints this module too.
+    imports_from: Vec<usize>,
 }
 
 /// Emitted at the top of every generated `main`: runs `f`, asserts that it traps
 /// (panics) and, when `needles` is non-empty, that the panic message contains one
 /// of them. The expected panic is silenced while it runs.
 const TRAP_HELPER: &str = "#[allow(dead_code)]
-fn expect_trap<R>(ctx: &str, needles: &[&str], f: impl FnOnce() -> R) {
+pub fn expect_trap<R>(ctx: &str, needles: &[&str], f: impl FnOnce() -> R) {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
@@ -385,9 +408,6 @@ impl HasBits for wast::token::F64 {
 
 /// Rust expression invoking `invoke` on the current module.
 fn call_expr(group: &Group, invoke: &WastInvoke<'_>) -> Result<String, String> {
-    if invoke.module.is_some() {
-        return Err("invoke names another module instance".into());
-    }
     let index = group
         .funcs
         .get(invoke.name)
@@ -397,6 +417,10 @@ fn call_expr(group: &Group, invoke: &WastInvoke<'_>) -> Result<String, String> {
         .iter()
         .map(arg_expr)
         .collect::<Result<Vec<_>, _>>()?;
+    // A re-exported import is not a method of the instance: call it on the host.
+    if *index < group.func_imports {
+        return Ok(format!("inst.imports.import{index}({})", args.join(", ")));
+    }
     let receiver = if group.stateful { "inst." } else { "" };
     Ok(format!("{receiver}func{index}({})", args.join(", ")))
 }
@@ -429,12 +453,39 @@ fn return_stmt(
     }
 }
 
+/// Statement for `(assert_return (get $M "name") ..)`: the exported numeric global is a
+/// field of the instance (or, for an imported one, read through the host).
+fn get_stmt(
+    group: &Group,
+    name: &str,
+    results: &[WastRet<'_>],
+    ctx: &str,
+) -> Result<String, String> {
+    let Some(&Export::Global {
+        index,
+        rust_ty: Some(_),
+        defined,
+        ..
+    }) = group.exports.get(name)
+    else {
+        return Err(format!("no exported numeric global {name:?}"));
+    };
+    let value = if defined {
+        format!("inst.g{index}")
+    } else {
+        format!("inst.imports.get_global{index}()")
+    };
+    match results {
+        [ret] => return_assertion(&value, ret, ctx),
+        _ => Err("a global has one value".into()),
+    }
+}
+
 /// The host-owned state the `spectest` imports of one module stand for.
 #[derive(Default)]
 struct SpectestImports {
-    /// Rust literal of each imported global's value, in import order (the
-    /// `get_global{k}` index).
-    globals: Vec<&'static str>,
+    /// Rust literal of each imported `spectest` global's value, by `get_global{k}` index.
+    globals: HashMap<usize, &'static str>,
     /// The module imports `spectest.table`.
     table: bool,
     /// The module imports `spectest.memory`.
@@ -445,15 +496,23 @@ struct SpectestImports {
 }
 
 impl SpectestImports {
-    /// The `Host { .. }` expression matching [`spectest_host`]'s struct.
-    fn host_init(&self) -> String {
+    /// The `Host { .. }` expression matching [`spectest_host`]'s struct, written for `main`:
+    /// `module` is the generated `mod` and `links` the imports taken from other modules.
+    fn host_init(&self, module: &str, links: &Links) -> String {
         let table = if self.table { SPECTEST_TABLE_LEN } else { 0 };
         let memory = if self.memory {
             SPECTEST_MEMORY_PAGES * WASM_PAGE
         } else {
             0
         };
-        format!("Host {{ table: vec![u32::MAX; {table}], memory: vec![0; {memory}] }}")
+        let exporters: String = links
+            .exporters
+            .keys()
+            .map(|e| format!(", x{e}: i{e}.clone()"))
+            .collect();
+        format!(
+            "{module}::Host {{ table: vec![u32::MAX; {table}], memory: vec![0; {memory}]{exporters} }}"
+        )
     }
 }
 
@@ -472,6 +531,7 @@ const WASM_PAGE: u64 = 65536;
 fn replay_spectest_import(
     import: &wasmparser::Import<'_>,
     no_result_types: &[bool],
+    global_index: usize,
     out: &mut SpectestImports,
 ) -> bool {
     use wasmparser::{TypeRef, ValType};
@@ -491,7 +551,7 @@ fn replay_spectest_import(
                 ("global_f64", ValType::F64) => "666.6",
                 _ => return false,
             };
-            out.globals.push(value);
+            out.globals.insert(global_index, value);
             true
         }
         // A module importing the (single) spectest table twice is not replayable.
@@ -535,9 +595,10 @@ fn replay_spectest_import(
 
 /// `struct Host` implementing the generated `Imports` trait: `spectest.print*` do
 /// nothing, an imported global reads its `spectest` constant, and the table is a
-/// host-owned vector of null slots. Each `fn name(..);` declaration of the trait
-/// gets a body accordingly.
-fn spectest_host(generated: &str, spectest: &SpectestImports) -> String {
+/// host-owned vector of null slots. An import taken from another module of the file
+/// forwards to that module's instance (`links`). Each `fn name(..);` declaration of the
+/// trait gets a body accordingly.
+fn spectest_host(generated: &str, spectest: &SpectestImports, links: &Links) -> String {
     let start = generated
         .find("pub trait Imports {")
         .expect("Imports trait");
@@ -548,29 +609,44 @@ fn spectest_host(generated: &str, spectest: &SpectestImports) -> String {
         .filter(|line| line.trim_end().ends_with(';'))
         .map(|line| {
             let decl = line.trim_end_matches(';');
-            let body = if let Some(k) = decl
+            let name = decl
                 .trim()
-                .strip_prefix("fn get_global")
+                .strip_prefix("fn ")
                 .and_then(|r| r.split('(').next())
+                .unwrap_or_default();
+            let body = if let Some(body) = links.body(name, decl) {
+                body
+            } else if let Some(k) = name
+                .strip_prefix("get_global")
                 .and_then(|k| k.parse::<usize>().ok())
             {
-                spectest.globals[k]
+                spectest
+                    .globals
+                    .get(&k)
+                    .copied()
+                    .unwrap_or_default()
+                    .to_string()
             } else if decl.contains("fn table(") {
-                "&self.table"
+                "&self.table".into()
             } else if decl.contains("fn table_mut(") {
-                "&mut self.table"
+                "&mut self.table".into()
             } else if decl.contains("fn memory(") {
-                "&self.memory"
+                "&self.memory".into()
             } else if decl.contains("fn memory_mut(") {
-                "&mut self.memory"
+                "&mut self.memory".into()
             } else {
-                ""
+                String::new()
             };
             format!("{decl} {{ {body} }}\n")
         })
         .collect();
+    let exporters: String = links
+        .exporters
+        .iter()
+        .map(|(e, ty)| format!(", pub x{e}: std::rc::Rc<std::cell::RefCell<{ty}>>"))
+        .collect();
     format!(
-        "struct Host {{ table: Vec<u32>, memory: Vec<u8> }}\n#[allow(unused_variables)]\nimpl Imports for Host {{\n{methods}}}\n"
+        "pub struct Host {{ pub table: Vec<u32>, pub memory: Vec<u8>{exporters} }}\n#[allow(unused_variables)]\nimpl Imports for Host {{\n{methods}}}\n"
     )
 }
 
@@ -579,12 +655,25 @@ fn spectest_host(generated: &str, spectest: &SpectestImports) -> String {
 /// real maximum (20 slots, 2 pages) is not enforced and the spec's failing grow
 /// would not be reproduced.
 fn grows_imported_spectest(wasm: &[u8], spectest: &SpectestImports) -> bool {
-    use wasmparser::{Operator, Payload};
+    all_ops(wasm).any(|op| match op {
+        Operator::TableGrow { .. } => spectest.table,
+        Operator::MemoryGrow { .. } => spectest.memory || spectest.shared_memory,
+        _ => false,
+    })
+}
+
+/// Whether a function body runs `memory.grow`.
+fn grows_memory(wasm: &[u8]) -> bool {
+    all_ops(wasm).any(|op| matches!(op, Operator::MemoryGrow { .. }))
+}
+
+/// The operators of every function body of a binary.
+fn all_ops(wasm: &[u8]) -> impl Iterator<Item = Operator<'_>> {
     wasmparser::Parser::new(0)
         .parse_all(wasm)
         .filter_map(Result::ok)
         .filter_map(|payload| match payload {
-            Payload::CodeSectionEntry(body) => Some(body),
+            wasmparser::Payload::CodeSectionEntry(body) => Some(body),
             _ => None,
         })
         .flat_map(|body| {
@@ -594,28 +683,68 @@ fn grows_imported_spectest(wasm: &[u8], spectest: &SpectestImports) -> bool {
                 .filter_map(Result::ok)
                 .collect::<Vec<_>>()
         })
-        .any(|op| match op {
-            Operator::TableGrow { .. } => spectest.table,
-            Operator::MemoryGrow { .. } => spectest.memory || spectest.shared_memory,
-            _ => false,
-        })
 }
 
 fn encode_module(module: &mut QuoteWat<'_>) -> Result<Vec<u8>, String> {
     module.encode().map_err(|e| format!("encode failed: {e}"))
 }
 
-fn start_group(wasm: Vec<u8>) -> Result<Group, String> {
-    // The spec's `spectest` host is replayed (see `replay_spectest_import`); an
-    // import from any other module needs a real host and is skipped.
-    let mut has_imports = false;
-    let mut all_replayable = true;
+/// The module names a binary imports from.
+fn imported_modules(wasm: &[u8]) -> Vec<String> {
+    wasmparser::Parser::new(0)
+        .parse_all(wasm)
+        .filter_map(Result::ok)
+        .flat_map(|payload| match payload {
+            wasmparser::Payload::ImportSection(reader) => reader
+                .into_imports()
+                .flatten()
+                .map(|import| import.module.to_string())
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// [`start_group_inner`]; a module that is skipped still would have run its segments and
+/// start function against the instances it imports from, which are then no longer what
+/// later assertions expect.
+fn start_group(
+    wasm: Vec<u8>,
+    module: &str,
+    registry: &HashMap<String, usize>,
+    groups: &mut [Group],
+) -> Result<Group, String> {
+    let imports = imported_modules(&wasm);
+    let group = start_group_inner(wasm, module, registry, groups);
+    if group.is_err() {
+        for exporter in imports.iter().filter_map(|name| registry.get(name)) {
+            taint(groups, *exporter);
+        }
+    }
+    group
+}
+
+fn start_group_inner(
+    wasm: Vec<u8>,
+    module: &str,
+    registry: &HashMap<String, usize>,
+    groups: &mut [Group],
+) -> Result<Group, String> {
+    // The spec's `spectest` host is replayed (see `replay_spectest_import`) and an import
+    // from a registered module is forwarded to its instance (see `link`); anything else
+    // needs a real host and is skipped.
     let mut spectest = SpectestImports::default();
+    let mut links = Links::default();
+    let mut unresolved: Option<String> = None;
     // Types whose result list is empty, by type index.
     let mut no_result_types: Vec<bool> = Vec::new();
+    // Signature of each type, to check an imported function against its exporter.
+    let mut type_sigs: Vec<String> = Vec::new();
     // Type indices of the struct and array types: a managed object records its type.
     let mut struct_types: Vec<usize> = Vec::new();
     let mut array_types: Vec<usize> = Vec::new();
+    let mut cursor_funcs = 0;
+    let mut cursor_globals = 0;
     for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
         match payload {
             Ok(wasmparser::Payload::TypeSection(reader)) => {
@@ -629,75 +758,127 @@ fn start_group(wasm: Vec<u8>) -> Result<Group, String> {
                         }
                         no_result_types.push(matches!(&ty.composite_type.inner,
                                 wasmparser::CompositeInnerType::Func(f) if f.results().is_empty()));
+                        type_sigs.push(link::func_sig(ty));
                     }
                 }
             }
             Ok(wasmparser::Payload::ImportSection(reader)) => {
                 for import in reader.into_imports().flatten() {
-                    has_imports = true;
-                    all_replayable &=
-                        replay_spectest_import(&import, &no_result_types, &mut spectest);
+                    let replayed = import.module == "spectest"
+                        && replay_spectest_import(
+                            &import,
+                            &no_result_types,
+                            cursor_globals,
+                            &mut spectest,
+                        );
+                    if replayed {
+                        match import.ty {
+                            wasmparser::TypeRef::Func(_) => cursor_funcs += 1,
+                            wasmparser::TypeRef::Global(_) => cursor_globals += 1,
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    if import.module == "spectest" {
+                        unresolved.get_or_insert(format!(
+                            "module has imports: unsupported spectest import {}",
+                            import.name
+                        ));
+                        continue;
+                    }
+                    let mut cursor = ImportCursor {
+                        type_sigs: &type_sigs,
+                        funcs: cursor_funcs,
+                        globals: cursor_globals,
+                    };
+                    let outcome =
+                        link::resolve_import(&import, &mut cursor, registry, groups, &mut links);
+                    cursor_funcs = cursor.funcs;
+                    cursor_globals = cursor.globals;
+                    if let Err(why) = outcome {
+                        unresolved.get_or_insert(why);
+                    }
                 }
             }
             _ => {}
         }
     }
-    if has_imports && !all_replayable {
-        return Err("module has imports".into());
+    if let Some(why) = unresolved {
+        return Err(why);
     }
     if (spectest.table || spectest.memory || spectest.shared_memory)
         && grows_imported_spectest(&wasm, &spectest)
     {
         return Err("grows an imported spectest table or memory: its limit is not enforced".into());
     }
+    if links.memory_max_differs && grows_memory(&wasm) {
+        return Err("grows an imported memory whose maximum is the exporter's, not its own".into());
+    }
     let generated = transpile_module(&wasm).map_err(|e| format!("transpile failed: {e:?}"))?;
     let stateful = generated.contains("pub struct Instance");
-    let mut body = String::from(TRAP_HELPER);
-    body.push_str(if generated.contains("enum Wasm2RsTrap") {
+    let has_host = generated.contains("pub trait Imports {");
+    let mut prelude = String::from(TRAP_HELPER);
+    prelude.push_str(if generated.contains("enum Wasm2RsTrap") {
         TYPED_TRAP
     } else {
         NO_TYPED_TRAP
     });
-    body.push_str(NULL_REF_HELPER);
+    prelude.push_str(NULL_REF_HELPER);
     if generated.contains("enum GcRef") {
-        body.push_str(
+        prelude.push_str(
             "impl NullRef for GcRef { fn is_null_ref(&self) -> bool { matches!(self, GcRef::Null) } }\n",
         );
-        body.push_str(&gc_kind_helper(&struct_types, &array_types));
+        prelude.push_str(&gc_kind_helper(&struct_types, &array_types));
     }
     // The shared memory is the first constructor argument, ahead of the host.
     let mut ctor_args = Vec::new();
     if spectest.shared_memory {
         ctor_args.push(format!(
-            "SharedMemory::new({SPECTEST_MEMORY_PAGES} * {WASM_PAGE})"
+            "{module}::SharedMemory::new({SPECTEST_MEMORY_PAGES} * {WASM_PAGE})"
         ));
     }
-    let ctor = if generated.contains("pub trait Imports {") {
-        body.push_str(&spectest_host(&generated, &spectest));
-        ctor_args.push(spectest.host_init());
-        Some(format!("Instance::new({})", ctor_args.join(", ")))
+    let ctor = if has_host {
+        prelude.push_str(&spectest_host(&generated, &spectest, &links));
+        ctor_args.push(spectest.host_init(module, &links));
+        Some(format!("{module}::Instance::new({})", ctor_args.join(", ")))
     } else if stateful {
-        Some(format!("Instance::new({})", ctor_args.join(", ")))
+        Some(format!("{module}::Instance::new({})", ctor_args.join(", ")))
     } else {
         None
     };
-    if let Some(ctor) = &ctor {
-        body.push_str(&format!("let mut inst = {ctor};\n"));
+    let info = link::module_info(&wasm);
+    let imports_from: Vec<usize> = links.exporters.keys().copied().collect();
+    let bridges = std::mem::take(&mut links.bridges);
+    for (exporter, name, code) in bridges {
+        if let Some(group) = groups.get_mut(exporter) {
+            group.bridges.insert(name, code);
+        }
     }
     Ok(Group {
         funcs: export_funcs(&wasm),
         wasm,
         stateful,
         ctor,
-        body,
+        instance_ty: if has_host {
+            "Instance<Host>"
+        } else {
+            "Instance"
+        },
+        exports: info.exports,
+        func_sigs: info.func_sigs,
+        func_imports: info.func_imports,
+        has_tags: info.has_tags,
+        prelude,
+        bridges: Default::default(),
         location: String::new(),
-        tainted: false,
+        trap: None,
+        tainted: imports_from
+            .iter()
+            .any(|&e| groups.get(e).is_some_and(|g| g.tainted)),
+        imports_from,
     })
 }
 
-/// A group for `(assert_trap (module ...) msg)`: the generated `main` only checks
-/// that building the instance traps. A module without an `Instance` (stateless) has
-/// no instantiation to trap, so it is skipped.
 /// Assert `transpile` rejects `module` (`what` is "invalid" or "malformed").
 /// Validation happens in `transpile` itself, so no generated program is needed; a
 /// module the text format cannot even encode is an `Err` (skipped).
@@ -730,25 +911,79 @@ fn predates_merged_proposal(message: &str) -> Option<&'static str> {
     }
 }
 
-fn trapping_instantiation(wasm: Vec<u8>, message: &str, ctx: &str) -> Result<Group, String> {
-    let mut group = start_group(wasm)?;
+/// A group for `(assert_trap (module ...) msg)`: the generated `main` only checks
+/// that building the instance traps. A module without an `Instance` (stateless) has
+/// no instantiation to trap, so it is skipped.
+fn trapping_instantiation(
+    wasm: Vec<u8>,
+    message: &str,
+    ctx: &str,
+    registry: &HashMap<String, usize>,
+    groups: &mut [Group],
+) -> Result<Group, String> {
+    let module = format!("g{}", groups.len());
+    let mut group = start_group(wasm, &module, registry, groups)?;
     group.location = ctx.to_string();
-    let ctor = group
-        .ctor
-        .take()
-        .ok_or("a stateless module has no instantiation to trap")?;
-    // `start_group` ended the body with the construction; run it under
-    // `expect_trap` instead.
-    let at = group
-        .body
-        .rfind("let mut inst = ")
-        .ok_or("no constructor to run")?;
-    group.body.truncate(at);
-    let needles = format!("{:?}", trap_needles(message));
-    group.body.push_str(&format!(
-        "expect_trap(\"{ctx}\", &{needles}, || {{ let _ = {ctor}; }});\n"
-    ));
+    if group.ctor.is_none() {
+        return Err("a stateless module has no instantiation to trap".into());
+    }
+    group.trap = Some((ctx.to_string(), format!("{:?}", trap_needles(message))));
     Ok(group)
+}
+
+/// One step of the generated `main`, in `.wast` order: the modules are interleaved (an
+/// assertion on one may follow a call that changed another's shared state).
+enum Step {
+    /// Build the group's instance.
+    Construct(usize),
+    /// Statements run against the group's instance.
+    Code(usize, String),
+}
+
+fn push_code(steps: &mut Vec<Step>, group: usize, code: &str) {
+    if let Some(Step::Code(last, text)) = steps.last_mut()
+        && *last == group
+    {
+        text.push_str(code);
+        text.push('\n');
+        return;
+    }
+    steps.push(Step::Code(group, format!("{code}\n")));
+}
+
+/// Taint `group` and every module whose state it shares through an import (either way):
+/// a call that was skipped may have changed what they observe.
+fn taint(groups: &mut [Group], group: usize) {
+    let mut pending = vec![group];
+    while let Some(g) = pending.pop() {
+        let Some(entry) = groups.get_mut(g) else {
+            continue;
+        };
+        if std::mem::replace(&mut entry.tainted, true) {
+            continue;
+        }
+        pending.extend(entry.imports_from.iter().copied());
+        pending.extend((0..groups.len()).filter(|&other| {
+            groups
+                .get(other)
+                .is_some_and(|o| o.imports_from.contains(&g))
+        }));
+    }
+}
+
+/// The group an invocation runs on: the module it names, else the current one.
+fn resolve_target(
+    current: Option<usize>,
+    ids: &HashMap<String, usize>,
+    module: Option<wast::token::Id<'_>>,
+) -> Result<usize, String> {
+    match module {
+        Some(id) => ids
+            .get(id.name())
+            .copied()
+            .ok_or_else(|| "its module was skipped".to_string()),
+        None => current.ok_or_else(|| "its module was skipped".to_string()),
+    }
 }
 
 fn run_wast(name: &str, src: &str) -> Report {
@@ -756,25 +991,40 @@ fn run_wast(name: &str, src: &str) -> Report {
     let mut wast = parser::parse::<Wast>(&buf).expect("parse wast");
     let mut report = Report::default();
     let mut groups: Vec<Group> = Vec::new();
-    // Modules whose instantiation must trap. They never become the current module.
-    let mut trap_groups: Vec<Group> = Vec::new();
-    // Whether the latest `module` was accepted (its group is `groups.last()`).
-    let mut module_ok = false;
+    let mut steps: Vec<Step> = Vec::new();
+    // The latest `module` if it was accepted: the instance a bare directive runs on.
+    let mut current: Option<usize> = None;
+    // Group by `(module $id ..)` name, and by the name given to `register`.
+    let mut ids: HashMap<String, usize> = HashMap::new();
+    let mut registry: HashMap<String, usize> = HashMap::new();
     for directive in &mut wast.directives {
         let ctx = directive_location(directive, src, name);
         // For an `assert_return` we cannot verify: still run the call, since
         // later assertions may observe its side effects.
         let mut effect_only: Option<String> = None;
+        // The group the directive runs on, once resolved.
+        let mut target: Option<usize> = None;
         let (kind, outcome): (&str, Result<Option<String>, String>) = match directive {
             WastDirective::Module(module) => {
-                match encode_module(module).and_then(start_group) {
+                let id = module.name().map(|id| id.name().to_string());
+                let module_name = format!("g{}", groups.len());
+                match encode_module(module)
+                    .and_then(|wasm| start_group(wasm, &module_name, &registry, &mut groups))
+                {
                     Ok(mut group) => {
                         group.location = ctx.clone();
+                        steps.push(Step::Construct(groups.len()));
+                        current = Some(groups.len());
+                        if let Some(id) = id {
+                            ids.insert(id, groups.len());
+                        }
                         groups.push(group);
-                        module_ok = true;
                     }
                     Err(why) => {
-                        module_ok = false;
+                        current = None;
+                        if let Some(id) = id {
+                            ids.remove(&id);
+                        }
                         report.skip("module", why);
                     }
                 }
@@ -786,9 +1036,19 @@ fn run_wast(name: &str, src: &str) -> Report {
                 ..
             } => (
                 "assert_return",
-                with_group(&groups, module_ok, |g| {
+                with_group(&groups, current, &ids, invoke.module, &mut target, |g| {
                     effect_only = call_expr(g, invoke).ok().map(|c| format!("let _ = {c};"));
                     return_stmt(g, invoke, results, &ctx)
+                }),
+            ),
+            WastDirective::AssertReturn {
+                exec: WastExecute::Get { module, global, .. },
+                results,
+                ..
+            } => (
+                "assert_return_get",
+                with_group(&groups, current, &ids, *module, &mut target, |g| {
+                    get_stmt(g, global, results, &ctx)
                 }),
             ),
             WastDirective::AssertTrap {
@@ -797,7 +1057,7 @@ fn run_wast(name: &str, src: &str) -> Report {
                 ..
             } => (
                 "assert_trap",
-                with_group(&groups, module_ok, |g| {
+                with_group(&groups, current, &ids, invoke.module, &mut target, |g| {
                     call_expr(g, invoke).map(|c| {
                         let needles = format!("{:?}", trap_needles(message));
                         format!("expect_trap(\"{ctx}\", &{needles}, || {{ let _ = {c}; }});")
@@ -809,30 +1069,58 @@ fn run_wast(name: &str, src: &str) -> Report {
                 message,
                 ..
             } => (
-                // Not a `state_call`: the trapping instance has its own host and
-                // cannot change the current module.
+                // Not a `state_call`: it never becomes the current module, and a failed
+                // instantiation taints the exporters it imports from (`start_group`).
                 "assert_trap_module",
                 wat.encode()
                     .map_err(|e| format!("encode failed: {e}"))
-                    .and_then(|wasm| trapping_instantiation(wasm, message, &ctx))
+                    .and_then(|wasm| {
+                        trapping_instantiation(wasm, message, &ctx, &registry, &mut groups)
+                    })
                     .map(|group| {
-                        trap_groups.push(group);
+                        steps.push(Step::Construct(groups.len()));
+                        groups.push(group);
+                        report.executed += 1;
                         None
                     }),
+            ),
+            // The link-time type checks are not replayed (the generated code does not
+            // check an import's type); a module that links but traps while it
+            // initializes its segments is.
+            WastDirective::AssertUnlinkable {
+                module, message, ..
+            } => (
+                "assert_unlinkable",
+                if matches!(*message, "incompatible import type" | "unknown import") {
+                    Err("the host checks import types, not the generated code".to_string())
+                } else {
+                    module
+                        .encode()
+                        .map_err(|e| format!("encode failed: {e}"))
+                        .and_then(|wasm| {
+                            trapping_instantiation(wasm, message, &ctx, &registry, &mut groups)
+                        })
+                        .map(|group| {
+                            steps.push(Step::Construct(groups.len()));
+                            groups.push(group);
+                            report.executed += 1;
+                            None
+                        })
+                },
             ),
             WastDirective::AssertException {
                 exec: WastExecute::Invoke(invoke),
                 ..
             } => (
                 "assert_exception",
-                with_group(&groups, module_ok, |g| {
+                with_group(&groups, current, &ids, invoke.module, &mut target, |g| {
                     call_expr(g, invoke)
                         .map(|c| format!("expect_exception(\"{ctx}\", || {{ let _ = {c}; }});"))
                 }),
             ),
             WastDirective::Invoke(invoke) => (
                 "invoke",
-                with_group(&groups, module_ok, |g| {
+                with_group(&groups, current, &ids, invoke.module, &mut target, |g| {
                     call_expr(g, invoke).map(|c| format!("let _ = {c};"))
                 }),
             ),
@@ -868,53 +1156,61 @@ fn run_wast(name: &str, src: &str) -> Report {
                 ..
             } => (
                 "assert_exhaustion",
-                with_group(&groups, module_ok, |g| {
+                with_group(&groups, current, &ids, invoke.module, &mut target, |g| {
                     call_expr(g, invoke).map(|c| {
                         let needles = format!("{:?}", trap_needles(message));
                         format!("expect_trap(\"{ctx}\", &{needles}, || {{ let _ = {c}; }});")
                     })
                 }),
             ),
-            WastDirective::Register { .. } => ("register", Err("multi-module linking".into())),
+            // The registered instance is the one a later module's import binds to.
+            WastDirective::Register { name, module, .. } => (
+                "register",
+                resolve_target(current, &ids, *module)
+                    .map(|group| {
+                        registry.insert((*name).to_string(), group);
+                        None
+                    })
+                    // The name no longer stands for the instance it was given before.
+                    .inspect_err(|_| {
+                        registry.remove(*name);
+                    }),
+            ),
             other => (directive_name(other), Err("unsupported directive".into())),
         };
         match outcome {
             Ok(Some(stmt)) => {
-                if let Some(group) = groups.last_mut() {
-                    group.body.push_str(&stmt);
-                    group.body.push('\n');
+                if let Some(group) = target {
+                    push_code(&mut steps, group, &stmt);
                 }
                 report.executed += 1;
             }
             Ok(None) => {}
             Err(why) => {
-                if let (Some(stmt), Some(group)) = (effect_only.as_ref(), groups.last_mut()) {
-                    group.body.push_str(stmt);
-                    group.body.push('\n');
+                if let (Some(stmt), Some(group)) = (effect_only.as_ref(), target) {
+                    push_code(&mut steps, group, stmt);
                 }
                 // A call that could not be replayed may have changed the state the
-                // module's later assertions observe.
+                // modules sharing it observe later.
                 let state_call = matches!(kind, "invoke" | "assert_return" | "assert_trap");
                 if state_call
                     && effect_only.is_none()
-                    && module_ok
                     && why != SKIPPED_AFTER_TAINT
-                    && let Some(group) = groups.last_mut()
+                    && let Some(group) = target
                 {
-                    group.tainted = true;
+                    taint(&mut groups, group);
                 }
                 report.skip(kind, why);
             }
         }
     }
-    run_groups(name, &groups, &trap_groups);
-    report.executed += trap_groups.len();
+    run_groups(name, &groups, &steps);
     eprintln!(
         "{name}: {} executed, {} skipped",
         report.executed,
         report.skipped.len()
     );
-    let mut by_reason: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut by_reason: BTreeMap<&str, usize> = BTreeMap::new();
     for reason in &report.skipped {
         *by_reason.entry(reason).or_default() += 1;
     }
@@ -948,45 +1244,71 @@ fn directive_location(directive: &WastDirective<'_>, src: &str, name: &str) -> S
 }
 
 /// Compile and run every group of one `.wast` file as a single program: each group
-/// is a `mod gN` (`trapN` for a trapping instantiation) with a `__spec_run`, and `main` calls
-/// them in order. One build and one spawn per file, not per module; the cost is that
+/// is a `mod gN` holding the transpiled module and one `seg{K}` function per run of
+/// consecutive statements on it, and `main` builds the instances and calls the segments in
+/// `.wast` order. One build and one spawn per file, not per module; the cost is that
 /// editing one module recompiles the whole file.
 ///
 /// A spec file calls only some of a module's functions, so the harness (not the
 /// generator) tolerates unused code per module; every other warning in the generated
-/// source is still an error. `main` names each module before it runs, so the last
-/// name on stderr is the module whose assertion failed.
-fn run_groups(name: &str, groups: &[Group], trap_groups: &[Group]) {
-    let modules: Vec<(String, &Group)> = groups
-        .iter()
-        .enumerate()
-        .map(|(i, g)| (format!("g{i}"), g))
-        .chain(
-            trap_groups
-                .iter()
-                .enumerate()
-                .map(|(i, g)| (format!("trap{i}"), g)),
-        )
-        .collect();
-    if modules.is_empty() {
+/// source is still an error. `main` names each module as it builds it, and every
+/// assertion names its `.wast` line in its message.
+fn run_groups(name: &str, groups: &[Group], steps: &[Step]) {
+    if groups.is_empty() {
         return;
     }
+    let mut segments = vec![String::new(); groups.len()];
+    let mut main = String::from("#[allow(unused_variables)]\nfn main() {\n");
+    for (k, step) in steps.iter().enumerate() {
+        match step {
+            Step::Construct(g) => {
+                let Some(group) = groups.get(*g) else {
+                    continue;
+                };
+                main.push_str(&format!(
+                    "eprintln!(\"module defined at {}\");\n",
+                    group.location
+                ));
+                match (&group.trap, &group.ctor) {
+                    (Some((ctx, needles)), Some(ctor)) => main.push_str(&format!(
+                        "g{g}::expect_trap(\"{ctx}\", &{needles}, || {{ let _ = {ctor}; }});\n"
+                    )),
+                    (None, Some(ctor)) => main.push_str(&format!(
+                        "let i{g} = std::rc::Rc::new(std::cell::RefCell::new({ctor}));\n"
+                    )),
+                    _ => {}
+                }
+            }
+            Step::Code(g, code) => {
+                let Some(group) = groups.get(*g) else {
+                    continue;
+                };
+                let (param, arg) = if group.stateful {
+                    (
+                        format!("inst: &mut {}", group.instance_ty),
+                        format!("&mut *i{g}.borrow_mut()"),
+                    )
+                } else {
+                    (String::new(), String::new())
+                };
+                if let Some(seg) = segments.get_mut(*g) {
+                    seg.push_str(&format!("pub fn seg{k}({param}) {{\n{code}}}\n"));
+                }
+                main.push_str(&format!("g{g}::seg{k}({arg});\n"));
+            }
+        }
+    }
+    main.push_str("}\n");
     let mut program = String::new();
-    for (module, group) in &modules {
+    for (g, (group, segs)) in groups.iter().zip(&segments).enumerate() {
         let generated = transpile_module(&group.wasm).expect("transpile module");
+        let bridges: String = group.bridges.values().map(|b| format!("{b}\n")).collect();
         program.push_str(&format!(
-            "#[allow(dead_code, unused_mut, unused_variables)]\nmod {module} {{\n{generated}\npub fn __spec_run() {{\n{}\n}}\n}}\n",
-            group.body
+            "#[allow(dead_code, unused_mut, unused_variables)]\nmod g{g} {{\n{generated}\n{}{bridges}{segs}}}\n",
+            group.prelude
         ));
     }
-    program.push_str("fn main() {\n");
-    for (module, group) in &modules {
-        program.push_str(&format!(
-            "eprintln!(\"module defined at {}\");\n{module}::__spec_run();\n",
-            group.location
-        ));
-    }
-    program.push_str("}\n");
+    program.push_str(&main);
     let bin = common::build(name, &program);
     let run = std::process::Command::new(&bin)
         .output()
@@ -1000,16 +1322,22 @@ fn run_groups(name: &str, groups: &[Group], trap_groups: &[Group]) {
 
 const SKIPPED_AFTER_TAINT: &str = "an earlier call was skipped";
 
-/// Run `f` against the current module's group, or report that it was skipped.
+/// Run `f` against the group the invocation targets (recorded in `target`), or report that
+/// it was skipped.
 fn with_group(
     groups: &[Group],
-    module_ok: bool,
+    current: Option<usize>,
+    ids: &HashMap<String, usize>,
+    module: Option<wast::token::Id<'_>>,
+    target: &mut Option<usize>,
     f: impl FnOnce(&Group) -> Result<String, String>,
 ) -> Result<Option<String>, String> {
-    match groups.last() {
-        Some(group) if module_ok && group.tainted => Err(SKIPPED_AFTER_TAINT.into()),
-        Some(group) if module_ok => f(group).map(Some),
-        _ => Err("its module was skipped".into()),
+    let index = resolve_target(current, ids, module)?;
+    *target = Some(index);
+    match groups.get(index) {
+        Some(group) if group.tainted => Err(SKIPPED_AFTER_TAINT.into()),
+        Some(group) => f(group).map(Some),
+        None => Err("its module was skipped".into()),
     }
 }
 
@@ -1545,6 +1873,154 @@ fn assert_exhaustion_runs_as_a_trap_under_the_call_depth_limit() {
 }
 
 #[test]
+fn an_import_from_a_registered_module_is_linked_to_its_instance() {
+    // `get` reads the importer's call through `Mf`'s function and the shared mutable global
+    // and memory, so the importer observes (and changes) the exporter's own state.
+    let report = run_wast(
+        "spec_link_func_global_memory",
+        r#"
+(module $Mf
+  (global (export "glob") (mut i32) (i32.const 10))
+  (memory (export "m") 1)
+  (func (export "double") (param i32) (result i32) local.get 0 i32.const 2 i32.mul)
+  (func (export "g") (result i32) global.get 0)
+  (func (export "byte") (param i32) (result i32) local.get 0 i32.load8_u))
+(register "Mf" $Mf)
+(module $Nf
+  (import "Mf" "double" (func $double (param i32) (result i32)))
+  (import "Mf" "glob" (global $g (mut i32)))
+  (memory (import "Mf" "m") 1)
+  (func (export "call") (param i32) (result i32) local.get 0 call $double)
+  (func (export "bump") (global.set $g (i32.add (global.get $g) (i32.const 1))))
+  (func (export "poke") (i32.store8 (i32.const 3) (i32.const 77))))
+(assert_return (invoke "call" (i32.const 21)) (i32.const 42))
+(invoke "bump")
+(assert_return (invoke $Mf "g") (i32.const 11))
+(assert_return (get $Mf "glob") (i32.const 11))
+(invoke "poke")
+(assert_return (invoke $Mf "byte" (i32.const 3)) (i32.const 77))
+"#,
+    );
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert_eq!(report.executed, 6);
+}
+
+#[test]
+fn an_import_of_an_unregistered_module_is_still_skipped() {
+    let report = run_wast(
+        "spec_link_unregistered",
+        r#"
+(module $Mu (func (export "f") (result i32) i32.const 1))
+(module (import "Mu" "f" (func (result i32))) (func (export "g") (result i32) i32.const 2))
+(assert_return (invoke "g") (i32.const 2))
+"#,
+    );
+    assert_eq!(report.executed, 0);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.contains("not a registered module")),
+        "{:?}",
+        report.skipped
+    );
+}
+
+#[test]
+fn a_skipped_module_taints_the_instances_it_imports_from() {
+    // The second module cannot be replayed (a shared table), but its active segment would
+    // have written the first module's table: the first module's later assertion is
+    // skipped, not replayed against stale state.
+    let report = run_wast(
+        "spec_link_taint",
+        r#"
+(module $T
+  (table (export "tab") 2 funcref)
+  (func $a (result i32) i32.const 1)
+  (elem (i32.const 0) $a)
+  (type $t (func (result i32)))
+  (func (export "call") (result i32) (call_indirect (type $t) (i32.const 1))))
+(register "T" $T)
+(module
+  (table (import "T" "tab") 2 funcref)
+  (func $b (result i32) i32.const 2)
+  (elem (i32.const 1) $b))
+(assert_return (invoke $T "call") (i32.const 2))
+"#,
+    );
+    assert_eq!(report.executed, 0);
+    assert!(
+        report.skipped.iter().any(|s| s.contains("table shared")),
+        "{:?}",
+        report.skipped
+    );
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.contains(SKIPPED_AFTER_TAINT)),
+        "{:?}",
+        report.skipped
+    );
+}
+
+#[test]
+fn a_memory_whose_maximum_differs_from_the_exporters_is_not_grown() {
+    // The generated code enforces the importer's declared maximum (8), the memory's own is 2.
+    let report = run_wast(
+        "spec_link_memory_max",
+        r#"
+(module $M (memory (export "m") 1 2))
+(register "M" $M)
+(module (memory (import "M" "m") 1 8)
+  (func (export "grow") (param i32) (result i32) local.get 0 memory.grow))
+(assert_return (invoke "grow" (i32.const 3)) (i32.const -1))
+"#,
+    );
+    assert_eq!(report.executed, 0);
+    assert!(
+        report.skipped.iter().any(|s| s.contains("maximum")),
+        "{:?}",
+        report.skipped
+    );
+}
+
+#[test]
+fn an_unlinkable_module_that_traps_while_initializing_is_replayed() {
+    // The data segment starts past the imported memory's only page. A type mismatch is the
+    // host's to reject, so that case is skipped with its reason.
+    let report = run_wast(
+        "spec_link_unlinkable",
+        r#"
+(module $M (memory (export "m") 1))
+(register "M" $M)
+(assert_unlinkable
+  (module (memory (import "M" "m") 1) (data (i32.const 65536) "x"))
+  "out of bounds memory access")
+(assert_unlinkable
+  (module (func (import "M" "m") (param i32)))
+  "incompatible import type")
+"#,
+    );
+    assert_eq!(report.executed, 1, "{:?}", report.skipped);
+    assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+}
+
+#[test]
+fn a_function_exported_from_an_import_is_called_through_the_host() {
+    let report = run_wast(
+        "spec_link_reexport",
+        r#"
+(module $M (func (export "f") (result i32) i32.const 7))
+(register "M" $M)
+(module $N (func $f (import "M" "f") (result i32)) (export "again" (func $f)))
+(assert_return (invoke $N "again") (i32.const 7))
+"#,
+    );
+    assert_eq!(report.executed, 1, "{:?}", report.skipped);
+}
+
+#[test]
 fn unsupported_directives_are_skipped_with_a_reason() {
     let report = run_wast(
         "spec_skips",
@@ -1836,6 +2312,9 @@ spec_test! {
     spec_br_on_non_null => "br_on_non_null",
     spec_ref_func => "ref_func",
     spec_imports => "imports",
+    spec_imports2 => "imports2",
+    spec_imports4 => "imports4",
+    spec_linking => "linking",
     spec_table => "table",
     spec_binary_leb128_64 => "binary_leb128_64",
     spec_endianness64 => "endianness64",
