@@ -136,11 +136,13 @@ fn gc_kind_helper(struct_types: &[usize], array_types: &[usize]) -> String {
 struct GcKind;
 #[allow(dead_code)]
 impl GcKind {{
+    const STRUCTS: &'static [usize] = &{struct_types:?};
+    const ARRAYS: &'static [usize] = &{array_types:?};
     fn is_i31(r: &GcRef) -> bool {{ matches!(r, GcRef::I31(_)) }}
-    fn is_struct(r: &GcRef) -> bool {{ matches!(r, GcRef::Obj {{ ty, .. }} if {struct_types:?}.contains(&(*ty as usize))) }}
-    fn is_array(r: &GcRef) -> bool {{ matches!(r, GcRef::Obj {{ ty, .. }} if {array_types:?}.contains(&(*ty as usize))) }}
+    fn is_struct(r: &GcRef) -> bool {{ matches!(r, GcRef::Obj {{ ty, .. }} if Self::STRUCTS.contains(&(*ty as usize))) }}
+    fn is_array(r: &GcRef) -> bool {{ matches!(r, GcRef::Obj {{ ty, .. }} if Self::ARRAYS.contains(&(*ty as usize))) }}
     fn is_eq(r: &GcRef) -> bool {{ Self::is_i31(r) || Self::is_struct(r) || Self::is_array(r) }}
-    fn is_any(r: &GcRef) -> bool {{ !matches!(r, GcRef::Null | GcRef::Exn(_)) }}
+    fn is_any(r: &GcRef) -> bool {{ Self::is_eq(r) }}
 }}
 "
     )
@@ -2137,5 +2139,18 @@ fn a_spectest_shared_memory_import_is_replayed() {
 "#,
     );
     assert_eq!(report.executed, 3);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+fn an_i31_expectation_runs_on_a_module_without_struct_or_array_types() {
+    let report = run_wast(
+        "spec_gc_i31_only",
+        r#"
+(module (func (export "i31") (result (ref i31)) (ref.i31 (i32.const 7))))
+(assert_return (invoke "i31") (ref.i31))
+"#,
+    );
+    assert_eq!(report.executed, 1);
     assert!(report.skipped.is_empty(), "{:?}", report.skipped);
 }
