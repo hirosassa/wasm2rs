@@ -875,8 +875,6 @@ fn unit_function_type(ir: &mut ModuleIr<'_>) -> Result<u32, TranspileError> {
     Ok(at)
 }
 
-/// Append the types of module `m`. Function types with equal signatures share a canonical
-/// id across modules, so a `call_indirect` of one module can reach another's function.
 /// The canonical id of each function signature, shared by every appended module so that a
 /// `call_indirect` in one reaches a function declared in another (see [`merge_types`]).
 type CanonBySig = HashMap<(Vec<ValType>, Vec<ValType>), u32>;
@@ -902,6 +900,8 @@ fn seed_canon(ir: &ModuleIr<'_>) -> Result<CanonBySig, TranspileError> {
     Ok(by_sig)
 }
 
+/// Append the types of module `m`. Function types with equal signatures share a canonical
+/// id across modules, so a `call_indirect` of one module can reach another's function.
 fn merge_types(
     layout: &Layout,
     ir: &mut ModuleIr<'_>,

@@ -64,7 +64,7 @@ Main flags (all of them are described in [docs/cli-reference.md](docs/cli-refere
 | `--component` | Transpile a WebAssembly component (e.g. `wasm32-wasip2` output) in one step. |
 | `--dump` | Print a summary of the module and generate no code. |
 
-Also available: `--named-exports`, `--named-imports`, `--import-memory`, `--reentrant-imports`, `--split-dispatch`, `--call-depth-limit=N`, `--fuel`, `--epoch`, `--no-data-files`, `--no-typed-traps` (traps are typed `Wasm2RsTrap` payloads by default, which print nothing to stderr; this keeps the string panics), `--typed-traps` (the default), `--extract-core`, `--wit-host`, `--glue`, `--external-types`.
+Also available: `--named-exports`, `--named-imports`, `--import-memory`, `--reentrant-imports`, `--split-dispatch=N`, `--hot-funcs=<file>`, `--profile-funcs`, `--outline=N`, `--cgu=N`, `--split-crates=N`, `--call-depth-limit=N`, `--fuel`, `--epoch`, `--time`, `--data-files`, `--no-data-files`, `--no-typed-traps` (traps are typed `Wasm2RsTrap` payloads by default, which print nothing to stderr; this keeps the string panics), `--typed-traps` (the default), `--extract-core`, `--wit-host`, `--glue`, `--external-types`.
 
 ### Examples
 
@@ -117,7 +117,7 @@ The examples build the component with `rustc -C opt-level=1`; set `WASM2RS_EXAMP
 ### Known limits
 
 - **Large components: start at `opt-level=0`.** The JS and Python components produce 125 MB and 122 MB of Rust, and LLVM time is the bottleneck, not wasm2rs (about 1 s to transpile Python).
-- **Generated-code flags.** `--component` supports `--unsafe-memory`, `--simd-intrinsics`, `--typed-traps` / `--no-typed-traps`, `--jobs`, `--split-dispatch`, `--call-depth-limit`, `--fuel`, `--external-types` and the split arguments (`funcs_per_file`, `max_bytes_per_file`, with `--no-data-files` to opt out of the data side files; the split output has no `Cargo.toml`, since it depends on `wasm2rs-wasi`). It refuses `--entry-exports`, `--import-memory` and the `--named-*` / `--reentrant-imports` flags it sets itself.
+- **Generated-code flags.** `--component` supports `--unsafe-memory`, `--simd-intrinsics`, `--typed-traps` / `--no-typed-traps`, `--jobs`, `--split-dispatch`, `--hot-funcs` / `--profile-funcs`, `--outline`, `--cgu`, `--split-crates`, `--call-depth-limit`, `--fuel`, `--epoch`, `--time`, `--external-types` and the split arguments (`funcs_per_file`, `max_bytes_per_file`, with `--no-data-files` to opt out of the data side files; the split output has no `Cargo.toml`, since it depends on `wasm2rs-wasi`). It refuses `--entry-exports`, `--import-memory` and the `--named-*` / `--reentrant-imports` flags it sets itself.
 - **Linked core modules (adapters, dylink libraries) may only use MVP, sign-extension, saturating float-to-int, bulk-memory and reference-types operators.** Any other operator (SIMD, atomics, exceptions, ...) is refused with an error naming it; lifts that allocate through different `realloc` functions of several modules are also refused (#314).
 - `wasip2_serve` serves one request at a time over HTTP/1.x (listening on `127.0.0.1:8080` by default); `wasip2_run` and `wasip2_serve` have no outgoing HTTP client.
 

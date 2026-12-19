@@ -3,7 +3,7 @@
 `*.wast` files are copied unmodified from <https://github.com/WebAssembly/testsuite>
 at commit `63908677d00585fdab4c4eccbf01f781d3a454d5` (Apache-2.0, see `LICENSE`).
 They are run by `tests/it/spec_wast.rs`, which reports every directive it cannot
-replay (a table shared between modules, tags, ...) instead of dropping it silently. `assert_invalid` and binary `assert_malformed` modules are
+replay (see "Skipped" below) instead of dropping it silently. `assert_invalid` and binary `assert_malformed` modules are
 replayed as "`transpile` must reject it" (text-format `assert_malformed` is rejected by
 the wast parser itself and is skipped).
 
@@ -38,8 +38,8 @@ vendored, see below; the GC section lists the rest).
 (`throw`, `throw_ref`, `try_table`, `unwind`) are vendored. `global`, `elem` and `data` are vendored
 but replay only part of their assertions.
 
-`try_table` replays only 18 assertions: its main modules import a tag (and a function that throws it) from a
-registered module, and an exception does not cross a module boundary (see "Linking").
+`try_table` imports a tag (and a function that throws it) from a registered module; those modules are replayed by
+linking them into one instance (see "Linked replay"), so an exception can cross the module boundary.
 
 ## Linking (`register`, several instances)
 

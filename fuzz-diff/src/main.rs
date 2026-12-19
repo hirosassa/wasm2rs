@@ -1,7 +1,9 @@
 //! `cargo run --release -- [first_seed] [count] [--profile NAME]`: differential-fuzz
-//! `count` modules (default 100 from seed 0) under a feature profile (`base`,
-//! `memory64`, `multi-memory`, `multi-table`; default `base`). Findings are written to
-//! `findings/seed-N.wasm`, or `findings/<profile>-seed-N.wasm` for a non-base profile.
+//! `count` modules (default 100 from seed 0) under a feature profile (`base`, `memory64`,
+//! `multi-memory`, `multi-table`, `simd`, `tail-call`, `extended-const`, `exceptions`,
+//! `threads`, `wide-arithmetic`; default `base`). A mismatch, a broken run or an unsupported
+//! module is written to `findings/seed-N.wasm` (and `.txt`), or
+//! `findings/<profile>-seed-N.wasm` for a non-base profile.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

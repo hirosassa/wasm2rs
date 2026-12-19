@@ -8,10 +8,13 @@
 //! tests next to them must reach; rustfmt does not follow `include!`, so
 //! `files_are_rustfmt_clean` checks them instead.
 //!
-//! The exception is `mem_helpers.tpl`: a placeholder template (`@NAME`, `@R`, ...)
-//! that `helpers::mem_helper_template` slices into per-method sections. It is not
-//! valid Rust, so rustc and rustfmt never see it; the helpers tests check its
-//! structure and the e2e tests compile what it renders.
+//! The exceptions are the `.tpl` files. `mem_helpers.tpl` is a placeholder template
+//! (`@NAME`, `@R`, ...) that `helpers::mem_helper_template` slices into per-method
+//! sections; `wasi_fns.tpl` and `wasi_parts.tpl` are section templates for the WASI
+//! import bodies, and `wasi_guest.tpl` and `wasi_confine.tpl` are method text that
+//! `wasi.rs` splices into `impl Instance`. They are not valid standalone Rust, so
+//! rustc and rustfmt never see them; the helpers tests check the structure of
+//! `mem_helpers.tpl` and the e2e tests compile what they render.
 //!
 //! Conventions for a `.rs` file:
 //! - It is a compiled *instance*, never a text template with holes. A helper

@@ -405,8 +405,8 @@ impl ModuleCtx<'_> {
 }
 /// The borrowed, raw inputs describing one module, as gathered by the parser.
 ///
-/// Bundling them keeps the module-level entry points (`generate_module` and
-/// `render_module`) to a small, stable argument list; the derived translation
+/// Bundling them keeps the module-level entry points (`generate_module_pieces`,
+/// `generate_module_split` and `render_module`) to a small, stable argument list; the derived translation
 /// context ([`ModuleCtx`]) is computed from these.
 pub(crate) struct ModuleParts<'a> {
     pub(crate) imports: &'a [ImportInfo],
