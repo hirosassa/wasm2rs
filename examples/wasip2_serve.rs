@@ -76,6 +76,7 @@ const PROFILE_HOOK: &str = r#"fn install_profile_dump() {
 }"#;
 #[cfg(not(unix))]
 const PROFILE_HOOK: &str = "fn install_profile_dump() { eprintln!(\"wasip2_serve: WASM2RS_PROFILE_OUT needs a unix host\"); }";
+const NO_PROFILE_HOOK: &str = "fn install_profile_dump() {}";
 
 fn fail(message: impl std::fmt::Display) -> ! {
     eprintln!("wasip2_serve: {message}");
@@ -103,7 +104,7 @@ fn main() {
     let profile_hook = if profiling {
         PROFILE_HOOK
     } else {
-        "fn install_profile_dump() {}"
+        NO_PROFILE_HOOK
     };
     // `server.rs` names the method by version; a toolchain may export a newer patch (`@0.2.12`).
     let version = interface

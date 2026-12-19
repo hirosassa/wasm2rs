@@ -63,10 +63,6 @@ fn serve_command(wasm: &Path, dir: &Path, extra: &[&str]) -> Command {
 }
 
 /// Serves the component file `wasm`, building in `dir`.
-#[allow(
-    clippy::panic,
-    reason = "a test helper: a server that does not start fails the test"
-)]
 fn serve_component(wasm: &Path, dir: &Path, extra: &[&str]) -> Server {
     serve_component_env(wasm, dir, extra, &[])
 }
@@ -473,7 +469,12 @@ fn a_signal_writes_the_profile_of_the_requests_and_ends_the_server() {
             .unwrap();
         assert!(sent.success());
         let exit = server.child.wait().unwrap();
-        assert_eq!(exit.code(), Some(code), "{}", stderr_of(&server));
+        assert_eq!(
+            exit.code(),
+            Some(code),
+            "{}",
+            std::fs::read_to_string(&server.stderr).unwrap_or_default()
+        );
 
         let text = std::fs::read_to_string(&profile).expect("the profile is written on the signal");
         let ran: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
@@ -486,8 +487,4 @@ fn a_signal_writes_the_profile_of_the_requests_and_ends_the_server() {
             "{text}"
         );
     }
-}
-
-fn stderr_of(server: &Server) -> String {
-    std::fs::read_to_string(&server.stderr).unwrap_or_default()
 }
