@@ -205,7 +205,7 @@ pub(crate) enum Node {
     },
     /// A run of sibling statements moved into an immediately-called closure (see
     /// [`TranspileOptions::outline`](crate::TranspileOptions::outline)). Only produced by
-    /// the [`outline`](super::outline) pass on the nested rendering path.
+    /// the [`outline`] pass on the nested rendering path.
     Outlined(Box<OutlinedNode>),
 }
 /// A closure holding a run of statements of a large function body.
