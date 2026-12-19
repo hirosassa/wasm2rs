@@ -224,3 +224,75 @@ fn a_dropped_out_of_bounds_table_get_still_traps() {
         "index out of bounds",
     );
 }
+
+// A trapping numeric op is bound to a temporary at its program point. An earlier
+// deferred operand that can also trap (an out-of-bounds load, `table.get`) must
+// run first, so that wasm's evaluation order decides which trap fires.
+
+#[test]
+fn an_earlier_oob_load_traps_before_a_later_division_by_zero() {
+    expect_trap_with(
+        "trap_order_load_div",
+        r#"(module (memory 1)
+             (func (export "f") (result i32 i64)
+               (i32.load (i32.const 65536))
+               (i64.div_u (i64.const 1) (i64.const 0))))"#,
+        "let mut inst = Instance::new();\n    inst.func0();",
+        "out of range",
+    );
+}
+
+#[test]
+fn an_earlier_oob_load_traps_before_a_later_signed_remainder_by_zero() {
+    expect_trap_with(
+        "trap_order_load_rem",
+        r#"(module (memory 1)
+             (func (export "f") (param i32) (result i32 i32)
+               (i32.load (i32.const 65536))
+               (i32.rem_s (i32.const 1) (local.get 0))))"#,
+        "let mut inst = Instance::new();\n    inst.func0(0);",
+        "out of range",
+    );
+}
+
+#[test]
+fn an_earlier_oob_load_traps_before_a_later_invalid_truncation() {
+    expect_trap_with(
+        "trap_order_load_trunc",
+        r#"(module (memory 1)
+             (func (export "f") (param f32) (result i32 i64)
+               (i32.load (i32.const 65536))
+               (i64.trunc_f32_s (local.get 0))))"#,
+        "let mut inst = Instance::new();\n    inst.func0(f32::NAN);",
+        "out of range",
+    );
+}
+
+#[test]
+fn an_earlier_oob_table_get_traps_before_a_later_f64_truncation() {
+    expect_trap_with(
+        "trap_order_table_trunc",
+        r#"(module (table 1 funcref)
+             (func (export "f") (param f64) (result funcref i32)
+               (table.get (i32.const 5))
+               (i32.trunc_f64_u (local.get 0))))"#,
+        "let mut inst = Instance::new();\n    inst.func0(f64::NAN);",
+        "index out of bounds",
+    );
+}
+
+#[test]
+fn an_earlier_oob_load_traps_before_a_trapping_select_operand() {
+    expect_trap_with(
+        "trap_order_load_select",
+        r#"(module (memory 1)
+             (func (export "f") (param i32) (result i32 i32)
+               (i32.load (i32.const 65536))
+               (i32.load (i32.const 65536))
+               (i32.div_s (i32.const 1) (local.get 0))
+               (local.get 0)
+               select))"#,
+        "let mut inst = Instance::new();\n    inst.func0(0);",
+        "out of range",
+    );
+}
