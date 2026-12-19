@@ -32,7 +32,8 @@ Not vendored yet: `type`, `token`, `annotations`, `id`, `obsolete-keywords`, `ut
 `memory64-imports`, `i32x4_relaxed_trunc` and `linking` (nothing would run: only
 `assert_malformed`/`assert_unlinkable`/`register`), `names` (the `wast` parser's confusing-unicode lint
 rejects it), `tag` (the stack-switching proposal allows tag results, so its `assert_invalid`
-"non-empty tag result type" is intentionally accepted), and the `gc` files (the threads files are vendored, see below).
+"non-empty tag result type" is intentionally accepted), and the `gc` files that are not vendored (the threads files are
+vendored, see below; the GC section lists the rest).
 
 `return_call*`, `switch` and the exception-handling files
 (`throw`, `throw_ref`, `try_table`, `unwind`) are vendored. `global`, `elem` and `data` are vendored
@@ -79,3 +80,20 @@ Skipped, with the reason reported by the harness:
   where a second memory or table is valid (and supported).
 - `imports`: `assert_unlinkable` and `register` (no multi-module linking), text-format `assert_malformed`.
 - Shared memory x memory64 and shared x multi-memory (rejected by the transpiler) do not occur in these files.
+
+## GC (`struct`, `array*`, `ref_eq`, `type-*`)
+
+Vendored: `struct`, `array`, `array_copy`, `array_fill`, `array_init_data`, `array_init_elem`, `array_new_data`,
+`array_new_elem`, `ref_eq`, `ref_as_non_null`, `type-equivalence`, `type-rec`, `type-subtyping`. A managed
+`(ref.i31)`, `(ref.struct)`, `(ref.array)`, `(ref.eq)` or `(ref.any)` result is checked by the object's kind
+(a struct and an array are told apart by their type index in the module's type section). The spec files have no
+GC *argument* values, so only results need replaying. Each file only partly runs: the harness reports every module
+the transpiler cannot build, and the assertions that depend on it are skipped with it. The gaps are
+`Unsupported` features, not harness limits:
+- a table whose element type is a GC reference (`anyref`, `eqref`, `(ref null $t)` of a struct/array)
+- a global initializer that is `ref.i31`, `struct.new*` or `array.new*`
+- an element segment item that is not `ref.func`/`ref.null`/`global.get`
+
+Not vendored yet because they would execute nothing today: `i31`, `ref_test`, `ref_cast`, `extern` (each module
+needs one of the gaps above), `type-canon` (only `register`/imports), and `br_on_cast`, `br_on_cast_fail`
+(besides the gaps above, `transpile` accepts two `assert_invalid` modules the spec rejects with "type mismatch").

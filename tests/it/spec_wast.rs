@@ -126,6 +126,28 @@ trait NullRef { fn is_null_ref(&self) -> bool; }
 impl NullRef for u32 { fn is_null_ref(&self) -> bool { *self == u32::MAX } }
 ";
 
+/// Emitted when the generated module defines `GcRef`: what a `(ref.struct)`,
+/// `(ref.array)`, `(ref.i31)`, `(ref.eq)` or `(ref.any)` expectation accepts. A
+/// managed object records its type index, so struct and array are told apart by
+/// the module's own type section.
+fn gc_kind_helper(struct_types: &[usize], array_types: &[usize]) -> String {
+    format!(
+        "#[allow(dead_code)]
+struct GcKind;
+#[allow(dead_code)]
+impl GcKind {{
+    const STRUCTS: &'static [usize] = &{struct_types:?};
+    const ARRAYS: &'static [usize] = &{array_types:?};
+    fn is_i31(r: &GcRef) -> bool {{ matches!(r, GcRef::I31(_)) }}
+    fn is_struct(r: &GcRef) -> bool {{ matches!(r, GcRef::Obj {{ ty, .. }} if Self::STRUCTS.contains(&(*ty as usize))) }}
+    fn is_array(r: &GcRef) -> bool {{ matches!(r, GcRef::Obj {{ ty, .. }} if Self::ARRAYS.contains(&(*ty as usize))) }}
+    fn is_eq(r: &GcRef) -> bool {{ Self::is_i31(r) || Self::is_struct(r) || Self::is_array(r) }}
+    fn is_any(r: &GcRef) -> bool {{ Self::is_eq(r) }}
+}}
+"
+    )
+}
+
 /// Substrings of the generated code's panic message that correspond to a spec
 /// trap message. Rust's own panics cover division and out-of-range memory, and
 /// an out-of-range or null `call_indirect` slot reports a type mismatch, so those
@@ -232,6 +254,26 @@ fn return_assertion(call: &str, ret: &WastRet<'_>, ctx: &str) -> Result<String, 
             Ok(format!("assert_eq!({call}, {n}u32, \"{ctx}\");"))
         }
         WastRet::Core(WastRetCore::V128(pattern)) => Ok(v128_assertion(call, pattern, ctx)),
+        // A managed reference is checked by its kind through the `GcKind` helper, which
+        // only exists when the generated module defines `GcRef`.
+        WastRet::Core(
+            gc @ (WastRetCore::RefI31
+            | WastRetCore::RefStruct
+            | WastRetCore::RefArray
+            | WastRetCore::RefEq
+            | WastRetCore::RefAny),
+        ) => {
+            let kind = match gc {
+                WastRetCore::RefI31 => "i31",
+                WastRetCore::RefStruct => "struct",
+                WastRetCore::RefArray => "array",
+                WastRetCore::RefEq => "eq",
+                _ => "any",
+            };
+            Ok(format!(
+                "assert!(GcKind::is_{kind}(&{call}), \"{ctx}: expected {kind}\");"
+            ))
+        }
         other => Err(format!(
             "unsupported expected value {}",
             variant_name(other)
@@ -571,11 +613,20 @@ fn start_group(wasm: Vec<u8>) -> Result<Group, String> {
     let mut spectest = SpectestImports::default();
     // Types whose result list is empty, by type index.
     let mut no_result_types: Vec<bool> = Vec::new();
+    // Type indices of the struct and array types: a managed object records its type.
+    let mut struct_types: Vec<usize> = Vec::new();
+    let mut array_types: Vec<usize> = Vec::new();
     for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
         match payload {
             Ok(wasmparser::Payload::TypeSection(reader)) => {
                 for group in reader.into_iter().flatten() {
                     for ty in group.types() {
+                        let index = no_result_types.len();
+                        match &ty.composite_type.inner {
+                            wasmparser::CompositeInnerType::Struct(_) => struct_types.push(index),
+                            wasmparser::CompositeInnerType::Array(_) => array_types.push(index),
+                            _ => {}
+                        }
                         no_result_types.push(matches!(&ty.composite_type.inner,
                                 wasmparser::CompositeInnerType::Func(f) if f.results().is_empty()));
                     }
@@ -612,6 +663,7 @@ fn start_group(wasm: Vec<u8>) -> Result<Group, String> {
         body.push_str(
             "impl NullRef for GcRef { fn is_null_ref(&self) -> bool { matches!(self, GcRef::Null) } }\n",
         );
+        body.push_str(&gc_kind_helper(&struct_types, &array_types));
     }
     // The shared memory is the first constructor argument, ahead of the host.
     let mut ctor_args = Vec::new();
@@ -1196,6 +1248,49 @@ fn an_untyped_ref_null_expectation_checks_for_null_whatever_the_reference_type()
     assert!(report.skipped.is_empty(), "{:?}", report.skipped);
 }
 
+const GC_KINDS_MODULE: &str = r#"
+(module
+  (type $s (struct (field i32)))
+  (type $a (array i32))
+  (func (export "i31") (result (ref i31)) (ref.i31 (i32.const 7)))
+  (func (export "struct") (result (ref $s)) (struct.new $s (i32.const 1)))
+  (func (export "array") (result (ref $a)) (array.new_default $a (i32.const 2)))
+  (func (export "null") (result anyref) (ref.null any)))
+"#;
+
+#[test]
+fn gc_reference_expectations_match_the_kind_of_the_managed_value() {
+    let src = format!(
+        r#"{GC_KINDS_MODULE}
+(assert_return (invoke "i31") (ref.i31))
+(assert_return (invoke "i31") (ref.eq))
+(assert_return (invoke "i31") (ref.any))
+(assert_return (invoke "struct") (ref.struct))
+(assert_return (invoke "struct") (ref.eq))
+(assert_return (invoke "array") (ref.array))
+(assert_return (invoke "array") (ref.any))
+(assert_return (invoke "null") (ref.null any))
+"#
+    );
+    let report = run_wast("spec_gc_kinds", &src);
+    assert_eq!(report.executed, 8);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+#[should_panic(expected = "generated program assertions failed")]
+fn a_struct_expectation_fails_for_an_array() {
+    let src = format!("{GC_KINDS_MODULE}\n(assert_return (invoke \"array\") (ref.struct))\n");
+    run_wast("spec_gc_struct_vs_array", &src);
+}
+
+#[test]
+#[should_panic(expected = "generated program assertions failed")]
+fn an_i31_expectation_fails_for_a_null_reference() {
+    let src = format!("{GC_KINDS_MODULE}\n(assert_return (invoke \"null\") (ref.i31))\n");
+    run_wast("spec_gc_i31_vs_null", &src);
+}
+
 #[test]
 #[should_panic(expected = "generated program assertions failed")]
 fn an_untyped_ref_null_expectation_fails_for_a_non_null_reference() {
@@ -1620,6 +1715,19 @@ macro_rules! spec_known_gap {
 }
 
 spec_test! {
+    spec_ref_eq => "ref_eq",
+    spec_struct => "struct",
+    spec_array => "array",
+    spec_array_copy => "array_copy",
+    spec_array_fill => "array_fill",
+    spec_array_init_data => "array_init_data",
+    spec_array_init_elem => "array_init_elem",
+    spec_array_new_data => "array_new_data",
+    spec_array_new_elem => "array_new_elem",
+    spec_type_equivalence => "type-equivalence",
+    spec_type_rec => "type-rec",
+    spec_type_subtyping => "type-subtyping",
+    spec_ref_as_non_null => "ref_as_non_null",
     spec_wide_arithmetic => "wide-arithmetic",
     spec_br_table => "br_table",
     spec_global => "global",
@@ -2027,5 +2135,18 @@ fn a_spectest_shared_memory_import_is_replayed() {
 "#,
     );
     assert_eq!(report.executed, 3);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+fn an_i31_expectation_runs_on_a_module_without_struct_or_array_types() {
+    let report = run_wast(
+        "spec_gc_i31_only",
+        r#"
+(module (func (export "i31") (result (ref i31)) (ref.i31 (i32.const 7))))
+(assert_return (invoke "i31") (ref.i31))
+"#,
+    );
+    assert_eq!(report.executed, 1);
     assert!(report.skipped.is_empty(), "{:?}", report.skipped);
 }
