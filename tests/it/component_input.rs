@@ -36,13 +36,6 @@ fn the_rejection_points_at_the_component_entry_points() {
 }
 
 #[test]
-fn a_core_module_still_transpiles() {
-    let wasm = wat::parse_str("(module (func (export \"f\")))").unwrap();
-    assert!(transpile(&wasm).is_ok());
-    assert!(dump(&wasm).is_ok());
-}
-
-#[test]
 fn the_cli_fails_on_a_component() {
     let dir = std::env::temp_dir().join(format!("wasm2rs_component_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

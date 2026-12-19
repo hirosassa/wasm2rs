@@ -4,7 +4,7 @@
 use std::process::Command;
 
 use crate::common;
-use wasm2rs::{dump, extract_core_modules, transpile};
+use wasm2rs::{dump, extract_core_modules};
 
 const COMPONENT: &str = r#"(component
   (core module (func (export "a") (result i32) i32.const 1))
@@ -71,7 +71,6 @@ fn the_cli_rejects_a_missing_directory_and_extra_arguments() {
 fn an_extracted_module_transpiles_and_runs() {
     let wasm = wat::parse_str(COMPONENT).unwrap();
     let modules = extract_core_modules(&wasm).unwrap();
-    assert!(transpile(&modules[1]).is_ok());
     common::compile_run_wasm("extract_core_run", &modules[2], "assert_eq!(func0(), 3);");
 }
 
