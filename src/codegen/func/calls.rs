@@ -148,10 +148,7 @@ impl<'a> super::FuncGen<'a> {
     fn bind_args(&mut self, args: Vec<Val>) -> Result<String, TranspileError> {
         let mut names = Vec::with_capacity(args.len());
         for a in args {
-            // Unchecked: a tail call leaves deferred trapping operands below its arguments,
-            // and `emit_return` runs them afterwards (they stay behind the arguments' own
-            // trap, which is the ordering gap tracked in #560).
-            let name = self.fresh_temp_unchecked();
+            let name = self.fresh_temp();
             let ty = rust_type(a.ty, self.ctx.type_kinds)?;
             let code = self.move_val(&a)?;
             self.line(format!("let {name}: {ty} = {code};"));
