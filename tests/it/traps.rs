@@ -327,3 +327,72 @@ fn a_tail_call_behind_a_deferred_trapping_load_transpiles() {
     .unwrap();
     wasm2rs::transpile(&wasm).unwrap();
 }
+
+// A tail call discards the operands below its arguments, but their deferred
+// traps must still fire first: wasm evaluates them before the arguments.
+
+#[test]
+fn an_earlier_oob_load_traps_before_a_return_call_argument_table_get() {
+    expect_trap_with(
+        "trap_order_return_call",
+        r#"(module (memory 1) (table 1 funcref)
+             (func $g (param funcref) (result i32) (i32.const 0))
+             (func (export "f") (result i32)
+               (i32.load (i32.const 65536))
+               (table.get (i32.const 5))
+               (return_call $g)))"#,
+        "let mut inst = Instance::new();\n    inst.func1();",
+        "out of range",
+    );
+}
+
+#[test]
+fn an_earlier_oob_load_traps_before_a_trampolined_return_call_argument_table_get() {
+    expect_trap_with(
+        "trap_order_return_call_tc",
+        r#"(module (memory 1) (table 1 funcref)
+             (func $h (param funcref) (result i32) (i32.const 0))
+             (func $g (param funcref) (result i32) (return_call $h (local.get 0)))
+             (func (export "f") (result i32)
+               (i32.load (i32.const 65536))
+               (table.get (i32.const 5))
+               (return_call $g)))"#,
+        "let mut inst = Instance::new();\n    inst.func2();",
+        "out of range",
+    );
+}
+
+#[test]
+fn an_earlier_oob_load_traps_before_a_return_call_indirect_argument_table_get() {
+    expect_trap_with(
+        "trap_order_return_call_indirect",
+        r#"(module (memory 1) (table 1 funcref) (elem (i32.const 0) $g)
+             (type $t (func (param funcref) (result i32)))
+             (func $g (type $t) (i32.const 0))
+             (func (export "f") (result i32)
+               (i32.load (i32.const 65536))
+               (table.get (i32.const 5))
+               (i32.const 0)
+               (return_call_indirect (type $t))))"#,
+        "let mut inst = Instance::new();\n    inst.func1();",
+        "out of range",
+    );
+}
+
+#[test]
+fn an_earlier_oob_load_traps_before_a_return_call_ref_argument_table_get() {
+    expect_trap_with(
+        "trap_order_return_call_ref",
+        r#"(module (memory 1) (table 1 funcref)
+             (type $t (func (param funcref) (result i32)))
+             (func $g (type $t) (i32.const 0))
+             (elem declare func $g)
+             (func (export "f") (result i32)
+               (i32.load (i32.const 65536))
+               (table.get (i32.const 5))
+               (ref.func $g)
+               (return_call_ref $t)))"#,
+        "let mut inst = Instance::new();\n    inst.func1();",
+        "out of range",
+    );
+}

@@ -50,6 +50,7 @@ impl<'a> super::FuncGen<'a> {
                 .ctx
                 .full_sig(function_index as usize)
                 .ok_or_else(|| TranspileError::unsupported("call to unknown function".into()))?;
+            self.freeze_trapping_below(params.len())?;
             let args = self.pop_bound_args(params.len())?;
             let sep = if args.is_empty() { "" } else { ", " };
             let receiver = if self.ctx.is_method { "__s." } else { "" };
@@ -67,6 +68,7 @@ impl<'a> super::FuncGen<'a> {
                 .ctx
                 .full_sig(function_index as usize)
                 .ok_or_else(|| TranspileError::unsupported("call to unknown function".into()))?;
+            self.freeze_trapping_below(params.len())?;
             let args = self.pop_bound_args(params.len())?;
             // `call_expr` spells the receiver `self`; inside the parked closure
             // it is `__s`. `self.` only occurs as that receiver (callees are
@@ -209,9 +211,11 @@ impl<'a> super::FuncGen<'a> {
         // consumed here (evaluated in push order at the call site), so inline
         // them; freeze only the survivors below, pinning any earlier value that
         // must not observe the call's side effects (spill-before-mutation). A
-        // tail call discards those survivors (it returns immediately), so they
-        // need no freezing.
-        if !tail {
+        // tail call discards those survivors (it returns immediately), so only
+        // their deferred traps are pinned, ahead of the arguments' own.
+        if tail {
+            self.freeze_trapping_below(param_count)?;
+        } else {
             self.freeze_survivors(param_count)?;
         }
 
@@ -283,10 +287,11 @@ impl<'a> super::FuncGen<'a> {
         // evaluated in wasm order (arguments before the index) rather than being
         // pulled after the `entry` computation. Spilling also pins any earlier
         // value against the callee's side effects (spill-before-mutation). A
-        // tail call discards the survivors below the arguments, and its operands
-        // are pure reads with nothing mutating between them (the only work in
-        // between is the pure table read for `entry`), so nothing needs freezing.
-        if !tail {
+        // tail call discards the survivors below the arguments, so only their
+        // deferred traps are pinned (they precede the arguments' in wasm order).
+        if tail {
+            self.freeze_trapping_below(sig.params.len() + 1)?;
+        } else {
             self.freeze_survivors(1)?;
         }
         let index = self.pop()?;
@@ -376,9 +381,11 @@ impl<'a> super::FuncGen<'a> {
         // arguments must stay spilled to temporaries so they are evaluated in
         // wasm order (arguments before the funcref) and pinned against the
         // callee's side effects (spill-before-mutation). A tail call discards the
-        // survivors below the arguments, and its operands are pure reads, so
-        // nothing needs freezing.
-        if !tail {
+        // survivors below the arguments, so only their deferred traps are pinned
+        // (they precede the arguments' in wasm order).
+        if tail {
+            self.freeze_trapping_below(param_count + 1)?;
+        } else {
             self.freeze_survivors(1)?;
         }
         let funcref = self.pop()?;
