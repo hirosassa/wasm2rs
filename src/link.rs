@@ -596,7 +596,7 @@ impl Reencode for Remap<'_> {
         let (proposal, name) = operator_origin(&op);
         if !allowed_proposal(proposal) {
             return user_error(unsupported(format!(
-                "operator `{name}` ({proposal}) in a linked module: only MVP, bulk-memory, sign-extension and reference-types operators can be linked"
+                "operator `{name}` ({proposal}) in a linked module: only MVP, bulk-memory, sign-extension, reference-types, saturating-float-to-int, exceptions and tail-call operators can be linked"
             )));
         }
         reencode::utils::instruction(self, op)
