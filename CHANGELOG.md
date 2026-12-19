@@ -227,6 +227,7 @@ Only `wasm2rs-macros` is released as 0.3.1; `wasm2rs` stays at 0.3.0.
 
 ### Added
 
+- `wasip2_serve` writes the `--profile-funcs` profile (#514): with `WASM2RS_PROFILE_OUT=<file>` the served program is built with the flag and, on SIGINT or SIGTERM (a server ends on a signal, so `atexit` never runs), writes the functions that ran as a `--hot-funcs` list and exits 128 + the signal. The profile accumulates over every request served; no new dependency. See `docs/hot-cold-split.md`.
 - `wasm2rs-macros` has a README, so its crates.io page is no longer empty.
 
 ## [0.3.0] - 2026-11-08
