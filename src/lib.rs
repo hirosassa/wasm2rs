@@ -1265,4 +1265,42 @@ mod error_tests {
         assert_eq!(out, "abcdefghijk");
         assert_eq!(out.capacity(), out.len());
     }
+
+    #[test]
+    fn text_sink_forwards_text_and_refuses_a_side_file() {
+        let mut seen = Vec::new();
+        let mut sink = text_sink(|f: SourceFile| {
+            seen.push((f.name, f.code));
+            Ok(())
+        });
+        sink(OutputFile {
+            name: "lib.rs".into(),
+            content: FileContent::Text("code".into()),
+        })
+        .unwrap();
+        let err = sink(OutputFile {
+            name: "data.bin".into(),
+            content: FileContent::Bytes(vec![1, 2]),
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&err, TranspileError::Internal(m) if m.contains("side file")),
+            "{err:?}"
+        );
+        drop(sink);
+        // The refused file never reached the inner sink.
+        assert_eq!(seen, [("lib.rs".to_string(), "code".to_string())]);
+    }
+
+    #[test]
+    fn root_unwraps_nested_in_function_contexts() {
+        let err = TranspileError::InFunction {
+            index: 1,
+            source: Box::new(TranspileError::InFunction {
+                index: 2,
+                source: Box::new(TranspileError::StackUnderflow),
+            }),
+        };
+        assert!(matches!(err.root(), TranspileError::StackUnderflow));
+    }
 }
