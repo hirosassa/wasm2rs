@@ -128,7 +128,12 @@ impl<'a> super::FuncGen<'a> {
     /// not lost if the value is later dropped or skipped by a branch. Pushes
     /// the resulting stable temporary. This mirrors how `call`/`memory_grow`
     /// materialise their side-effecting results.
+    ///
+    /// Operands still on the stack were pushed before `code`'s own operands, so
+    /// any that can trap are frozen first: wasm runs them before this op, and
+    /// which trap fires depends on that order. Pure deferred reads stay inline.
     pub(super) fn materialize(&mut self, code: String, ty: ValType) -> Result<(), TranspileError> {
+        self.freeze_trapping()?;
         let name = self.fresh_temp();
         self.line(format!(
             "let {name}: {} = {code};",

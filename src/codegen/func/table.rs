@@ -563,6 +563,8 @@ impl<'a> super::FuncGen<'a> {
             }
         }
         let func = self.pop()?;
+        // The call below runs `func` here, so earlier trapping operands go first.
+        self.freeze_trapping()?;
         let packed = PackedIndex::from_module_index(cont_type_index)
             .ok_or_else(|| TranspileError::unsupported("cont.new: type index too large".into()))?;
         let tmp = self.fresh_temp();
