@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A segment offset may read a defined global initialised from an imported one (`(global $g2 i32 (global.get $g0))`, then `(data (global.get $g2) ..)`); it was `Unsupported` (#556).
+- `memory.grow` on a memory imported by the module is bounded by the *exporter's* maximum, as the spec says, not the one the importer declares (#556). The `Imports` trait of such a module gains `fn memory_max_pages(&self) -> Option<u64>`; its default returns the maximum this module declares, so an existing host behaves as before and one that shares a memory can return the real one. A `--import-memory` memory (the module's own) keeps its declared maximum.
 - A trapping numeric op (`div`/`rem`, the non-saturating `trunc`, a `select` operand), the GC allocating ops, `br_on_null`/`br_on_non_null`/`br_on_cast*`, `v128.bitselect` and `cont.new` no longer run before an earlier deferred operand that can also trap (#540). `(i32.load OOB) (i64.div_u 1 0)` now traps with the out-of-bounds access, as wasm does, instead of the divide by zero. Only a deferred operand that can trap is bound to a temporary, so a module without such a pair is unchanged (a 128 KB wasip1 module transpiles to the same bytes).
 
 ## [0.7.0] - 2026-11-24

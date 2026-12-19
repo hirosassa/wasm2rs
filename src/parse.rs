@@ -539,6 +539,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                 // Only memory 0 can be host-owned, and only when nothing (an
                 // imported memory) comes before it.
                 imported: self.topts.import_memory && self.memories.is_empty() && !mem.shared,
+                host_max: false,
                 shared: mem.shared,
                 memory64: mem.memory64,
             });
@@ -987,6 +988,7 @@ fn classify_import(
                 min_pages: mem_ty.initial,
                 max_pages: mem_ty.maximum,
                 imported: true,
+                host_max: !mem_ty.shared,
                 shared: mem_ty.shared,
                 memory64: mem_ty.memory64,
             });

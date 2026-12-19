@@ -98,3 +98,20 @@ fn default_output_is_unchanged() {
     assert!(on.contains("fn env_f("), "{on}");
     assert!(!on.contains("fn import0("), "{on}");
 }
+
+#[test]
+fn an_import_named_like_the_memory_max_hook_does_not_clash_with_it() {
+    let wasm = wat::parse_str(
+        r#"(module
+          (import "memory" "max_pages" (func))
+          (import "env" "memory" (memory 1 2))
+          (func (export "f") (result i32) (memory.grow (i32.const 1))))"#,
+    )
+    .unwrap();
+    let generated = transpile_with_options(&wasm, &named()).unwrap();
+    assert_eq!(
+        generated.matches("fn memory_max_pages(").count(),
+        1,
+        "{generated}"
+    );
+}

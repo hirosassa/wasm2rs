@@ -181,8 +181,8 @@ pub(super) struct Links {
     funcs: HashMap<usize, (usize, u32, bool)>,
     /// `Imports` method name -> body, for globals and the memory.
     bodies: HashMap<String, String>,
-    /// The imported memory's declared maximum is not the exporter's.
-    pub(super) memory_max_differs: bool,
+    /// The imported memory's maximum is the exporter's, reported through `memory_max_pages`.
+    pub(super) memory_max: Option<Option<u64>>,
     /// Accessors to add to an exporter's `mod`: (group, name, code).
     pub(super) bridges: Vec<(usize, String, String)>,
 }
@@ -345,9 +345,8 @@ pub(super) fn resolve_import(
             if links.bodies.contains_key("memory") {
                 return Err(format!("import {what}: more than one memory import"));
             }
-            // The generated code enforces the maximum the *importer* declares, while the
-            // memory's own maximum is the exporter's.
-            links.memory_max_differs = m.maximum != maximum;
+            // `memory.grow` is bounded by the exporter's maximum, not the importer's declared one.
+            links.memory_max = Some(maximum);
             // The exporter's `Vec<u8>` is lent through a raw pointer (see the module docs).
             links.bodies.insert(
                 "memory".into(),
