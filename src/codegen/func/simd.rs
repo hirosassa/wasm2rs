@@ -147,17 +147,12 @@ impl<'a> super::FuncGen<'a> {
     /// `v128.bitselect`: `(v1 & c) | (v2 & !c)`. `c` is read twice, so it is
     /// bound to a temporary to evaluate it exactly once.
     pub(super) fn v128_bitselect(&mut self) -> Result<(), TranspileError> {
+        // Binding `c` below runs it before `v1`/`v2`, so every operand that can
+        // trap is bound first, in wasm's order.
+        self.freeze_trapping()?;
         let c = self.pop()?;
         let v2 = self.pop()?;
         let v1 = self.pop()?;
-        // Binding `c` here runs it before `v1`/`v2` and the operands below, so
-        // those that can trap are bound first, in wasm's order.
-        self.freeze_trapping()?;
-        let (v1, v2) = if c.may_trap {
-            (self.evaluated(v1)?, self.evaluated(v2)?)
-        } else {
-            (v1, v2)
-        };
         let ct = self.fresh_temp();
         self.line(format!("let {ct}: u128 = {};", c.code));
         self.push_combined(

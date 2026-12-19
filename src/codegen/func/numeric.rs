@@ -410,7 +410,7 @@ impl<'a> super::FuncGen<'a> {
 
     /// Return `val` unchanged, unless evaluating it can trap: then bind it to a
     /// `let` temp now so the trap happens even if the value is later discarded.
-    pub(super) fn evaluated(&mut self, val: Val) -> Result<Val, TranspileError> {
+    fn evaluated(&mut self, val: Val) -> Result<Val, TranspileError> {
         if !val.may_trap {
             return Ok(val);
         }
