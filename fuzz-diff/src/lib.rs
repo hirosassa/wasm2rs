@@ -274,19 +274,19 @@ pub fn run_wasmtime(
 /// raises each (typed traps are on by default). A trap that reaches neither side of a
 /// pair is `other` — which also exposes an untyped Rust panic standing in for a trap.
 ///
-/// Table traps share `table-trap`: an out-of-range `call_indirect` index is "undefined
-/// element" to wasmtime but a type mismatch to wasm2rs, and both are a trap.
+/// A null entry and a type mismatch share `indirect-call`: wasm2rs raises
+/// `IndirectCallTypeMismatch` for both, wasmtime distinguishes them.
 ///
-/// A misaligned atomic access shares `memory-oob`: when it is also out of bounds the spec
-/// checks alignment first (wasm2rs) while wasmtime reports the bounds, and both are a trap.
+/// A misaligned atomic access shares `memory-oob`: when it is also out of bounds the
+/// threads spec checks alignment first (wasm2rs) while wasmtime reports the bounds.
 const KINDS: [(&str, &str); 10] = [
     ("Unreachable", "unreachable"),
-    ("IndirectCallTypeMismatch", "table-trap"),
+    ("IndirectCallTypeMismatch", "indirect-call"),
     ("InvalidConversionToInteger", "invalid-conv"),
     ("IntegerOverflow", "int-overflow"),
     ("IntegerDivideByZero", "div-zero"),
     ("OutOfBoundsMemoryAccess", "memory-oob"),
-    ("OutOfBoundsTableAccess", "table-trap"),
+    ("OutOfBoundsTableAccess", "table-oob"),
     ("UnalignedAtomicAccess", "memory-oob"),
     ("NullReference", "null-ref"),
     ("CastFailure", "cast-failure"),
@@ -297,7 +297,8 @@ fn wasmtime_kind(trap: Option<wasmtime::Trap>) -> &'static str {
     use wasmtime::Trap;
     match trap {
         Some(Trap::UnreachableCodeReached) => "unreachable",
-        Some(Trap::IndirectCallToNull | Trap::BadSignature | Trap::TableOutOfBounds) => "table-trap",
+        Some(Trap::IndirectCallToNull | Trap::BadSignature) => "indirect-call",
+        Some(Trap::TableOutOfBounds) => "table-oob",
         Some(Trap::BadConversionToInteger) => "invalid-conv",
         Some(Trap::IntegerOverflow) => "int-overflow",
         Some(Trap::IntegerDivisionByZero) => "div-zero",

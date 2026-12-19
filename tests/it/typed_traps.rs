@@ -441,6 +441,52 @@ fn table_out_of_bounds_traps_with_a_typed_variant() {
     );
 }
 
+/// No function has the called type, so the dispatch is a type mismatch for every
+/// entry — but an out-of-range index is still "undefined element" (a table trap).
+const NO_TARGET_CALL_INDIRECT: &str = r#"(module
+    (type $v (func (result i32)))
+    (table 2 funcref)
+    (func (export "call") (param i32) (result i32) (call_indirect (type $v) (local.get 0))))"#;
+
+#[test]
+fn call_indirect_without_a_matching_function_checks_the_index_range_first() {
+    compile_run_with(
+        "typed_traps_call_indirect_no_target",
+        NO_TARGET_CALL_INDIRECT,
+        typed_named(),
+        &format!(
+            r#"{CATCH}
+            let mut inst = Instance::new();
+            assert!(matches!(trap_of(|| inst.call(0)), Wasm2RsTrap::IndirectCallTypeMismatch));
+            assert!(matches!(trap_of(|| inst.call(1)), Wasm2RsTrap::IndirectCallTypeMismatch));
+            assert!(matches!(trap_of(|| inst.call(2)), Wasm2RsTrap::OutOfBoundsTableAccess));
+            assert!(matches!(trap_of(|| inst.call(-1)), Wasm2RsTrap::OutOfBoundsTableAccess));"#
+        ),
+    );
+}
+
+#[test]
+fn tail_and_table64_call_indirect_without_a_matching_function_check_the_index_range_first() {
+    compile_run_with(
+        "typed_traps_call_indirect_no_target_variants",
+        r#"(module
+            (type $v (func (result i32)))
+            (table 2 funcref)
+            (table $t64 i64 2 funcref)
+            (func (export "tail") (param i32) (result i32) (return_call_indirect (type $v) (local.get 0)))
+            (func (export "wide") (param i64) (result i32) (call_indirect $t64 (type $v) (local.get 0))))"#,
+        typed_named(),
+        &format!(
+            r#"{CATCH}
+            let mut inst = Instance::new();
+            assert!(matches!(trap_of(|| inst.tail(1)), Wasm2RsTrap::IndirectCallTypeMismatch));
+            assert!(matches!(trap_of(|| inst.tail(2)), Wasm2RsTrap::OutOfBoundsTableAccess));
+            assert!(matches!(trap_of(|| inst.wide(1)), Wasm2RsTrap::IndirectCallTypeMismatch));
+            assert!(matches!(trap_of(|| inst.wide(1 << 32)), Wasm2RsTrap::OutOfBoundsTableAccess));"#
+        ),
+    );
+}
+
 const GC_TABLE: &str = r#"(module
     (table $t 4 4 exnref)
     (elem $e exnref (ref.null exn) (ref.null exn))
