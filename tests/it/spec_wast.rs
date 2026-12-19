@@ -1727,6 +1727,8 @@ spec_test! {
     spec_type_equivalence => "type-equivalence",
     spec_type_rec => "type-rec",
     spec_type_subtyping => "type-subtyping",
+    spec_br_on_cast => "br_on_cast",
+    spec_br_on_cast_fail => "br_on_cast_fail",
     spec_ref_as_non_null => "ref_as_non_null",
     spec_wide_arithmetic => "wide-arithmetic",
     spec_br_table => "br_table",
