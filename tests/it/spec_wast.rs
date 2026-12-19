@@ -1,12 +1,12 @@
 //! Spec-testsuite (`.wast`) harness.
 //!
-//! Each `module` directive and the assertions that follow it become one `mod`
-//! of a single generated Rust program per `.wast` file (one `rustc` run): the
-//! module is transpiled and its `__spec_run` replays the assertions against
-//! `Instance`. Directives the harness cannot express yet are skipped
-//! *explicitly* and reported, never dropped.
+//! Each `module` directive becomes one `mod gN` of a single generated Rust program per
+//! `.wast` file (one `rustc` run): the module is transpiled, and its instance is built and
+//! driven by `main`, which runs the directives in `.wast` order as `seg{K}` calls
+//! (so `register`ed modules can share state). Directives the harness cannot express yet
+//! are skipped *explicitly* and reported, never dropped.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use wasmparser::Operator;
 use wast::core::{NanPattern, V128Pattern, WastArgCore, WastRetCore};
@@ -32,8 +32,7 @@ impl Report {
     }
 }
 
-/// One module of the `.wast` file, transpiled as `mod g{N}` (`trap{N}` for a trapping
-/// instantiation) of the generated program.
+/// One module of the `.wast` file, transpiled as `mod g{N}` of the generated program.
 struct Group {
     wasm: Vec<u8>,
     /// Stateful modules (memory, globals, ...) are an `Instance`; stateless
@@ -56,7 +55,7 @@ struct Group {
     prelude: String,
     /// Accessors other modules call to reach this module's private state, added as
     /// other modules import it.
-    bridges: std::collections::BTreeMap<String, String>,
+    bridges: BTreeMap<String, String>,
     /// `<file>.wast:<line>` of the `module` directive, named in the output when
     /// an assertion in this module fails.
     location: String,
@@ -780,6 +779,13 @@ fn start_group_inner(
                         }
                         continue;
                     }
+                    if import.module == "spectest" {
+                        unresolved.get_or_insert(format!(
+                            "module has imports: unsupported spectest import {}",
+                            import.name
+                        ));
+                        continue;
+                    }
                     let mut cursor = ImportCursor {
                         type_sigs: &type_sigs,
                         funcs: cursor_funcs,
@@ -866,14 +872,13 @@ fn start_group_inner(
         bridges: Default::default(),
         location: String::new(),
         trap: None,
-        tainted: false,
+        tainted: imports_from
+            .iter()
+            .any(|&e| groups.get(e).is_some_and(|g| g.tainted)),
         imports_from,
     })
 }
 
-/// A group for `(assert_trap (module ...) msg)`: the generated `main` only checks
-/// that building the instance traps. A module without an `Instance` (stateless) has
-/// no instantiation to trap, so it is skipped.
 /// Assert `transpile` rejects `module` (`what` is "invalid" or "malformed").
 /// Validation happens in `transpile` itself, so no generated program is needed; a
 /// module the text format cannot even encode is an `Err` (skipped).
@@ -906,6 +911,9 @@ fn predates_merged_proposal(message: &str) -> Option<&'static str> {
     }
 }
 
+/// A group for `(assert_trap (module ...) msg)`: the generated `main` only checks
+/// that building the instance traps. A module without an `Instance` (stateless) has
+/// no instantiation to trap, so it is skipped.
 fn trapping_instantiation(
     wasm: Vec<u8>,
     message: &str,
@@ -1038,7 +1046,7 @@ fn run_wast(name: &str, src: &str) -> Report {
                 results,
                 ..
             } => (
-                "assert_return",
+                "assert_return_get",
                 with_group(&groups, current, &ids, *module, &mut target, |g| {
                     get_stmt(g, global, results, &ctx)
                 }),
@@ -1061,8 +1069,8 @@ fn run_wast(name: &str, src: &str) -> Report {
                 message,
                 ..
             } => (
-                // Not a `state_call`: the trapping instance has its own host and
-                // cannot change the current module.
+                // Not a `state_call`: it never becomes the current module, and a failed
+                // instantiation taints the exporters it imports from (`start_group`).
                 "assert_trap_module",
                 wat.encode()
                     .map_err(|e| format!("encode failed: {e}"))
@@ -1158,13 +1166,15 @@ fn run_wast(name: &str, src: &str) -> Report {
             // The registered instance is the one a later module's import binds to.
             WastDirective::Register { name, module, .. } => (
                 "register",
-                resolve_target(current, &ids, *module).and_then(|group| {
-                    if groups.get(group).is_some_and(|g| g.trap.is_some()) {
-                        return Err("a trapping instantiation has no instance".to_string());
-                    }
-                    registry.insert((*name).to_string(), group);
-                    Ok(None)
-                }),
+                resolve_target(current, &ids, *module)
+                    .map(|group| {
+                        registry.insert((*name).to_string(), group);
+                        None
+                    })
+                    // The name no longer stands for the instance it was given before.
+                    .inspect_err(|_| {
+                        registry.remove(*name);
+                    }),
             ),
             other => (directive_name(other), Err("unsupported directive".into())),
         };
@@ -1200,7 +1210,7 @@ fn run_wast(name: &str, src: &str) -> Report {
         report.executed,
         report.skipped.len()
     );
-    let mut by_reason: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut by_reason: BTreeMap<&str, usize> = BTreeMap::new();
     for reason in &report.skipped {
         *by_reason.entry(reason).or_default() += 1;
     }

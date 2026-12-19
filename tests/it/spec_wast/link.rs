@@ -33,7 +33,11 @@ pub(super) enum Export {
         defined: bool,
     },
     /// The exported memory 0, with its declared maximum (in pages).
-    Memory { shared: bool, maximum: Option<u64> },
+    Memory {
+        shared: bool,
+        memory64: bool,
+        maximum: Option<u64>,
+    },
     /// A table, a tag or a further memory: not bridged.
     Other,
 }
@@ -77,7 +81,7 @@ pub(super) fn module_info(wasm: &[u8]) -> ModuleInfo {
     let mut func_imports = 0u32;
     // (value type, mutable, defined) of every global; `shared` of every memory.
     let mut globals: Vec<(wasmparser::ValType, bool, bool)> = Vec::new();
-    let mut memories: Vec<(bool, Option<u64>)> = Vec::new();
+    let mut memories: Vec<(bool, bool, Option<u64>)> = Vec::new();
     let mut exports = HashMap::new();
     let mut has_tags = false;
     for payload in wasmparser::Parser::new(0)
@@ -98,7 +102,7 @@ pub(super) fn module_info(wasm: &[u8]) -> ModuleInfo {
                             func_imports += 1;
                         }
                         TypeRef::Global(g) => globals.push((g.content_type, g.mutable, false)),
-                        TypeRef::Memory(m) => memories.push((m.shared, m.maximum)),
+                        TypeRef::Memory(m) => memories.push((m.shared, m.memory64, m.maximum)),
                         TypeRef::Tag(_) => has_tags = true,
                         _ => {}
                     }
@@ -111,7 +115,12 @@ pub(super) fn module_info(wasm: &[u8]) -> ModuleInfo {
             }
             Payload::TagSection(_) => has_tags = true,
             Payload::MemorySection(reader) => {
-                memories.extend(reader.into_iter().flatten().map(|m| (m.shared, m.maximum)));
+                memories.extend(
+                    reader
+                        .into_iter()
+                        .flatten()
+                        .map(|m| (m.shared, m.memory64, m.maximum)),
+                );
             }
             Payload::GlobalSection(reader) => {
                 for g in reader.into_iter().flatten() {
@@ -139,8 +148,13 @@ pub(super) fn module_info(wasm: &[u8]) -> ModuleInfo {
                             }
                         }
                         ExternalKind::Memory if index == 0 => {
-                            let (shared, maximum) = memories.first().copied().unwrap_or_default();
-                            Export::Memory { shared, maximum }
+                            let (shared, memory64, maximum) =
+                                memories.first().copied().unwrap_or_default();
+                            Export::Memory {
+                                shared,
+                                memory64,
+                                maximum,
+                            }
                         }
                         _ => Export::Other,
                     };
@@ -317,9 +331,19 @@ pub(super) fn resolve_import(
         (TypeRef::Global(_), Export::Global { rust_ty: None, .. }) => {
             Err(format!("import {what}: reference-typed global"))
         }
-        (TypeRef::Memory(m), &Export::Memory { shared, maximum }) => {
-            if m.shared || shared || m.memory64 != group_memory64(group) {
+        (
+            TypeRef::Memory(m),
+            &Export::Memory {
+                shared,
+                memory64,
+                maximum,
+            },
+        ) => {
+            if m.shared || shared || m.memory64 != memory64 {
                 return Err(format!("import {what}: shared or mixed-width memory"));
+            }
+            if links.bodies.contains_key("memory") {
+                return Err(format!("import {what}: more than one memory import"));
             }
             // The generated code enforces the maximum the *importer* declares, while the
             // memory's own maximum is the exporter's.
@@ -342,21 +366,6 @@ pub(super) fn resolve_import(
         (TypeRef::Tag(_), _) => Err(format!("import {what}: tags are not supported")),
         _ => Err(format!("import {what}: kind mismatch")),
     }
-}
-
-/// Whether the exporter's memory 0 is a 64-bit memory.
-fn group_memory64(group: &Group) -> bool {
-    wasmparser::Parser::new(0)
-        .parse_all(&group.wasm)
-        .filter_map(Result::ok)
-        .any(|payload| match payload {
-            wasmparser::Payload::MemorySection(reader) => reader
-                .into_iter()
-                .flatten()
-                .next()
-                .is_some_and(|m| m.memory64),
-            _ => false,
-        })
 }
 
 /// A stateless exporter has no instance to hold: its functions are free functions.

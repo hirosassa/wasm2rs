@@ -48,13 +48,13 @@ which runs the directives in `.wast` order. `(register "M" $m)` names an instanc
 `(get $m ..)` run on a named one, and a later module's `Host` forwards each import to it
 (`tests/it/spec_wast/link.rs`):
 
-- a function import calls the exporter's `func{N}` (a re-exported import is called on the host);
+- a function import calls the exporter's `func{N}` (an `invoke` of a re-exported import is called on the host);
 - a numeric global import reads/writes the exporter's field through accessors added to its `mod`;
 - a memory import lends the exporter's own `Vec<u8>` (not shared, not multi-memory).
 
 A skipped module (or call) taints the instances it shares state with, so their later assertions are skipped
 instead of replayed against stale state. `assert_unlinkable` is replayed when the module links but traps while
-initializing its segments. Skipped, with the reason reported:
+initializing its segments (no vendored file has one yet: the unit tests cover it). Skipped, with the reason reported:
 
 - `assert_unlinkable` "incompatible import type" / "unknown import": an import's type is checked by the host that
   links the modules, the generated code does not check it (93 in `imports`, 43 in `linking`, ...);
@@ -62,7 +62,7 @@ initializing its segments. Skipped, with the reason reported:
   `call_indirect` or `elem` on it has no meaning;
 - a tag import, and a function imported from a module that defines tags: `Wasm2RsException` is a type of each
   generated module, so an exception thrown by another module is not one to the importer;
-- a reference-typed global import, a shared or multi-memory import, a function whose type differs only by GC subtyping;
+- a re-exported function or global (an import the exporter did not define), a reference-typed global import, a shared or multi-memory import, a function whose type differs only by GC subtyping;
 - a module that grows an imported memory whose declared maximum is not its exporter's (the generated code
   enforces the importer's own maximum).
 
