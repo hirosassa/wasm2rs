@@ -29,10 +29,19 @@ Also vendored (C9): `float_exprs`, `float_literals`, `float_memory`, `int_exprs`
 Not vendored yet: `memory_grow64`, `type`, `token` and `linking` (nothing would run: only
 `assert_malformed`/`assert_unlinkable`/`register`), `names` (the `wast` parser's confusing-unicode lint
 rejects it), `tag` (the stack-switching proposal allows tag results, so its `assert_invalid`
-"non-empty tag result type" is intentionally accepted), and the `simd_*`, `gc` and threads files.
+"non-empty tag result type" is intentionally accepted), and the `gc` and threads files.
 
 `return_call*`, `switch` and the exception-handling files
 (`throw`, `throw_ref`, `try_table`, `unwind`) are vendored. `global`, `elem` and `data` are vendored
 but replay only part of their assertions.
 
 `try_table` replays only 2 assertions: its main modules need imports, so the rest are skipped and reported.
+
+## SIMD (`simd_*`)
+
+All `simd_*` files are vendored except `simd_linking` (only `register`/imports) and `simd_memory-multi`
+(a single module with no assertion), neither of which would execute anything. A `v128` argument or
+result is a `u128` of the vector's little-endian bytes; a float result is checked lane by lane
+(including the NaN patterns). The skipped directives are text-format `assert_malformed` (rejected by
+the `wast` parser itself, see above). The integer files are replayed a second time with
+`--simd-intrinsics` (`simd_intrinsics_spec_*`): the float helpers have no NEON/SSE2 path.
