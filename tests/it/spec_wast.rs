@@ -554,7 +554,7 @@ fn grows_imported_spectest(wasm: &[u8], spectest: &SpectestImports) -> bool {
         })
         .any(|op| match op {
             Operator::TableGrow { .. } => spectest.table,
-            Operator::MemoryGrow { .. } => spectest.memory,
+            Operator::MemoryGrow { .. } => spectest.memory || spectest.shared_memory,
             _ => false,
         })
 }
@@ -594,7 +594,9 @@ fn start_group(wasm: Vec<u8>) -> Result<Group, String> {
     if has_imports && !all_replayable {
         return Err("module has imports".into());
     }
-    if (spectest.table || spectest.memory) && grows_imported_spectest(&wasm, &spectest) {
+    if (spectest.table || spectest.memory || spectest.shared_memory)
+        && grows_imported_spectest(&wasm, &spectest)
+    {
         return Err("grows an imported spectest table or memory: its limit is not enforced".into());
     }
     let generated = transpile_module(&wasm).map_err(|e| format!("transpile failed: {e:?}"))?;
@@ -612,20 +614,18 @@ fn start_group(wasm: Vec<u8>) -> Result<Group, String> {
         );
     }
     // The shared memory is the first constructor argument, ahead of the host.
-    let shared_arg = if spectest.shared_memory {
-        format!("SharedMemory::new({SPECTEST_MEMORY_PAGES} * {WASM_PAGE})")
-    } else {
-        String::new()
-    };
+    let mut ctor_args = Vec::new();
+    if spectest.shared_memory {
+        ctor_args.push(format!(
+            "SharedMemory::new({SPECTEST_MEMORY_PAGES} * {WASM_PAGE})"
+        ));
+    }
     let ctor = if generated.contains("pub trait Imports {") {
         body.push_str(&spectest_host(&generated, &spectest));
-        let sep = if shared_arg.is_empty() { "" } else { ", " };
-        Some(format!(
-            "Instance::new({shared_arg}{sep}{})",
-            spectest.host_init()
-        ))
+        ctor_args.push(spectest.host_init());
+        Some(format!("Instance::new({})", ctor_args.join(", ")))
     } else if stateful {
-        Some(format!("Instance::new({shared_arg})"))
+        Some(format!("Instance::new({})", ctor_args.join(", ")))
     } else {
         None
     };

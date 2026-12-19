@@ -70,8 +70,8 @@ Deliberately not vendored (each would execute nothing, or cannot pass for a stat
 `atomic`, `memory`, `imports` and `exports` of `proposals/threads/` (same testsuite commit), under
 `tests/spec/threads/` because their names clash with the merged-proposal files. Each is replayed
 plain and with `typed_traps` (`spec_threads_*`, `typed_spec_threads_*`): the option changes the shared-memory
-misaligned/out-of-bounds atomic traps. `atomic.wast` has no multi-thread directive (the wast format has none), so all
-294 assertions run single-threaded; real multi-thread behaviour is covered by `tests/it/atomics_threads.rs`.
+misaligned/out-of-bounds atomic traps. `atomic.wast` has no multi-thread directive (the wast format has none), so its 235 assertions
+(and 59 bare invokes) run single-threaded; real multi-thread behaviour is covered by `tests/it/atomics_threads.rs`.
 `spectest.shared_memory` is replayed as a host-created `SharedMemory`.
 
 Skipped, with the reason reported by the harness:
