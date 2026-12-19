@@ -111,6 +111,12 @@ fn reports_the_proposals_a_module_uses() {
     );
     assert!(tail.contains("tail-call"), "{tail}");
 
+    let wide = summary(
+        r#"(module (func (result i64 i64)
+            i64.const 1 i64.const 2 i64.mul_wide_u))"#,
+    );
+    assert!(wide.contains("features: wide-arithmetic"), "{wide}");
+
     let plain = summary(r#"(module (func (result i32) i32.const 1))"#);
     assert!(plain.contains("features: none"), "{plain}");
 }

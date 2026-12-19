@@ -201,6 +201,7 @@ mod wasip2_typed_streams;
 mod wasip2_typed_tcp_options;
 mod wasip2_typed_udp;
 mod wasip2_wit_regression;
+mod wide_arithmetic;
 mod wit_exports;
 mod wit_glue;
 mod wit_glue_exports;

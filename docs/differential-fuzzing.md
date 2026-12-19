@@ -54,6 +54,7 @@ only mismatch was the declared-maximum one below (since fixed in 0.3.0).
 | `tail-call` | `return_call`, `return_call_indirect` | 271 match, 29 skip |
 | `extended-const` | arithmetic in constant expressions | 278 match, 22 skip (was 36 unsupported, now supported) |
 | `exceptions` | `try_table`, `throw`, `exnref` | 281 match, 19 skip, no mismatch (was 6 unsupported: `br_table` out of a `try`) |
+| `wide-arithmetic` | `i64.add128`, `i64.sub128`, `i64.mul_wide_s/u` | 277 match, 23 skip |
 | `threads` | atomics and shared memories | 3300 seeds (not 1–300) all agree with wasmtime; atomic accesses are also covered by a table-driven differential test (below) |
 
 Only memory 0 is hashed (a shared memory 0 too: both sides read its bytes), so a bug

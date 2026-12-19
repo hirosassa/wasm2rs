@@ -394,7 +394,7 @@ pub fn run_wasm2rs(
         Ok(g) => g,
         // A function-body rejection arrives wrapped in `InFunction`.
         Err(e) => match e.root() {
-            wasm2rs::TranspileError::Unsupported(m) => return Err(Verdict::Unsupported(m.clone())),
+            wasm2rs::TranspileError::Unsupported(m) => return Err(Verdict::Unsupported(m.feature.clone())),
             _ => return Err(Verdict::Broken(format!("transpile: {e}"))),
         },
     };
@@ -512,10 +512,11 @@ pub enum Profile {
     ExtendedConst,
     Exceptions,
     Threads,
+    WideArithmetic,
 }
 
 impl Profile {
-    pub const ALL: [Profile; 9] = [
+    pub const ALL: [Profile; 10] = [
         Profile::Base,
         Profile::Memory64,
         Profile::MultiMemory,
@@ -525,6 +526,7 @@ impl Profile {
         Profile::ExtendedConst,
         Profile::Exceptions,
         Profile::Threads,
+        Profile::WideArithmetic,
     ];
 
     pub fn name(self) -> &'static str {
@@ -538,6 +540,7 @@ impl Profile {
             Profile::ExtendedConst => "extended-const",
             Profile::Exceptions => "exceptions",
             Profile::Threads => "threads",
+            Profile::WideArithmetic => "wide-arithmetic",
         }
     }
 }
@@ -592,7 +595,7 @@ fn generate_inner(seed: u64, profile: Profile) -> Option<Vec<u8>> {
         gc_enabled: false,
         memory64_enabled: profile == Profile::Memory64,
         tail_call_enabled: profile == Profile::TailCall,
-        wide_arithmetic_enabled: false,
+        wide_arithmetic_enabled: profile == Profile::WideArithmetic,
         extended_const_enabled: profile == Profile::ExtendedConst,
         max_memories: if profile == Profile::MultiMemory {
             3
@@ -720,6 +723,11 @@ mod tests {
         (0..300).any(|seed| generate_with(seed, profile).is_some_and(|w| pred(&w)))
     }
 
+    fn is_wide(op: &wasmparser::Operator) -> bool {
+        use wasmparser::Operator::*;
+        matches!(op, I64Add128 | I64Sub128 | I64MulWideS | I64MulWideU)
+    }
+
     fn is_simd(op: &wasmparser::Operator) -> bool {
         let name = format!("{op:?}");
         ["V128", "I8x16", "I16x8", "I32x4", "I64x2", "F32x4", "F64x2"]
@@ -780,12 +788,17 @@ mod tests {
     }
 
     #[test]
+    fn the_wide_arithmetic_profile_generates_wide_operators() {
+        assert!(any_seed(Profile::WideArithmetic, |w| uses_op(w, is_wide)));
+    }
+
+    #[test]
     fn the_base_profile_has_none_of_the_extra_features() {
         for seed in 0..300 {
             if let Some(w) = generate(seed) {
                 assert!(!uses_op(&w, is_simd) && !uses_op(&w, is_tail_call));
                 assert!(!uses_op(&w, is_exception) && !uses_const_op(&w, is_const_arith));
-                assert!(!uses_op(&w, is_atomic));
+                assert!(!uses_op(&w, is_atomic) && !uses_op(&w, is_wide));
             }
         }
     }
@@ -802,6 +815,7 @@ mod tests {
             Profile::ExtendedConst,
             Profile::Exceptions,
             Profile::Threads,
+            Profile::WideArithmetic,
         ] {
             assert_eq!(p.name().parse::<Profile>(), Ok(p));
         }

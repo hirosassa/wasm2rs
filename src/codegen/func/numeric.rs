@@ -253,6 +253,31 @@ impl<'a> super::FuncGen<'a> {
         )
     }
 
+    /// A wide-arithmetic operator: the pure helper `rt` takes two i64 operands (four for add/sub) and
+    /// returns the `(lo, hi)` pair, bound to two temporaries at this point (as a
+    /// multi-value call is) so `hi` ends up on top of the stack.
+    pub(super) fn call_rt_wide(&mut self, rt: Rt) -> Result<(), TranspileError> {
+        let arity = if matches!(rt, Rt::I64Add128 | Rt::I64Sub128) {
+            4
+        } else {
+            2
+        };
+        // Binding the call to a line evaluates its operands here; pin earlier deferred
+        // (possibly trapping) operands first so wasm's evaluation order holds.
+        self.freeze_survivors(arity)?;
+        let mut args = Vec::with_capacity(arity);
+        for _ in 0..arity {
+            args.push(self.pop()?);
+        }
+        args.reverse();
+        let args: Vec<&str> = args.iter().map(|a| a.code.as_str()).collect();
+        self.used_rt.insert(rt);
+        let (prefix, temps) = self.result_binding(&[ValType::I64, ValType::I64])?;
+        self.line([prefix.as_str(), rt_name(rt), "(", &args.join(", "), ");"].concat());
+        self.push_temps(temps);
+        Ok(())
+    }
+
     /// A unary call to a pure free-function runtime helper `name(operand)`
     /// yielding `result_ty` (used for the lane-splat helpers). The helper is
     /// pure, so the result stays stable when the operand is.
