@@ -1030,4 +1030,43 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn split_lines_rejoin_to_the_source_for_a_many_line_source() {
+        let source: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        for min_piece in [1, 7, 64, 500] {
+            let lines = split_lines_in(&source, min_piece).unwrap();
+            assert_eq!(lines.join("\n"), source, "pieces of {min_piece}");
+        }
+    }
+
+    #[test]
+    fn a_literal_ends_at_an_unescaped_quote_and_semicolon() {
+        assert!(ends_literal("\";"));
+        assert!(ends_literal("abc\";"));
+        // An even run of backslashes escapes itself, so the quote is real.
+        assert!(ends_literal("abc\\\\\";"));
+        // An odd run escapes the quote: the literal continues.
+        assert!(!ends_literal("abc\\\";"));
+        assert!(!ends_literal("abc\\\\\\\";"));
+        // No `";` suffix at all.
+        assert!(!ends_literal("abc\""));
+        assert!(!ends_literal("abc;"));
+    }
+
+    #[test]
+    fn publicize_leaves_a_multi_line_byte_literal_untouched() {
+        let lines = [
+            "static DATA: [u8; 4] = *b\"fn x\\\\\"\\",
+            "fn inside_the_literal(\\\\\";",
+            "fn real() {}",
+        ];
+        let mut out = String::new();
+        publicize(&lines, &mut out);
+        let got: Vec<&str> = out.lines().collect();
+        // The static is public; the `fn` text inside the literal is data, not an item.
+        assert!(got[0].starts_with("pub static "), "{got:?}");
+        assert_eq!(got.get(1), Some(&lines[1]));
+        assert_eq!(got.get(2), Some(&"pub fn real() {}"), "{got:?}");
+    }
 }
