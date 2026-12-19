@@ -152,9 +152,8 @@ fn trap_text<R>(f: impl FnOnce() -> R) -> String {
     assert!(Command::new(&bin).status().expect("run").success());
 }
 
-// The spawning thread returns from `run` at once instead of parking in a wait: under `--epoch`
-// a blocking wait traps on the same bump, and then the process exit code would depend on whether
-// that trap or the child's abort wins the race. The child raises a flag before it spins.
+// `run` returns at once rather than waiting: under `--epoch` a wait would trap on the same bump
+// and race the child's abort for the exit code. The child raises a flag before it spins.
 const SPAWN_MODULE: &str = r#"(module
     (import "env" "memory" (memory 1 1 shared))
     (import "wasi" "thread-spawn" (func $spawn (param i32) (result i32)))
@@ -176,18 +175,18 @@ fn one_bump_interrupts_a_spinning_wasi_thread() {
     let generated = transpile(SPAWN_MODULE, true, false, true);
     let program = format!(
         "{generated}\nfn main() {{
-         let memory = SharedMemory::new(65536);
-         let mut m = Instance::new(memory.clone());
+         let mut m = Instance::new(SharedMemory::new(65536));
          m.set_epoch_deadline(1);
          m.run();
          // Bump only once the child has announced that it is about to spin.
-         let mut reader = Instance::with_memory(memory);
-         while reader.started() == 0 {{
+         let started = std::time::Instant::now();
+         while m.started() == 0 {{
+             assert!(started.elapsed().as_secs() < 30, \"the child never started\");
              std::thread::yield_now();
          }}
          m.epoch().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
          // The child's trap aborts the process; reaching the end means it was never interrupted.
-         std::thread::sleep(std::time::Duration::from_secs(30));
+         std::thread::sleep(std::time::Duration::from_secs(10));
 }}\n"
     );
     let bin = common::build("epoch_spawn_spin", &program);
