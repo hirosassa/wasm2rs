@@ -312,3 +312,18 @@ fn an_earlier_oob_table_get_traps_before_a_trapping_bitselect_mask() {
         "index out of bounds",
     );
 }
+
+/// A tail call behind a deferred trapping load binds its arguments while the load is
+/// still on the stack (`emit_return` runs it afterwards), so the effect-point guard in
+/// `fresh_temp` must not fire there.
+#[test]
+fn a_tail_call_behind_a_deferred_trapping_load_transpiles() {
+    let wasm = wat::parse_str(
+        r#"(module (memory 1)
+             (func $g (param i32) (result i32) local.get 0 return_call $g)
+             (func (export "f") (param i32) (result i32)
+               i32.const 65536 i32.load i32.const 1 return_call $g))"#,
+    )
+    .unwrap();
+    wasm2rs::transpile(&wasm).unwrap();
+}

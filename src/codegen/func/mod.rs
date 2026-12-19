@@ -1088,7 +1088,26 @@ impl<'a> FuncGen<'a> {
         self.cur.push(node);
     }
 
+    /// A fresh temporary name for a `let` that is itself an effect point: it may run
+    /// code that traps or has side effects. Every earlier deferred trapping operand
+    /// must already be frozen, or the effect would run before the trap that precedes
+    /// it in wasm order (#540).
     fn fresh_temp(&mut self) -> String {
+        debug_assert!(
+            self.stack.iter().all(|v| v.stable || !v.may_trap),
+            "effect-point temp created with a deferred trapping operand still on the stack: {:?}",
+            self.stack
+                .iter()
+                .filter(|v| !v.stable && v.may_trap)
+                .map(|v| &v.code)
+                .collect::<Vec<_>>()
+        );
+        self.fresh_temp_unchecked()
+    }
+
+    /// A fresh temporary name with no ordering check, for a `let` that is not an
+    /// effect point (it only fixes the value of operands already on the stack).
+    fn fresh_temp_unchecked(&mut self) -> String {
         let name = format!("v{}", self.temp_counter);
         self.temp_counter += 1;
         name
@@ -1122,7 +1141,7 @@ impl<'a> FuncGen<'a> {
                 continue;
             }
             let ty = self.stack[i].ty;
-            let name = self.fresh_temp();
+            let name = self.fresh_temp_unchecked();
             // The slot is overwritten by the temporary below, so a `Copy`
             // operand's code is moved out; a non-`Copy` `GcRef` may still be
             // read from its place (a local or global) and is cloned instead.
@@ -1168,7 +1187,7 @@ impl<'a> FuncGen<'a> {
             // The operand may still be read from its place (a local or global), so
             // a non-`Copy` `GcRef` is cloned rather than moved.
             let code = self.move_val(&self.stack[i])?;
-            let name = self.fresh_temp();
+            let name = self.fresh_temp_unchecked();
             self.line(format!(
                 "let {name}: {} = {code};",
                 rust_type(ty, self.ctx.type_kinds)?
