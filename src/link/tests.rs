@@ -978,3 +978,146 @@ fn a_tag_import_of_an_appended_module_the_host_answers_is_refused() {
     );
     assert!(got.contains("tag"), "{got}");
 }
+
+fn link_modules(
+    wasms: &[Vec<u8>],
+    sources: Vec<ImportSources>,
+) -> Result<ModuleIr<'static>, TranspileError> {
+    // Leaked so the linked IR (which borrows the bodies) can be returned; test-only.
+    let bytes: &'static [Vec<u8>] = Box::leak(wasms.to_vec().into_boxed_slice());
+    let opts = TranspileOptions::default();
+    let modules = bytes
+        .iter()
+        .zip(sources)
+        .map(|(b, sources)| {
+            Ok(LinkModule {
+                ir: parse::parse_module(b, &opts)?,
+                sources,
+                carried: Vec::new(),
+            })
+        })
+        .collect::<Result<Vec<_>, TranspileError>>()?;
+    let rewritten: &'static Rewritten = Box::leak(Box::new(rewrite_bodies(&modules)?));
+    link(modules, rewritten)
+}
+
+#[test]
+fn linking_no_module_is_refused() {
+    let err = link(Vec::new(), &Rewritten::default())
+        .err()
+        .expect("error");
+    assert!(
+        matches!(&err, TranspileError::Unsupported(i) if i.feature == "no module to link"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_single_linked_module_keeps_its_imported_host_bounded_memory() {
+    let one = wasm(r#"(module (import "env" "m" (memory 1 4)))"#);
+    let ir = link_modules(&[one], vec![ImportSources::default()]).expect("link");
+    let [mem] = ir.memories.as_slice() else {
+        panic!("one memory expected");
+    };
+    assert!(mem.imported && mem.host_max);
+    assert_eq!((mem.min_pages, mem.max_pages), (1, Some(4)));
+}
+
+#[test]
+fn an_appended_defined_memory_is_neither_host_lent_nor_host_bounded() {
+    let main = wasm(r#"(module (import "env" "m" (memory 1 4)) (func (export "f")))"#);
+    let lib = wasm(r#"(module (memory 2 8))"#);
+    let ir = link_modules(
+        &[main, lib],
+        vec![ImportSources::default(), ImportSources::default()],
+    )
+    .expect("link");
+    let [first, second] = ir.memories.as_slice() else {
+        panic!("two memories expected");
+    };
+    assert!(first.imported && first.host_max, "main memory stays host's");
+    assert!(!second.imported && !second.host_max);
+    assert_eq!((second.min_pages, second.max_pages), (2, Some(8)));
+}
+
+#[test]
+fn a_main_global_provided_by_another_module_is_refused() {
+    let main = wasm(r#"(module (import "b" "g" (global i32)))"#);
+    let lib = wasm(r#"(module (global (export "g") i32 (i32.const 1)))"#);
+    let what = link_error(
+        &[main, lib],
+        vec![
+            ImportSources {
+                globals: vec![Source::Global {
+                    module: 1,
+                    index: 0,
+                }],
+                ..ImportSources::default()
+            },
+            ImportSources::default(),
+        ],
+    );
+    assert!(
+        what.contains("the main module imports a global, memory, table or tag"),
+        "{what}"
+    );
+}
+
+#[test]
+fn an_import_from_an_unknown_module_index_is_refused() {
+    let main = wasm(r#"(module (func (export "f")))"#);
+    let lib = wasm(r#"(module (import "a" "f" (func)))"#);
+    let what = link_error(
+        &[main, lib],
+        vec![
+            ImportSources::default(),
+            ImportSources {
+                funcs: vec![func(7, 0)],
+                ..ImportSources::default()
+            },
+        ],
+    );
+    assert!(what.contains("unknown linked module 7"), "{what}");
+}
+
+#[test]
+fn function_and_tag_imports_report_a_cycle_a_wrong_provider_or_a_missing_host() {
+    let main = wasm(r#"(module (func (export "f")) (tag (export "t")))"#);
+    // A function import may stay with the host (it gets a tail slot); a cycle and a
+    // provider of the wrong kind are still refused.
+    let lib_f = wasm(r#"(module (import "a" "f" (func)))"#);
+    let cycle = link_error(
+        &[main.clone(), lib_f.clone()],
+        vec![
+            ImportSources::default(),
+            ImportSources {
+                funcs: vec![func(1, 0)],
+                ..ImportSources::default()
+            },
+        ],
+    );
+    assert!(
+        cycle.contains("function imports") && cycle.contains("cycle"),
+        "{cycle}"
+    );
+    let wrong = link_error(
+        &[main.clone(), lib_f],
+        vec![
+            ImportSources::default(),
+            ImportSources {
+                funcs: vec![Source::Tag {
+                    module: 0,
+                    index: 0,
+                }],
+                ..ImportSources::default()
+            },
+        ],
+    );
+    assert!(wrong.contains("provided by"), "{wrong}");
+    let lib_t = wasm(r#"(module (import "a" "t" (tag)))"#);
+    let host = link_error(
+        &[main, lib_t],
+        vec![ImportSources::default(), ImportSources::default()],
+    );
+    assert!(host.contains("host import (tag 0)"), "{host}");
+}
