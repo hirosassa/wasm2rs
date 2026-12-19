@@ -56,10 +56,9 @@ A skipped module (or call) taints the instances it shares state with, so their l
 instead of replayed against stale state. `assert_unlinkable` is replayed when the module links but traps while
 initializing its segments (no vendored file has one yet: the unit tests cover it). Skipped, with the reason reported:
 
-- `assert_unlinkable` "incompatible import type" / "unknown import": an import's type is checked by the host that
-  links the modules, the generated code does not check it (93 in `imports`, 43 in `linking`, ...);
-- a table shared between modules: a slot holds an index into the *owning* module's functions, so another module's
-  `call_indirect` or `elem` on it has no meaning;
+- `assert_unlinkable` "incompatible import type" / "unknown import" (93 in `imports`, 43 in `linking`, 6 in `imports2`, ...): imports are typed Rust trait methods, so a mismatch is a compile-time error of the host, not a run-time link failure;
+- a table shared between modules (#556): a slot holds an index into the *owning* module's functions, so another
+  module's `call_indirect` or `elem` on it has no meaning (needs a transpiler change, not a harness one);
 - a tag import, and a function imported from a module that defines tags: `Wasm2RsException` is a type of each
   generated module, so an exception thrown by another module is not one to the importer;
 - a re-exported function or global (an import the exporter did not define), a reference-typed global import, a shared or multi-memory import, a function whose type differs only by GC subtyping;
