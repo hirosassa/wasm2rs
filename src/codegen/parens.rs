@@ -479,6 +479,43 @@ mod tests {
     }
 
     #[test]
+    fn comment_openers_inside_strings_are_not_comments() {
+        // If `//` or `/*` inside a literal were taken as a comment, the `(` after
+        // it would be hidden and the real parens would go unstripped.
+        assert_eq!(strip("f(\"//\", (a));"), "f(\"//\", a);");
+        assert_eq!(strip("f(\"/*\", (a));"), "f(\"/*\", a);");
+        assert_eq!(strip("f(r\"//\", (a));"), "f(r\"//\", a);");
+    }
+
+    #[test]
+    fn unterminated_string_and_char_escape_are_imbalances() {
+        let src = "f((a), \"(";
+        assert_eq!(strip(src), src);
+        // An escape that runs off the end of input.
+        let src = "f((a), \"\\";
+        assert_eq!(strip(src), src);
+        let src = "f((a), '\\x";
+        assert_eq!(strip(src), src);
+        // A lone trailing quote is not a literal and must not panic.
+        let src = "f((a)); '";
+        assert_eq!(strip(src), "f(a); '");
+    }
+
+    #[test]
+    fn skip_helpers_return_the_offset_just_past_the_token() {
+        use super::{skip_block_comment, skip_char_or_lifetime, skip_raw_string, skip_string};
+        assert_eq!(skip_string(b"\"a\\\"b\" x", 0), Some(6));
+        assert_eq!(skip_string(b"\"abc", 0), None);
+        assert_eq!(skip_raw_string(b"r##\"a\"#b\"## x", 0), Some(11));
+        assert_eq!(skip_block_comment(b"/* a /* b */ c */ x", 0), Some(17));
+        assert_eq!(skip_block_comment(b"/* /* */", 0), None);
+        assert_eq!(skip_char_or_lifetime(b"'a' x", 0), 3);
+        assert_eq!(skip_char_or_lifetime(b"'a x", 0), 1);
+        // `''` is not a one-character literal.
+        assert_eq!(skip_char_or_lifetime(b"'' x", 0), 1);
+    }
+
+    #[test]
     fn in_place_strips_only_the_tail_and_matches_the_pure_form() {
         let head = "keep((x));\n";
         for tail in ["f(a, (b + c));", "no parens here", "f((a);", ""] {
