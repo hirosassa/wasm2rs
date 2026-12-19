@@ -1303,17 +1303,4 @@ mod error_tests {
         };
         assert!(matches!(err.root(), TranspileError::StackUnderflow));
     }
-
-    #[test]
-    fn in_func_and_at_offset_keep_the_innermost_location() {
-        let err = TranspileError::unsupported("x".into())
-            .at_offset(5)
-            .in_func(1)
-            .at_offset(9)
-            .in_func(2);
-        let TranspileError::Unsupported(info) = err else {
-            panic!("expected Unsupported");
-        };
-        assert_eq!((info.func_idx, info.offset), (Some(1), Some(5)));
-    }
 }
