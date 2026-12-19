@@ -50,6 +50,9 @@ mod server {
     /// Printed by the example's generated program; nothing to report here.
     fn report_typed_trap(_: Box<dyn std::any::Any + Send>) {}
 
+    /// The example's generated program defines the real one (the profile dump on a signal).
+    fn install_profile_dump() {}
+
     pub struct Exports;
 
     impl Exports {

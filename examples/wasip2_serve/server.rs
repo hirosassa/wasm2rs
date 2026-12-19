@@ -458,6 +458,8 @@ fn main() {
         eprintln!("wasip2_serve: cannot listen on {listen}: {e}");
         std::process::exit(2);
     });
+    // the example's generated program defines it (`$WASM2RS_PROFILE_OUT`, else a no-op)
+    install_profile_dump();
     let mut inst = new_instance();
     // the port may have been chosen by the system (`:0`): the line tells where to connect
     println!(

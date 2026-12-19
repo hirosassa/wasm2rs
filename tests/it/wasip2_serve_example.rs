@@ -63,14 +63,19 @@ fn serve_command(wasm: &Path, dir: &Path, extra: &[&str]) -> Command {
 }
 
 /// Serves the component file `wasm`, building in `dir`.
+fn serve_component(wasm: &Path, dir: &Path, extra: &[&str]) -> Server {
+    serve_component_env(wasm, dir, extra, &[])
+}
+
 #[allow(
     clippy::panic,
     reason = "a test helper: a server that does not start fails the test"
 )]
-fn serve_component(wasm: &Path, dir: &Path, extra: &[&str]) -> Server {
+fn serve_component_env(wasm: &Path, dir: &Path, extra: &[&str], env: &[(&str, &Path)]) -> Server {
     // `cargo run` and the example both `exec` the next program on unix: the child is the server
     let stderr = dir.join("stderr.log");
     let mut cmd = serve_command(wasm, dir, extra);
+    cmd.envs(env.iter().copied());
     cmd.stdout(Stdio::piped())
         .stderr(std::fs::File::create(&stderr).unwrap());
     let mut child = cmd.spawn().unwrap();
@@ -438,4 +443,48 @@ fn a_real_toolchain_http_handler_answers_with_its_header_body_and_trailer() {
     assert!(body.contains("hello from rust, path=/foo?x=1"), "{body}");
     // the trailer follows the last chunk
     assert!(body.contains("0\r\nx-trailer: done\r\n\r\n"), "{body}");
+}
+
+/// `$WASM2RS_PROFILE_OUT` builds the served program with `profile_funcs`; a server ends on a
+/// signal, which runs no `atexit` handler, so SIGINT/SIGTERM writes the `--hot-funcs` list of
+/// what the requests ran, once, and ends the process (128 + the signal number).
+#[cfg(unix)]
+#[test]
+fn a_signal_writes_the_profile_of_the_requests_and_ends_the_server() {
+    for (signal, name, code) in [("TERM", "term", 143), ("INT", "int", 130)] {
+        let dir = work_dir(&format!("profile-{name}"));
+        let wasm = dir.join("component.wasm");
+        std::fs::write(&wasm, proxy_component(&guest(&echo_handle("")))).unwrap();
+        let profile = dir.join("hot.txt");
+        let mut server =
+            serve_component_env(&wasm, &dir, &[], &[("WASM2RS_PROFILE_OUT", &profile)]);
+        let (status, _, _) = parse(&exchange(&server, post("/p", "x").as_bytes()));
+        assert_eq!(status, 202);
+        assert!(!profile.exists(), "nothing is written before the signal");
+
+        let sent = Command::new("kill")
+            .arg(format!("-{signal}"))
+            .arg(server.child.id().to_string())
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let exit = server.child.wait().unwrap();
+        assert_eq!(
+            exit.code(),
+            Some(code),
+            "{}",
+            std::fs::read_to_string(&server.stderr).unwrap_or_default()
+        );
+
+        let text = std::fs::read_to_string(&profile).expect("the profile is written on the signal");
+        let ran: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert!(!ran.is_empty(), "{text}");
+        assert!(
+            ran.iter().all(|l| l
+                .split_whitespace()
+                .next()
+                .is_some_and(|n| n.parse::<u32>().is_ok())),
+            "{text}"
+        );
+    }
 }

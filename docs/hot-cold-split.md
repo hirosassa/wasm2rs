@@ -112,7 +112,11 @@ time with and without it at `opt-level` 1 and 3 (0.86 s and 0.75 s, within noise
   writes the list when the process ends, however it ends (`proc_exit`, a trap's exit code 134,
   the end of `main`):
   `WASM2RS_PROFILE_OUT=hot.txt cargo run --release --example wasip2_run -- app.wasm`.
-  `wasip2_serve` does not have it yet.
+- With `wasip2_serve`, set `WASM2RS_PROFILE_OUT=<file>` too. A server ends on a signal, which
+  runs no `atexit` handler, so **SIGINT/SIGTERM writes the list once and exits 128 + the signal**
+  (Ctrl-C, `kill`). It covers every request served up to then (the profile is process-wide and
+  accumulates; there is no per-request dump). Unix only. Send the workload's requests, then
+  stop the server: `WASM2RS_PROFILE_OUT=hot.txt cargo run --release --example wasip2_serve -- app.wasm`.
 - In your own program, call `wasm2rs_profile_hot_funcs()` where the workload is done. A guest
   that ends through `std::process::exit` (the generated `wasi_proc_exit`, and a host's
   `wasi:cli/exit`) never returns to your code: register the dump with C's `atexit` (see
