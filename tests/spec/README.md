@@ -26,7 +26,8 @@ Also vendored (C9): `float_exprs`, `float_literals`, `float_memory`, `int_exprs`
 `unreached-invalid` and the function-references files `call_ref`, `return_call_ref`, `br_on_null`,
 `br_on_non_null`.
 
-Not vendored yet: `memory_grow64`, `type`, `token` and `linking` (nothing would run: only
+Not vendored yet: `type`, `token`, `annotations`, `id`, `obsolete-keywords`, `utf8-invalid-encoding`,
+`memory64-imports`, `i32x4_relaxed_trunc` and `linking` (nothing would run: only
 `assert_malformed`/`assert_unlinkable`/`register`), `names` (the `wast` parser's confusing-unicode lint
 rejects it), `tag` (the stack-switching proposal allows tag results, so its `assert_invalid`
 "non-empty tag result type" is intentionally accepted), and the `gc` and threads files.
@@ -45,3 +46,19 @@ result is a `u128` of the vector's little-endian bytes; a float result is checke
 (including the NaN patterns). The skipped directives are text-format `assert_malformed` (rejected by
 the `wast` parser itself, see above). The integer files are replayed a second time with
 `--simd-intrinsics` (`simd_intrinsics_spec_*`): the float helpers have no NEON/SSE2 path.
+
+## Also vendored (stage 2)
+
+`memory_grow64`, `load64`, `endianness64`, `float_memory64`, `binary_leb128_64`, `binary0`, `table64`,
+`table-sub`, `table_copy_mixed`, `ref`, the `utf8-import-*`/`utf8-custom-section-id` files and the relaxed
+SIMD files (`relaxed_*`, `i8x16_relaxed_swizzle`, `i16x8_relaxed_q15mulr_s`). Relaxed-SIMD results that the
+spec allows to vary (`either`) are reported as skipped; only the deterministic ones run.
+
+Deliberately not vendored (each would execute nothing, or cannot pass for a stated reason):
+- `annotations`, `id`, `obsolete-keywords`, `token`, `type`, `utf8-invalid-encoding`,
+  `memory64-imports`, `i32x4_relaxed_trunc`: only text-format `assert_malformed`/`assert_unlinkable`,
+  imports or `register`, so no assertion is replayable.
+- `names`: the `wast` parser's confusing-unicode lint rejects the file.
+- `tag`: see above (the stack-switching proposal allows tag results).
+- `skip-stack-guard-page`: it probes an engine's guard page. The leaf function has 1056 `i64` locals,
+  so its unoptimized native frame alone overflows the thread stack before `--call-depth-limit` can matter.
