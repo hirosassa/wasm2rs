@@ -98,6 +98,8 @@ pub(crate) struct ModuleIr<'a> {
     pub(crate) global_funcs: Vec<u32>,
     /// How many of `memories` (0 or 1) are imports, which lead the index space.
     pub(crate) memory_imports: usize,
+    /// How many of `tags` are imports (they come first).
+    pub(crate) tag_imports: usize,
     /// The initializer expression of each defined global, so the linker can render it
     /// again after renumbering. Empty in a linked module.
     pub(crate) global_inits: Vec<wasmparser::ConstExpr<'a>>,
@@ -319,6 +321,7 @@ struct ModuleBuilder<'a, 'o> {
     func_names: BTreeMap<u32, String>,
     global_funcs: Vec<u32>,
     memory_imports: usize,
+    tag_imports: usize,
     global_inits: Vec<wasmparser::ConstExpr<'a>>,
 }
 
@@ -348,6 +351,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             func_names: BTreeMap::new(),
             global_funcs: Vec::new(),
             memory_imports: 0,
+            tag_imports: 0,
             global_inits: Vec::new(),
         }
     }
@@ -516,6 +520,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
         }
         // Imports lead the memory index space, so what exists now is all imported.
         self.memory_imports = self.memories.len();
+        self.tag_imports = self.tags.len();
         Ok(())
     }
 
@@ -874,6 +879,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             func_names: self.func_names,
             global_funcs: self.global_funcs,
             memory_imports: self.memory_imports,
+            tag_imports: self.tag_imports,
             global_inits: self.global_inits,
             global_ints: self.global_ints,
         })

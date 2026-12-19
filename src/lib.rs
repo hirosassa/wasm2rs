@@ -746,6 +746,48 @@ pub fn cargo_manifest(package_name: &str) -> String {
     )
 }
 
+/// One core module of [`transpile_linked_modules`]: its binary, what provides each of its imports
+/// and which of its function exports the linked module keeps (`(its name, the linked name)`).
+/// Not a stable API: it exists so the spec harness can replay `.wast` files that share tables
+/// and exception tags between modules (see `tests/spec/README.md`).
+#[doc(hidden)]
+pub struct LinkedModule<'a> {
+    pub wasm: &'a [u8],
+    pub sources: link::ImportSources,
+    pub carried: Vec<(String, String)>,
+}
+
+#[doc(hidden)]
+pub use link::{ImportSources as LinkImportSources, Source as LinkSource};
+
+/// Link core modules (the first is the main one, see `link.rs`) into one and transpile it.
+/// Returns the Rust source and the function exports of the linked module (the main module's and
+/// the carried ones) with their function indices. Not a stable API, see [`LinkedModule`].
+#[doc(hidden)]
+pub fn transpile_linked_modules(
+    modules: &[LinkedModule<'_>],
+    opts: &TranspileOptions,
+) -> Result<(String, Vec<(String, u32)>), TranspileError> {
+    let modules = modules
+        .iter()
+        .map(|m| {
+            Ok(link::LinkModule {
+                ir: parse::parse_module(m.wasm, opts)?,
+                sources: m.sources.clone(),
+                carried: m.carried.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, TranspileError>>()?;
+    let rewritten = link::rewrite_bodies(&modules)?;
+    let ir = link::link(modules, &rewritten)?;
+    let exports = ir
+        .exports
+        .iter()
+        .map(|e| (e.name.clone(), e.func_index))
+        .collect();
+    Ok((transpile_ir_with_host_imports(ir, opts)?.0, exports))
+}
+
 /// Refuse a WebAssembly component: only core modules are transpiled. Without this
 /// the parser would descend into a component's nested modules and emit code for
 /// one of them as if it were the whole program.

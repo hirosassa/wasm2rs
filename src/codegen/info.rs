@@ -224,6 +224,7 @@ pub(crate) struct ImportedGlobalInfo {
 /// Exception tags carry parameters but no results; a stack-switching control
 /// tag also carries results — the values a `resume` injects when it resumes a
 /// continuation suspended on that tag.
+#[derive(Clone)]
 pub(crate) struct TagInfo {
     pub params: Vec<ValType>,
     pub results: Vec<ValType>,

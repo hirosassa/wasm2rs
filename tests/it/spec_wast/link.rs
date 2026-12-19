@@ -38,7 +38,11 @@ pub(super) enum Export {
         memory64: bool,
         maximum: Option<u64>,
     },
-    /// A table, a tag or a further memory: not bridged.
+    /// An exported table, only shared by linking the modules into one (see `linked`).
+    Table { index: u32 },
+    /// An exported exception tag, likewise.
+    Tag { index: u32 },
+    /// A further memory: not bridged.
     Other,
 }
 
@@ -156,6 +160,8 @@ pub(super) fn module_info(wasm: &[u8]) -> ModuleInfo {
                                 maximum,
                             }
                         }
+                        ExternalKind::Table => Export::Table { index },
+                        ExternalKind::Tag => Export::Tag { index },
                         _ => Export::Other,
                     };
                     exports.insert(export.name.to_string(), value);
