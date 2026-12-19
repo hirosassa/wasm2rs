@@ -60,10 +60,23 @@ initializing its segments (no vendored file has one yet: the unit tests cover it
 - a table shared between modules (#556): a slot holds an index into the *owning* module's functions, so another
   module's `call_indirect` or `elem` on it has no meaning (needs a transpiler change, not a harness one);
 - a tag import, and a function imported from a module that defines tags: `Wasm2RsException` is a type of each
-  generated module, so an exception thrown by another module is not one to the importer;
+  generated module, so an exception thrown by another module is not one to the importer. These are replayed by
+  *linking* (below), so only a module that also needs the host (`spectest` imports) is skipped;
 - a re-exported function or global (an import the exporter did not define), a reference-typed global import, a shared or multi-memory import, a function whose type differs only by GC subtyping;
 
 Vendored for this: `linking`, `imports2`, `imports4`.
+
+### Linked replay (tags)
+
+A module that imports an exception tag, or a function of a module that defines tags, cannot be bridged
+between two instances. The harness instead links it with every module it imports from (`src/link.rs`, through
+the hidden `wasm2rs::transpile_linked_modules`) into one instance: one function and tag space, so a
+`catch` sees what another module threw. The providers are instantiated again inside the linked
+instance and later calls on them (and on every module that imports from them) run on it; earlier
+assertions ran on the provider's own instance, so state they changed is not carried over. This is link
+semantics, not instance semantics: a module instantiated twice, or a start function that traps after
+a provider's side effects, cannot be expressed this way. A linked module cannot import from the host,
+and `get` of a global of a linked module is skipped.
 
 ## SIMD (`simd_*`)
 

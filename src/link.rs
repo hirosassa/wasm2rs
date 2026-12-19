@@ -498,6 +498,7 @@ fn allowed_proposal(proposal: &str) -> bool {
             | "reference_types"
             | "saturating_float_to_int"
             | "exceptions"
+            | "tail_call"
     )
 }
 
@@ -1058,11 +1059,7 @@ fn merge_memories(ir: &mut ModuleIr<'_>, appended: &[(usize, ModuleIr<'_>)]) {
 
 fn merge_tags(ir: &mut ModuleIr<'_>, appended: &[(usize, ModuleIr<'_>)]) {
     for (_, a) in appended {
-        ir.tags
-            .extend(a.tags.iter().skip(a.tag_imports).map(|t| codegen::TagInfo {
-                params: t.params.clone(),
-                results: t.results.clone(),
-            }));
+        ir.tags.extend(a.tags.iter().skip(a.tag_imports).cloned());
     }
 }
 

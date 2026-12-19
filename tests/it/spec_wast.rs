@@ -16,6 +16,7 @@ use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, Wast
 use crate::common;
 
 mod link;
+mod linked;
 use link::{Export, ImportCursor, Links};
 
 /// What a `.wast` run did: how many assertions were executed and which
@@ -68,6 +69,16 @@ struct Group {
     /// Groups whose exports this module imports: their state is shared, so a skipped call
     /// on one of them taints this module too.
     imports_from: Vec<usize>,
+    /// The groups (by import module name) that provided this module's imports when it was
+    /// defined; a link of this module takes them along (see `linked`).
+    providers: HashMap<String, usize>,
+    /// The modules linked into this group's instance, in order (a carrier group only).
+    members: Vec<linked::Member>,
+    /// The generated code of a carrier group, in place of transpiling `wasm`.
+    linked_code: Option<String>,
+    /// A module of a carrier group: its calls run on the carrier's instance, as member
+    /// `.1`, and `funcs` already holds the linked function indices.
+    alias_of: Option<(usize, usize)>,
 }
 
 /// Emitted at the top of every generated `main`: runs `f`, asserts that it traps
@@ -844,6 +855,7 @@ fn start_group_inner(
     };
     let info = link::module_info(&wasm);
     let imports_from: Vec<usize> = links.exporters.keys().copied().collect();
+    let providers = linked::providers_of(&wasm, registry);
     let bridges = std::mem::take(&mut links.bridges);
     for (exporter, name, code) in bridges {
         if let Some(group) = groups.get_mut(exporter) {
@@ -872,7 +884,83 @@ fn start_group_inner(
             .iter()
             .any(|&e| groups.get(e).is_some_and(|g| g.tainted)),
         imports_from,
+        providers,
+        members: Vec::new(),
+        linked_code: None,
+        alias_of: None,
     })
+}
+
+/// [`linked::start_linked`], tainting what the module imports from when it fails (like
+/// [`start_group`]). The carrier is pushed by the caller at the index it was built for.
+fn start_linked_group(
+    wasm: Vec<u8>,
+    module: &str,
+    registry: &HashMap<String, usize>,
+    groups: &mut [Group],
+) -> Result<(Group, Vec<linked::Alias>), String> {
+    let imports = imported_modules(&wasm);
+    let result = linked::start_linked(wasm, module, groups.len(), registry, groups);
+    match result {
+        Ok(linked) => {
+            let tainted = imports
+                .iter()
+                .filter_map(|name| registry.get(name))
+                .any(|&g| groups.get(g).is_some_and(|g| g.tainted));
+            let mut carrier = linked.carrier;
+            carrier.tainted = tainted;
+            let aliases = linked
+                .aliases
+                .into_iter()
+                .map(|(old, mut alias)| {
+                    alias.tainted = tainted;
+                    (old, alias)
+                })
+                .collect();
+            Ok((carrier, aliases))
+        }
+        Err(why) => {
+            for exporter in imports.iter().filter_map(|name| registry.get(name)) {
+                taint(groups, *exporter);
+            }
+            Err(why)
+        }
+    }
+}
+
+/// Add the alias group of each module of a freshly pushed carrier (the last group), and make
+/// every name that stood for a module that is now part of it mean its alias. Returns the alias
+/// of the module that was defined (the last one).
+fn install_aliases(
+    aliases: Vec<linked::Alias>,
+    groups: &mut Vec<Group>,
+    ids: &mut HashMap<String, usize>,
+    registry: &mut HashMap<String, usize>,
+) -> usize {
+    let first = groups.len();
+    let all: Vec<usize> = (first..first + aliases.len()).collect();
+    let mut remap: HashMap<usize, usize> = HashMap::new();
+    for (k, (old, mut alias)) in aliases.into_iter().enumerate() {
+        // Modules that share the instance share what a skipped call may have changed.
+        alias.imports_from = all.iter().copied().filter(|&a| a != first + k).collect();
+        if let Some(old) = old {
+            remap.insert(old, first + k);
+        }
+        groups.push(alias);
+    }
+    for g in groups.iter_mut() {
+        for provider in g.providers.values_mut() {
+            if let Some(&alias) = remap.get(provider) {
+                *provider = alias;
+            }
+        }
+    }
+    for index in ids.values_mut().chain(registry.values_mut()) {
+        if let Some(&alias) = remap.get(index) {
+            *index = alias;
+        }
+    }
+    first + all.len() - 1
 }
 
 /// Assert `transpile` rejects `module` (`what` is "invalid" or "malformed").
@@ -1004,17 +1092,27 @@ fn run_wast(name: &str, src: &str) -> Report {
             WastDirective::Module(module) => {
                 let id = module.name().map(|id| id.name().to_string());
                 let module_name = format!("g{}", groups.len());
-                match encode_module(module)
-                    .and_then(|wasm| start_group(wasm, &module_name, &registry, &mut groups))
-                {
-                    Ok(mut group) => {
+                match encode_module(module).and_then(|wasm| {
+                    if linked::needs_link(&wasm, &registry, &groups) {
+                        start_linked_group(wasm, &module_name, &registry, &mut groups)
+                    } else {
+                        start_group(wasm, &module_name, &registry, &mut groups)
+                            .map(|group| (group, Vec::new()))
+                    }
+                }) {
+                    Ok((mut group, aliases)) => {
                         group.location = ctx.clone();
                         steps.push(Step::Construct(groups.len()));
-                        current = Some(groups.len());
-                        if let Some(id) = id {
-                            ids.insert(id, groups.len());
-                        }
+                        let mut defined = groups.len();
                         groups.push(group);
+                        if !aliases.is_empty() {
+                            defined =
+                                install_aliases(aliases, &mut groups, &mut ids, &mut registry);
+                        }
+                        current = Some(defined);
+                        if let Some(id) = id {
+                            ids.insert(id, defined);
+                        }
                     }
                     Err(why) => {
                         current = None;
@@ -1222,14 +1320,15 @@ fn run_wast(name: &str, src: &str) -> Report {
 /// stack at opt-level 0.
 const SPEC_CALL_DEPTH_LIMIT: u32 = 2_000;
 
+fn spec_options() -> wasm2rs::TranspileOptions {
+    wasm2rs::TranspileOptions::default()
+        .with_call_depth_limit(Some(SPEC_CALL_DEPTH_LIMIT))
+        .with_typed_traps(TYPED_TRAPS.get())
+        .with_simd_intrinsics(SIMD_INTRINSICS.get())
+}
+
 fn transpile_module(wasm: &[u8]) -> Result<String, wasm2rs::TranspileError> {
-    wasm2rs::transpile_with_options(
-        wasm,
-        &wasm2rs::TranspileOptions::default()
-            .with_call_depth_limit(Some(SPEC_CALL_DEPTH_LIMIT))
-            .with_typed_traps(TYPED_TRAPS.get())
-            .with_simd_intrinsics(SIMD_INTRINSICS.get()),
-    )
+    wasm2rs::transpile_with_options(wasm, &spec_options())
 }
 
 /// `<file>:<line>` of a directive, embedded in assertion messages so a failing
@@ -1276,7 +1375,12 @@ fn run_groups(name: &str, groups: &[Group], steps: &[Step]) {
                 }
             }
             Step::Code(g, code) => {
-                let Some(group) = groups.get(*g) else {
+                // A module of a linked group runs on the carrier's instance.
+                let g = groups
+                    .get(*g)
+                    .and_then(|a| a.alias_of)
+                    .map_or(*g, |(c, _)| c);
+                let Some(group) = groups.get(g) else {
                     continue;
                 };
                 let (param, arg) = if group.stateful {
@@ -1287,7 +1391,7 @@ fn run_groups(name: &str, groups: &[Group], steps: &[Step]) {
                 } else {
                     (String::new(), String::new())
                 };
-                if let Some(seg) = segments.get_mut(*g) {
+                if let Some(seg) = segments.get_mut(g) {
                     seg.push_str(&format!("pub fn seg{k}({param}) {{\n{code}}}\n"));
                 }
                 main.push_str(&format!("g{g}::seg{k}({arg});\n"));
@@ -1297,7 +1401,13 @@ fn run_groups(name: &str, groups: &[Group], steps: &[Step]) {
     main.push_str("}\n");
     let mut program = String::new();
     for (g, (group, segs)) in groups.iter().zip(&segments).enumerate() {
-        let generated = transpile_module(&group.wasm).expect("transpile module");
+        if group.alias_of.is_some() {
+            continue;
+        }
+        let generated = group
+            .linked_code
+            .clone()
+            .unwrap_or_else(|| transpile_module(&group.wasm).expect("transpile module"));
         let bridges: String = group.bridges.values().map(|b| format!("{b}\n")).collect();
         program.push_str(&format!(
             "#[allow(dead_code, unused_mut, unused_variables)]\nmod g{g} {{\n{generated}\n{}{bridges}{segs}}}\n",
@@ -1460,6 +1570,64 @@ fn a_global_initialised_from_an_imported_global_can_place_a_segment() {
     );
     assert_eq!(report.executed, 3);
     assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+fn an_exception_tag_is_shared_by_linking_the_modules_into_one_instance() {
+    let report = run_wast(
+        "spec_link_tags",
+        r#"
+(module $A
+  (tag $e (export "e") (param i32))
+  (global $n (mut i32) (i32.const 0))
+  (func (export "throw") (param i32) (throw $e (local.get 0)))
+  (func (export "bump") (result i32)
+    (global.set $n (i32.add (global.get $n) (i32.const 1)))
+    (global.get $n)))
+(register "A" $A)
+(module $B
+  (import "A" "e" (tag $e (param i32)))
+  (import "A" "throw" (func $throw (param i32)))
+  (import "A" "bump" (func $bump (result i32)))
+  (func (export "catch") (result i32)
+    (block (result i32)
+      (try_table (catch $e 0) (call $throw (i32.const 7)))
+      (i32.const 0)))
+  (func (export "bump") (result i32) (call $bump)))
+(assert_return (invoke "catch") (i32.const 7))
+(assert_exception (invoke $A "throw" (i32.const 1)))
+(assert_return (invoke $A "bump") (i32.const 1))
+(assert_return (invoke "bump") (i32.const 2))
+(assert_return (invoke $A "bump") (i32.const 3))
+"#,
+    );
+    assert_eq!(report.executed, 5);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+fn a_linked_module_that_needs_the_host_is_skipped_with_its_reason() {
+    let report = run_wast(
+        "spec_link_tags_host",
+        r#"
+(module $A (tag $e (export "e")) (func (export "f") (throw $e)))
+(register "A" $A)
+(module
+  (import "A" "e" (tag))
+  (import "spectest" "print_i32" (func (param i32)))
+  (func (export "g") (result i32) (i32.const 1)))
+(assert_return (invoke "g") (i32.const 1))
+"#,
+    );
+    assert_eq!(report.executed, 0);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.contains("cannot reach the host")),
+        "{:?}",
+        report.skipped
+    );
 }
 
 #[test]

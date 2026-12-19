@@ -761,12 +761,13 @@ pub struct LinkedModule<'a> {
 pub use link::{ImportSources as LinkImportSources, Source as LinkSource};
 
 /// Link core modules (the first is the main one, see `link.rs`) into one and transpile it.
-/// Not a stable API, see [`LinkedModule`].
+/// Returns the Rust source and the function exports of the linked module (the main module's and
+/// the carried ones) with their function indices. Not a stable API, see [`LinkedModule`].
 #[doc(hidden)]
 pub fn transpile_linked_modules(
     modules: &[LinkedModule<'_>],
     opts: &TranspileOptions,
-) -> Result<String, TranspileError> {
+) -> Result<(String, Vec<(String, u32)>), TranspileError> {
     let modules = modules
         .iter()
         .map(|m| {
@@ -779,7 +780,12 @@ pub fn transpile_linked_modules(
         .collect::<Result<Vec<_>, TranspileError>>()?;
     let rewritten = link::rewrite_bodies(&modules)?;
     let ir = link::link(modules, &rewritten)?;
-    Ok(transpile_ir_with_host_imports(ir, opts)?.0)
+    let exports = ir
+        .exports
+        .iter()
+        .map(|e| (e.name.clone(), e.func_index))
+        .collect();
+    Ok((transpile_ir_with_host_imports(ir, opts)?.0, exports))
 }
 
 /// Refuse a WebAssembly component: only core modules are transpiled. Without this

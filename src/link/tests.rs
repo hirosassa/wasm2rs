@@ -618,8 +618,8 @@ fn a_single_appended_start_is_the_merged_start() {
 fn an_operator_outside_the_supported_subset_is_named() {
     let main = r#"(module (func (export "f")))"#;
     let simd = r#"(module (func (result v128) i32.const 1 i32x4.splat))"#;
-    let tail = r#"(module (func $f return_call $f))"#;
-    for (extra, name) in [(simd, "i32x4_splat"), (tail, "return_call")] {
+    let atomic = r#"(module (memory 1 1 shared) (func (result i32) i32.const 0 i32.atomic.load))"#;
+    for (extra, name) in [(simd, "i32x4_splat"), (atomic, "i32_atomic_load")] {
         let what = link_error(
             &[wasm(main), wasm(extra)],
             vec![ImportSources::default(), ImportSources::default()],
@@ -889,9 +889,9 @@ fn a_link_rejection_carries_no_location() {
     // The linker rewrites the appended bodies, so a rejection there has no offset in any input
     // file to point at, and it is raised outside the per-function codegen that adds the index.
     let main = r#"(module (func (export "f")))"#;
-    let tail = r#"(module (func $f return_call $f))"#;
+    let simd = r#"(module (func (result v128) i32.const 1 i32x4.splat))"#;
     let location = link_error_location(
-        &[wasm(main), wasm(tail)],
+        &[wasm(main), wasm(simd)],
         vec![ImportSources::default(), ImportSources::default()],
     );
     assert_eq!(location, (None, None));
