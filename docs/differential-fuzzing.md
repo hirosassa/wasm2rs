@@ -19,7 +19,9 @@ bulk memory, reference types, sign-extension and saturating conversions; no
 imports, no SIMD/threads/exceptions/GC/memory64/tail calls. Every exported function
 with numeric parameters and results is called twice with fixed arguments, then
 memory 0 is hashed. Each side prints one line per call (`ok` plus the values, or
-`trap`), `init-trap` if instantiation fails, and the memory hash. NaNs print as
+`trap KIND`: `unreachable`, `div-zero`, `int-overflow`, `invalid-conv`, `memory-oob` (also a misaligned atomic access: wasmtime and the spec order its alignment and bounds checks differently), `table-trap` (out-of-range table access, null or mistyped `call_indirect` target; wasmtime and wasm2rs classify an out-of-range index differently),
+`null-ref`, `cast-failure` or `other`; wasmtime's `Trap` and wasm2rs's typed `Wasm2RsTrap` payload map to the same
+kind, so two engines trapping for different reasons mismatch), `init-trap` if instantiation fails, and the memory hash. NaNs print as
 `nan` (payloads are not deterministic across implementations).
 
 wasmtime runs with fuel; a module that exhausts it or overflows the stack is

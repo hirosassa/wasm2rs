@@ -235,8 +235,13 @@ pub fn run_wasmtime(
                     Some(Trap::OutOfFuel | Trap::StackOverflow) => {
                         return Err(format!("call {}: {e}", ex.name));
                     }
-                    _ => {
-                        let _ = writeln!(out, "{round}.{} trap", ex.index);
+                    trap => {
+                        let _ = writeln!(
+                            out,
+                            "{round}.{} trap {}",
+                            ex.index,
+                            wasmtime_kind(trap.copied())
+                        );
                     }
                 },
             }
@@ -265,6 +270,59 @@ pub fn run_wasmtime(
     Ok(out)
 }
 
+/// Trap kinds as the report spells them, paired with the `Wasm2RsTrap` variant that
+/// raises each (typed traps are on by default). A trap that reaches neither side of a
+/// pair is `other` — which also exposes an untyped Rust panic standing in for a trap.
+///
+/// Table traps share `table-trap`: an out-of-range `call_indirect` index is "undefined
+/// element" to wasmtime but a type mismatch to wasm2rs, and both are a trap.
+///
+/// A misaligned atomic access shares `memory-oob`: when it is also out of bounds the spec
+/// checks alignment first (wasm2rs) while wasmtime reports the bounds, and both are a trap.
+const KINDS: [(&str, &str); 10] = [
+    ("Unreachable", "unreachable"),
+    ("IndirectCallTypeMismatch", "table-trap"),
+    ("InvalidConversionToInteger", "invalid-conv"),
+    ("IntegerOverflow", "int-overflow"),
+    ("IntegerDivideByZero", "div-zero"),
+    ("OutOfBoundsMemoryAccess", "memory-oob"),
+    ("OutOfBoundsTableAccess", "table-trap"),
+    ("UnalignedAtomicAccess", "memory-oob"),
+    ("NullReference", "null-ref"),
+    ("CastFailure", "cast-failure"),
+];
+
+/// The report kind of a wasmtime trap (`None`: the error was not a `Trap`).
+fn wasmtime_kind(trap: Option<wasmtime::Trap>) -> &'static str {
+    use wasmtime::Trap;
+    match trap {
+        Some(Trap::UnreachableCodeReached) => "unreachable",
+        Some(Trap::IndirectCallToNull | Trap::BadSignature | Trap::TableOutOfBounds) => "table-trap",
+        Some(Trap::BadConversionToInteger) => "invalid-conv",
+        Some(Trap::IntegerOverflow) => "int-overflow",
+        Some(Trap::IntegerDivisionByZero) => "div-zero",
+        Some(Trap::MemoryOutOfBounds) => "memory-oob",
+        Some(Trap::HeapMisaligned) => "memory-oob",
+        Some(Trap::NullReference) => "null-ref",
+        Some(Trap::CastFailure) => "cast-failure",
+        _ => "other",
+    }
+}
+
+/// Rust source of the `kind` expression naming a `catch_unwind` payload `p`.
+fn rust_kind_expr(generated: &str) -> String {
+    if !generated.contains("pub enum Wasm2RsTrap") {
+        return "\"other\"".to_string();
+    }
+    // The enum holds only the variants the helpers raise, so a missing one is skipped.
+    let arms: String = KINDS
+        .iter()
+        .filter(|(variant, _)| generated.contains(&format!("    {variant},")))
+        .map(|(variant, kind)| format!("Some(Wasm2RsTrap::{variant}) => \"{kind}\", "))
+        .collect();
+    format!("match p.downcast_ref::<Wasm2RsTrap>() {{ {arms}_ => \"other\" }}")
+}
+
 fn fnv(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
@@ -277,6 +335,7 @@ fn fnv(bytes: &[u8]) -> String {
 /// [`run_wasmtime`].
 pub fn rust_program(generated: &str, exports: &[Export], has_memory: bool) -> String {
     let stateful = generated.contains("pub struct Instance");
+    let kind = rust_kind_expr(generated);
     let mut body = String::new();
     for round in 0..ROUNDS {
         for (c, ex) in exports.iter().enumerate() {
@@ -324,7 +383,7 @@ pub fn rust_program(generated: &str, exports: &[Export], has_memory: bool) -> St
                 body,
                 "    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {call})) {{\n        \
                  Ok({pat}) => println!(\"{round}.{} ok {{}}\", [{}].iter().map(|s: &String| s.as_str()).collect::<Vec<&str>>().join(\" \")),\n        \
-                 Err(_) => println!(\"{round}.{} trap\"),\n    }}",
+                 Err(p) => println!(\"{round}.{} trap {{}}\", {kind}),\n    }}",
                 ex.index,
                 shown.join(", "),
                 ex.index
@@ -619,6 +678,30 @@ mod tests {
 
     fn check(name: &str, wat: &str) -> Verdict {
         differential(&wat::parse_str(wat).unwrap(), &scratch(name))
+    }
+
+    const TRAPS: &str = r#"(module (memory (export "m") 1)
+        (func (export "div") (param i32) (result i32) i32.const 1 local.get 0 i32.div_u)
+        (func (export "oob") (result i32) i32.const 65536 i32.load)
+        (func (export "order") (param i32) (result i32)
+            i32.const 65536 i32.load i32.const 1 local.get 0 i32.div_u i32.add))"#;
+
+    #[test]
+    fn a_trap_is_reported_with_its_kind_on_both_sides() {
+        let wasm = wat::parse_str(TRAPS).unwrap();
+        let (exports, memory, _) = inspect(&wasm).unwrap();
+        let report = run_wasmtime(&wasm, &exports, memory.as_deref()).unwrap();
+        assert!(report.contains(" trap div-zero\n"), "{report}");
+        assert!(report.contains(" trap memory-oob\n"), "{report}");
+        assert_eq!(check("kinds", TRAPS), Verdict::Match);
+    }
+
+    #[test]
+    fn two_different_trap_kinds_do_not_compare_equal() {
+        assert!(matches!(
+            compare("0.0 trap memory-oob\n", "0.0 trap div-zero\n"),
+            Verdict::Mismatch { .. }
+        ));
     }
 
     /// Count a generated module's memories, tables and 64-bit memories.
