@@ -305,27 +305,28 @@ impl<'a> super::FuncGen<'a> {
             self.join_call_args(args)?
         };
 
+        // Read the entry into a local first: for an imported table `table()`
+        // borrows the whole instance (the host), and passing the entry straight
+        // into the dispatch call would keep that borrow live across the `&mut
+        // self` method call. Copying out the `u32` releases it. An out-of-bounds
+        // index traps on this slice access.
+        let index_expr = self.table_index_expr(table_index, &index.code);
+        let read = self.table_place(&format!("self.{table_get}()"), &index_expr, false);
         // No local function has the requested type. Without a host, every entry
         // mismatches, so the call always traps and control cannot continue past
-        // it. With a host, a table entry may still be an external handle the
-        // host resolves, so fall through to the shared dispatch method (which
-        // has only the null/external/catch-all arms).
+        // it. The index is still range-checked first: an out-of-range index is
+        // "undefined element", not a type mismatch. With a host, a table entry may
+        // still be an external handle the host resolves, so fall through to the
+        // shared dispatch method (which has only the null/external/catch-all arms).
         if !has_targets && !self.ctx.has_imports {
+            self.line(format!("let _: u32 = {read};"));
             self.used_rt.insert(Rt::TrapIndirectTypeMismatch);
             self.term("trap_indirect_type_mismatch();".to_string());
             self.reachable = false;
             self.dead_nesting = 0;
             return Ok(());
         }
-
-        // Read the entry into a local first: for an imported table `table()`
-        // borrows the whole instance (the host), and passing the entry straight
-        // into the dispatch call would keep that borrow live across the `&mut
-        // self` method call. Copying out the `u32` releases it. An out-of-bounds
-        // index traps on this slice access.
         let entry = self.fresh_temp();
-        let index_expr = self.table_index_expr(table_index, &index.code);
-        let read = self.table_place(&format!("self.{table_get}()"), &index_expr, false);
         self.line(format!("let {entry} = {read};"));
         self.dispatch_sigs.insert(type_index);
         if use_tc {
