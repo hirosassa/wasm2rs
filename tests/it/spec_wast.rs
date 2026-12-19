@@ -79,6 +79,10 @@ struct Group {
     /// A module of a carrier group: its calls run on the carrier's instance, as member
     /// `.1`, and `funcs` already holds the linked function indices.
     alias_of: Option<(usize, usize)>,
+    /// The exports whose call may change state (see `linked::mutating_exports`).
+    mutating: std::collections::HashSet<String>,
+    /// A call that may have changed state ran on this module's instance.
+    dirty: bool,
 }
 
 /// Emitted at the top of every generated `main`: runs `f`, asserts that it traps
@@ -419,15 +423,15 @@ impl HasBits for wast::token::F64 {
 
 /// Rust expression invoking `invoke` on the current module.
 fn call_expr(group: &Group, invoke: &WastInvoke<'_>) -> Result<String, String> {
-    let index = group
-        .funcs
-        .get(invoke.name)
-        .ok_or_else(|| format!("no exported function {:?}", invoke.name))?;
     let args = invoke
         .args
         .iter()
         .map(arg_expr)
         .collect::<Result<Vec<_>, _>>()?;
+    let index = group
+        .funcs
+        .get(invoke.name)
+        .ok_or_else(|| format!("no exported function {:?}", invoke.name))?;
     // A re-exported import is not a method of the instance: call it on the host.
     if *index < group.func_imports {
         return Ok(format!("inst.imports.import{index}({})", args.join(", ")));
@@ -856,6 +860,12 @@ fn start_group_inner(
     let info = link::module_info(&wasm);
     let imports_from: Vec<usize> = links.exporters.keys().copied().collect();
     let providers = linked::providers_of(&wasm, registry);
+    let mutating = linked::mutating_exports(&wasm, true, |module, name| {
+        providers
+            .get(module)
+            .and_then(|&g| groups.get(g))
+            .is_some_and(|g| g.mutating.contains(name))
+    });
     let bridges = std::mem::take(&mut links.bridges);
     for (exporter, name, code) in bridges {
         if let Some(group) = groups.get_mut(exporter) {
@@ -888,6 +898,8 @@ fn start_group_inner(
         members: Vec::new(),
         linked_code: None,
         alias_of: None,
+        mutating,
+        dirty: false,
     })
 }
 
@@ -928,6 +940,49 @@ fn start_linked_group(
     }
 }
 
+/// The call a directive makes on a module.
+fn invoked<'a>(directive: &'a WastDirective<'_>) -> Option<&'a WastInvoke<'a>> {
+    match directive {
+        WastDirective::Invoke(invoke)
+        | WastDirective::AssertReturn {
+            exec: WastExecute::Invoke(invoke),
+            ..
+        } => Some(invoke),
+        WastDirective::AssertTrap {
+            exec: WastExecute::Invoke(invoke),
+            ..
+        }
+        | WastDirective::AssertException {
+            exec: WastExecute::Invoke(invoke),
+            ..
+        }
+        | WastDirective::AssertExhaustion { call: invoke, .. } => Some(invoke),
+        _ => None,
+    }
+}
+
+/// Record that a call of `name` ran on `group`: if it may change state, the modules sharing the
+/// instance can no longer be linked afresh (see `linked`).
+fn mark_dirty(groups: &mut [Group], group: usize, name: Option<&str>) {
+    let Some(name) = name else {
+        return;
+    };
+    if !groups.get(group).is_some_and(|g| g.mutating.contains(name)) {
+        return;
+    }
+    set_dirty(groups, group);
+}
+
+/// [`Group::dirty`] for `group` and the modules sharing its instance.
+fn set_dirty(groups: &mut [Group], group: usize) {
+    let carrier = groups[group].alias_of.map(|(c, _)| c);
+    for (index, other) in groups.iter_mut().enumerate() {
+        if index == group || carrier.is_some() && other.alias_of.map(|(c, _)| c) == carrier {
+            other.dirty = true;
+        }
+    }
+}
+
 /// Add the alias group of each module of a freshly pushed carrier (the last group), and make
 /// every name that stood for a module that is now part of it mean its alias. Returns the alias
 /// of the module that was defined (the last one).
@@ -947,6 +1002,10 @@ fn install_aliases(
             remap.insert(old, first + k);
         }
         groups.push(alias);
+    }
+    // A replaced group is dead: it must not be linked again as a dependent.
+    for old in remap.keys() {
+        groups[*old].providers.clear();
     }
     for g in groups.iter_mut() {
         for provider in g.providers.values_mut() {
@@ -1012,6 +1071,10 @@ fn trapping_instantiation(
         return Err("a stateless module has no instantiation to trap".into());
     }
     group.trap = Some((ctx.to_string(), format!("{:?}", trap_needles(message))));
+    // Its segments and start function wrote to the providers before it trapped, and that stays.
+    for provider in group.providers.values() {
+        set_dirty(groups, *provider);
+    }
     Ok(group)
 }
 
@@ -1088,6 +1151,7 @@ fn run_wast(name: &str, src: &str) -> Report {
         let mut effect_only: Option<String> = None;
         // The group the directive runs on, once resolved.
         let mut target: Option<usize> = None;
+        let called = invoked(directive).map(|invoke| invoke.name.to_string());
         let (kind, outcome): (&str, Result<Option<String>, String>) = match directive {
             WastDirective::Module(module) => {
                 let id = module.name().map(|id| id.name().to_string());
@@ -1276,6 +1340,7 @@ fn run_wast(name: &str, src: &str) -> Report {
             Ok(Some(stmt)) => {
                 if let Some(group) = target {
                     push_code(&mut steps, group, &stmt);
+                    mark_dirty(&mut groups, group, called.as_deref());
                 }
                 report.executed += 1;
             }
@@ -1283,6 +1348,7 @@ fn run_wast(name: &str, src: &str) -> Report {
             Err(why) => {
                 if let (Some(stmt), Some(group)) = (effect_only.as_ref(), target) {
                     push_code(&mut steps, group, stmt);
+                    mark_dirty(&mut groups, group, called.as_deref());
                 }
                 // A call that could not be replayed may have changed the state the
                 // modules sharing it observe later.
@@ -1625,6 +1691,69 @@ fn a_linked_module_that_needs_the_host_is_skipped_with_its_reason() {
             .skipped
             .iter()
             .any(|s| s.contains("cannot reach the host")),
+        "{:?}",
+        report.skipped
+    );
+}
+
+#[test]
+fn a_table_is_shared_by_linking_and_what_imports_from_the_provider_follows() {
+    let report = run_wast(
+        "spec_link_tables",
+        r#"
+(module $Mt
+  (type (func (result i32)))
+  (table (export "tab") 4 funcref)
+  (func $g (result i32) (i32.const 4))
+  (elem (i32.const 0) $g)
+  (func (export "h") (result i32) (i32.const -4))
+  (func (export "call") (param i32) (result i32) (call_indirect (type 0) (local.get 0))))
+(register "Mt" $Mt)
+(module $Nt
+  (func $f (import "Mt" "call") (param i32) (result i32))
+  (export "Mt.call" (func $f)))
+(assert_return (invoke $Nt "Mt.call" (i32.const 0)) (i32.const 4))
+(assert_trap (invoke $Mt "call" (i32.const 1)) "uninitialized element")
+(module $Ot
+  (type (func (result i32)))
+  (func $h (import "Mt" "h") (result i32))
+  (table (import "Mt" "tab") 4 funcref)
+  (elem (i32.const 1) $h)
+  (func $own (result i32) (i32.const 9))
+  (elem (i32.const 2) $own)
+  (func (export "call") (param i32) (result i32) (call_indirect (type 0) (local.get 0))))
+(assert_return (invoke $Mt "call" (i32.const 1)) (i32.const -4))
+(assert_return (invoke $Nt "Mt.call" (i32.const 1)) (i32.const -4))
+(assert_return (invoke $Mt "call" (i32.const 2)) (i32.const 9))
+(assert_return (invoke $Ot "call" (i32.const 0)) (i32.const 4))
+"#,
+    );
+    assert_eq!(report.executed, 6);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+fn a_module_whose_provider_changed_state_before_the_link_is_skipped() {
+    // The provider is instantiated again inside the linked instance, so `set` would be lost.
+    let report = run_wast(
+        "spec_link_dirty",
+        r#"
+(module $T
+  (table (export "tab") 2 externref)
+  (func (export "set") (param externref) (table.set (i32.const 0) (local.get 0)))
+  (func (export "get") (result externref) (table.get (i32.const 0))))
+(register "T" $T)
+(assert_return (invoke $T "set" (ref.extern 7)))
+(module (table (import "T" "tab") 2 externref))
+(assert_return (invoke $T "get") (ref.extern 7))
+"#,
+    );
+    assert_eq!(report.executed, 1);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.contains("changed the state")),
         "{:?}",
         report.skipped
     );
@@ -2119,9 +2248,9 @@ fn an_import_of_an_unregistered_module_is_still_skipped() {
 
 #[test]
 fn a_skipped_module_taints_the_instances_it_imports_from() {
-    // The second module cannot be replayed (a shared table), but its active segment would
-    // have written the first module's table: the first module's later assertion is
-    // skipped, not replayed against stale state.
+    // The second module cannot be replayed (it needs the host as well as the shared table),
+    // but its active segment would have written the first module's table: the first module's
+    // later assertion is skipped, not replayed against stale state.
     let report = run_wast(
         "spec_link_taint",
         r#"
@@ -2133,6 +2262,7 @@ fn a_skipped_module_taints_the_instances_it_imports_from() {
   (func (export "call") (result i32) (call_indirect (type $t) (i32.const 1))))
 (register "T" $T)
 (module
+  (import "spectest" "print_i32" (func (param i32)))
   (table (import "T" "tab") 2 funcref)
   (func $b (result i32) i32.const 2)
   (elem (i32.const 1) $b))
@@ -2141,7 +2271,10 @@ fn a_skipped_module_taints_the_instances_it_imports_from() {
     );
     assert_eq!(report.executed, 0);
     assert!(
-        report.skipped.iter().any(|s| s.contains("table shared")),
+        report
+            .skipped
+            .iter()
+            .any(|s| s.contains("cannot reach the host")),
         "{:?}",
         report.skipped
     );

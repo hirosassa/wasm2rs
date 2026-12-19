@@ -260,6 +260,11 @@ pub(super) fn resolve_import(
     let group = groups
         .get(exporter)
         .ok_or_else(|| format!("import {what}: unknown module"))?;
+    if group.alias_of.is_some() {
+        return Err(format!(
+            "import {what}: the module is part of a linked instance, which an instantiation check cannot import from"
+        ));
+    }
     let export = group
         .exports
         .get(import.name)
