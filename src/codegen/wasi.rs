@@ -587,8 +587,8 @@ impl WasiFn {
         )
     }
 
-    /// Whether this method calls `wasi_confine` (every `contain_path` user, plus
-    /// `fd_readdir`, which re-resolves a stored directory path).
+    /// Whether this method resolves a guest path with `wasi_resolve` (every `contain`
+    /// user).
     pub(super) fn confines_path(self) -> bool {
         matches!(
             self,
@@ -691,20 +691,16 @@ pub(super) fn guest_range_lines() -> Vec<String> {
     lines
 }
 
-/// `wasi_confine(path, follow)`: whether `path` (already joined onto the
-/// preopen) still resolves inside the preopen once every symlink on the way is
-/// followed. The lexical check in `contain_path` cannot see symlinks, so the
-/// deepest existing ancestor is canonicalized and compared with the canonical
-/// preopen root. With `follow`, the final component is resolved too (a dangling
-/// symlink there is refused, since `O_CREAT` would create its target); without
-/// it only the parent is, matching calls that act on the link itself. This is
-/// check-then-use, so a concurrent host process, or a sibling guest thread
-/// (wasi-threads share the filesystem), swapping a path component between the
-/// check and the use can still race it; closing that needs per-component
-/// `openat` with `O_NOFOLLOW` or `openat2(RESOLVE_BENEATH)`, which `std` does
-/// not expose and the std-only generated code cannot use. This is a documented
-/// known limitation (#225, see `docs/cli-reference.md`); it affects only this
-/// preview1 shim, not the `cap-std` based `wasm2rs-wasi` host of WASI 0.2.
+/// `wasi_resolve(rel, follow)` and the `*at` helpers behind every preview1 path
+/// function: `rel` (lexically contained, already relative to the preopen) is walked
+/// below directory handles with `openat(O_NOFOLLOW)`, a symlink met on the way is
+/// read and spliced into the walk (so it may point anywhere inside the preopen, never
+/// out), and the final name is acted on with an `*at` call on its parent handle. The
+/// check and the use are one resolution, so a concurrent host process or a sibling
+/// wasi-threads thread swapping a component for a symlink cannot lead out. `std` has
+/// no `openat`, so the libc entry points are declared directly (`std` links libc); a
+/// target whose flag values are not listed fails the path functions with ENOTSUP
+/// rather than falling back to a racy check.
 pub(super) fn confine_lines() -> Vec<String> {
     source_lines(include_str!("rt_src/wasi_confine.tpl"))
 }
@@ -954,7 +950,10 @@ mod tests {
         let body = "    @contain(p, a1, a2, false)@\nlet open = @open(fd)@;";
         let plain = expand_parts(body, false, access).join("\n");
         assert!(plain.contains("let p_p = a1 as u32 as usize;"), "{plain}");
-        assert!(plain.contains("self.wasi_confine(&p, false)"), "{plain}");
+        assert!(
+            plain.contains("self.wasi_resolve(&p_rel, false)"),
+            "{plain}"
+        );
         assert!(
             plain.ends_with("let open = (0..=2).contains(&fd);"),
             "{plain}"
