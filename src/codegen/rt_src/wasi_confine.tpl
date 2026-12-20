@@ -35,6 +35,7 @@ const WASI_AT_REMOVEDIR: i32 = Self::WASI_FLAGS[7];
 /// and its target spliced into the walk, so it may lead anywhere inside the preopen but
 /// not out (`..` past the root is ENOTCAPABLE, 76). With `follow` a symlink as the final
 /// name is resolved too; without it the name is returned as is.
+#[cfg(unix)]
 fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::File, std::ffi::CString), i32> {
     use std::os::unix::ffi::OsStrExt;
     if !Self::WASI_AT {
@@ -89,6 +90,7 @@ fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::
 }
 
 /// `openat(dir, leaf, flags | O_NOFOLLOW | O_CLOEXEC, mode)`: the leaf is never followed.
+#[cfg(unix)]
 fn wasi_openat(dir: &std::fs::File, leaf: &std::ffi::CStr, flags: i32, mode: u32) -> std::io::Result<std::fs::File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     unsafe extern "C" {
@@ -104,6 +106,7 @@ fn wasi_openat(dir: &std::fs::File, leaf: &std::ffi::CStr, flags: i32, mode: u32
 /// `wasi_openat` for `path_open`. Creating a file that may already exist is `O_EXCL` first and a plain
 /// open on EEXIST (retried when the file vanishes in between): a concurrent `O_CREAT | O_NOFOLLOW`
 /// of one name can fail with ENOENT (seen on macOS), and `O_EXCL` never follows a symlink either.
+#[cfg(unix)]
 fn wasi_open_file(dir: &std::fs::File, leaf: &std::ffi::CStr, flags: i32, mode: u32) -> std::io::Result<std::fs::File> {
     if flags & Self::WASI_O_CREAT != 0 && flags & Self::WASI_O_EXCL == 0 {
         for _ in 0..4 {
@@ -121,10 +124,12 @@ fn wasi_open_file(dir: &std::fs::File, leaf: &std::ffi::CStr, flags: i32, mode: 
     Self::wasi_openat(dir, leaf, flags, mode)
 }
 
+#[cfg(unix)]
 fn wasi_check(r: i32) -> std::io::Result<()> {
     if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
 }
 
+#[cfg(unix)]
 fn wasi_mkdirat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
@@ -133,6 +138,7 @@ fn wasi_mkdirat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<(
     Self::wasi_check(unsafe { mkdirat(dir.as_raw_fd(), leaf.as_ptr(), 0o777) })
 }
 
+#[cfg(unix)]
 fn wasi_unlinkat(dir: &std::fs::File, leaf: &std::ffi::CStr, remove_dir: bool) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
@@ -142,6 +148,7 @@ fn wasi_unlinkat(dir: &std::fs::File, leaf: &std::ffi::CStr, remove_dir: bool) -
     Self::wasi_check(unsafe { unlinkat(dir.as_raw_fd(), leaf.as_ptr(), flags) })
 }
 
+#[cfg(unix)]
 fn wasi_renameat(from: &(std::fs::File, std::ffi::CString), to: &(std::fs::File, std::ffi::CString)) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
@@ -150,6 +157,7 @@ fn wasi_renameat(from: &(std::fs::File, std::ffi::CString), to: &(std::fs::File,
     Self::wasi_check(unsafe { renameat(from.0.as_raw_fd(), from.1.as_ptr(), to.0.as_raw_fd(), to.1.as_ptr()) })
 }
 
+#[cfg(unix)]
 fn wasi_linkat(from: &(std::fs::File, std::ffi::CString), to: &(std::fs::File, std::ffi::CString)) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
@@ -158,6 +166,7 @@ fn wasi_linkat(from: &(std::fs::File, std::ffi::CString), to: &(std::fs::File, s
     Self::wasi_check(unsafe { linkat(from.0.as_raw_fd(), from.1.as_ptr(), to.0.as_raw_fd(), to.1.as_ptr(), 0) })
 }
 
+#[cfg(unix)]
 fn wasi_symlinkat(target: &std::ffi::CStr, dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
@@ -167,6 +176,7 @@ fn wasi_symlinkat(target: &std::ffi::CStr, dir: &std::fs::File, leaf: &std::ffi:
 }
 
 /// The target of the symlink `leaf`; an error when it is not one.
+#[cfg(unix)]
 fn wasi_readlinkat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<Vec<u8>> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
@@ -182,11 +192,13 @@ fn wasi_readlinkat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Resul
 }
 
 /// A file opened only to `fstat` it or set its times: an unreadable file is fine on Linux.
+#[cfg(unix)]
 fn wasi_open_stat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<std::fs::File> {
     Self::wasi_openat(dir, leaf, Self::WASI_O_STAT, 0)
 }
 
 /// The entries of an open directory as (inode, name, WASI filetype), without `.` and `..`.
+#[cfg(unix)]
 fn wasi_list_dir(dir: &std::fs::File) -> std::io::Result<Vec<(u64, Vec<u8>, u8)>> {
     if !Self::WASI_AT {
         return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
@@ -226,4 +238,56 @@ fn wasi_list_dir(dir: &std::fs::File) -> std::io::Result<Vec<(u64, Vec<u8>, u8)>
     }
     unsafe { closedir(d) };
     Ok(out)
+}
+
+// No `openat` family off Unix: `wasi_resolve` fails every path function with ENOTSUP (58) before
+// any of these is reached, so they only keep the callers compiling. The preopen name, the
+// descriptor I/O and the stdio shims do not depend on them.
+#[cfg(not(unix))]
+fn wasi_resolve(&self, _rel: &std::path::Path, _follow: bool) -> Result<(std::fs::File, std::ffi::CString), i32> {
+    Err(58)
+}
+#[cfg(not(unix))]
+fn wasi_unsupported<T>() -> std::io::Result<T> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+#[cfg(not(unix))]
+fn wasi_openat(_dir: &std::fs::File, _leaf: &std::ffi::CStr, _flags: i32, _mode: u32) -> std::io::Result<std::fs::File> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_open_file(_dir: &std::fs::File, _leaf: &std::ffi::CStr, _flags: i32, _mode: u32) -> std::io::Result<std::fs::File> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_mkdirat(_dir: &std::fs::File, _leaf: &std::ffi::CStr) -> std::io::Result<()> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_unlinkat(_dir: &std::fs::File, _leaf: &std::ffi::CStr, _remove_dir: bool) -> std::io::Result<()> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_renameat(_from: &(std::fs::File, std::ffi::CString), _to: &(std::fs::File, std::ffi::CString)) -> std::io::Result<()> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_linkat(_from: &(std::fs::File, std::ffi::CString), _to: &(std::fs::File, std::ffi::CString)) -> std::io::Result<()> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_symlinkat(_target: &std::ffi::CStr, _dir: &std::fs::File, _leaf: &std::ffi::CStr) -> std::io::Result<()> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_readlinkat(_dir: &std::fs::File, _leaf: &std::ffi::CStr) -> std::io::Result<Vec<u8>> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_open_stat(_dir: &std::fs::File, _leaf: &std::ffi::CStr) -> std::io::Result<std::fs::File> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_list_dir(_dir: &std::fs::File) -> std::io::Result<Vec<(u64, Vec<u8>, u8)>> {
+    Self::wasi_unsupported()
 }
