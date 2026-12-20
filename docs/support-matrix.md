@@ -20,7 +20,7 @@ Issue numbers are open issues unless stated otherwise. Unsupported input is refu
 | Multi-table | supported | vendored (`table-sub`, `table_copy_mixed`) | A shared table (defined or imported) is rejected. |
 | Extended const | supported | no dedicated file; covered by `fuzz-diff` (`extended-const` profile, [differential-fuzzing.md](differential-fuzzing.md)) | A mutable global in a constant expression is rejected. |
 | memory64 / table64 | supported | vendored (`*64.wast`, `memory64`) | Shared + memory64 is rejected. |
-| Multi-memory | partial | vendored (`memory-multi`) | An imported memory at index > 0 is rejected; shared + multi-memory is rejected. |
+| Multi-memory | supported | vendored (`memory-multi`); imported memories at index > 0 are covered by `tests/it/imported_memory.rs` (the multi-memory import files `imports1`/`imports2` are not vendored) | Shared + multi-memory is rejected (an imported shared memory next to another memory too). |
 | Custom page sizes | rejected | not vendored | A memory with a page size other than 64 KiB is rejected (`(pagesize 65536)` is accepted). |
 | SIMD (128-bit) | supported | all `simd_*` vendored except `simd_linking`, `simd_memory-multi` (nothing executable); integer files replayed again with `--simd-intrinsics` | A `v128` exception payload or continuation value is rejected. |
 | Relaxed SIMD | supported | vendored (`relaxed_*`, `i8x16_relaxed_swizzle`, `i16x8_relaxed_q15mulr_s`); results the spec lets vary are skipped | |

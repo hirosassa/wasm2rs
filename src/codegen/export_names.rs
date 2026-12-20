@@ -245,7 +245,7 @@ fn numbered(name: &str, prefix: &str) -> bool {
 
 /// `Imports` method names for `(module, field, function index)` imports, in order
 /// (`TranspileOptions::named_imports`). Kept clear of keywords, the other trait
-/// members (`memory`, `memory_max_pages`, `table`, `table{i}`, `get_global{k}`, `call_ref_t{n}`, ...; the `Instance`'s own
+/// members (`memory`, `memory_max_pages`, `memory{i}`, `table`, `table{i}`, `get_global{k}`, `call_ref_t{n}`, ...; the `Instance`'s own
 /// members are in another namespace and cannot clash) and each
 /// other.
 pub(crate) fn assign_import_names<'a>(
@@ -266,6 +266,10 @@ pub(crate) fn assign_import_names<'a>(
                 || numbered(n, "get_global")
                 || numbered(n, "set_global")
                 || numbered(n, "table")
+                || numbered(n, "memory")
+                || [("memory", "_mut"), ("memory", "_max_pages")]
+                    .iter()
+                    .any(|(p, suffix)| n.strip_suffix(suffix).is_some_and(|t| numbered(t, p)))
                 || n.strip_suffix("_mut").is_some_and(|t| numbered(t, "table"))
                 || n.starts_with("call_ref_t")
         },
@@ -301,6 +305,22 @@ mod tests {
         // A literal `_` is not a separator run: C names keep their underscores.
         assert_eq!(sanitize("__wasm_call_ctors"), "__wasm_call_ctors");
         assert_eq!(sanitize("__heap_base"), "__heap_base");
+    }
+
+    #[test]
+    fn import_names_avoid_the_imported_memory_methods() {
+        // Imported memory `i > 0` adds `memory{i}`/`memory{i}_mut`/`memory{i}_max_pages`.
+        let names = assign_import_names([
+            ("memory1", "", 0),
+            ("memory2", "mut", 1),
+            ("memory3", "max_pages", 2),
+        ]);
+        for n in &names {
+            assert!(
+                !["memory1", "memory2_mut", "memory3_max_pages"].contains(&n.as_str()),
+                "import named like a memory method: {names:?}"
+            );
+        }
     }
 
     #[test]

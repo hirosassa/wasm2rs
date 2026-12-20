@@ -80,10 +80,10 @@ pub(super) fn instance_field_lines(
         lines.push("    memory: SharedMemory,".to_string());
     } else {
         // Each defined memory is an owned buffer: memory 0 keeps the field name
-        // `memory`, memory `i > 0` is `memory{i}`. An imported memory (only ever
-        // memory 0) lives in the host, so the instance owns no buffer for it.
-        for (i, _) in memories.iter().enumerate() {
-            if i == 0 && layout.mem_imported {
+        // `memory`, memory `i > 0` is `memory{i}`. An imported memory lives in the
+        // host, so the instance owns no buffer for it.
+        for (i, m) in memories.iter().enumerate() {
+            if m.host_lent() {
                 continue;
             }
             let field = if i == 0 {

@@ -2,7 +2,7 @@
 
 use crate::TranspileError;
 use crate::codegen::helpers::table_accessor;
-use crate::codegen::{ModuleCtx, ModuleParts, index_u32, table_elem_rust};
+use crate::codegen::{ModuleCtx, ModuleParts, host_memory_methods, index_u32, table_elem_rust};
 
 /// The host API of `TranspileOptions::fuel`: set, refill (saturating) and read the budget.
 pub(super) fn fuel_accessor_lines() -> Vec<String> {
@@ -34,7 +34,10 @@ pub(super) fn epoch_accessor_lines() -> Vec<String> {
 /// same regardless of whether a memory is defined (a field) or imported (lent by
 /// the host). A shared module emits none of these — its helpers use
 /// `self.memory.bytes()` directly — so the accessor set is empty there.
-pub(super) fn memory_accessor_lines(parts: &ModuleParts<'_>, ctx: &ModuleCtx<'_>) -> Vec<String> {
+pub(super) fn memory_accessor_lines(
+    parts: &ModuleParts<'_>,
+    ctx: &ModuleCtx<'_>,
+) -> Result<Vec<String>, TranspileError> {
     let mut inner: Vec<String> = Vec::new();
     for (i, m) in parts
         .memories
@@ -55,10 +58,11 @@ pub(super) fn memory_accessor_lines(parts: &ModuleParts<'_>, ctx: &ModuleCtx<'_>
                 format!("memory{i}"),
             )
         };
-        let (borrow, borrow_mut) = if i == 0 && m.imported {
+        let (borrow, borrow_mut) = if m.host_lent() {
+            let (host_get, host_get_mut, _) = host_memory_methods(index_u32(i)?);
             (
-                "self.imports.memory()".to_string(),
-                "self.imports.memory_mut()".to_string(),
+                format!("self.imports.{host_get}()"),
+                format!("self.imports.{host_get_mut}()"),
             )
         } else {
             let field = if i == 0 {
@@ -81,7 +85,7 @@ pub(super) fn memory_accessor_lines(parts: &ModuleParts<'_>, ctx: &ModuleCtx<'_>
             "pub fn {pub_get}(&mut self) -> &mut Vec<u8> {{ {borrow_mut} }}"
         ));
     }
-    inner
+    Ok(inner)
 }
 
 /// The uniform table accessors (`table`/`table_mut`), mirroring the memory ones:

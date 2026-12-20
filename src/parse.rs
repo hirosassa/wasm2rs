@@ -541,8 +541,8 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             self.memories.push(codegen::MemInfo {
                 min_pages: mem.initial,
                 max_pages: mem.maximum,
-                // Only memory 0 can be host-owned, and only when nothing (an
-                // imported memory) comes before it.
+                // `--import-memory` makes only memory 0 host-owned, and only when
+                // no imported memory comes before it.
                 imported: self.topts.import_memory && self.memories.is_empty() && !mem.shared,
                 host_max: false,
                 shared: mem.shared,
@@ -981,13 +981,10 @@ fn classify_import(
             if mem_ty.shared && mem_ty.memory64 {
                 return Err(TranspileError::unsupported("shared 64-bit memory".into()));
             }
-            // A host-lent buffer is only wired up for memory 0 (`Imports::memory`);
-            // an imported memory at a higher index (rare, out of scope) is
-            // rejected. Imports precede defined memories, so this is the first
-            // memory when the list is still empty.
-            if !sink.memories.is_empty() {
+            // A shared memory is the module's single memory, so it cannot follow another.
+            if mem_ty.shared && !sink.memories.is_empty() {
                 return Err(TranspileError::unsupported(
-                    "imported non-zero memory".into(),
+                    "imported shared memory next to another memory".into(),
                 ));
             }
             sink.memories.push(codegen::MemInfo {

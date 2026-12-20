@@ -551,7 +551,7 @@ pub(crate) fn build_ctx<'a>(
     let has_imports = !imports.is_empty()
         || !tail_imports.is_empty()
         || !imported_globals.is_empty()
-        || memories.iter().any(|m| m.imported && !m.shared)
+        || memories.iter().any(MemInfo::host_lent)
         || table.is_some_and(|t| t.imported);
     // Imports must be held by an instance, so a module that has them (or any
     // other mutable state) becomes a `struct Instance` with method functions.

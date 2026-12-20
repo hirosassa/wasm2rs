@@ -373,6 +373,12 @@ impl Layout {
                 }
                 continue;
             }
+            // `ImportSources` names one provider for memory imports, which would alias them all.
+            if info.imports.memory > 1 {
+                return Err(unsupported(
+                    "an appended module imports more than one memory",
+                ));
+            }
             for space in [Space::Global, Space::Table, Space::Memory, Space::Tag] {
                 for j in 0..info.imports.get(space) {
                     self.resolve(space, m, j)?;
@@ -1046,7 +1052,7 @@ fn merge_memories(ir: &mut ModuleIr<'_>, appended: &[(usize, ModuleIr<'_>)]) {
             ir.memories.push(codegen::MemInfo {
                 min_pages: mem.min_pages,
                 max_pages: mem.max_pages,
-                // Only the first memory of the merged module can be host-lent.
+                // Only a memory the main module imports is host-lent; an appended one is defined.
                 imported: mem.imported && ir.memories.is_empty(),
                 // Only a defined memory is appended, and a defined one is never host-bounded.
                 host_max: false,

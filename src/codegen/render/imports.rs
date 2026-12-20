@@ -3,8 +3,8 @@
 use crate::TranspileError;
 use crate::codegen::helpers::table_accessor;
 use crate::codegen::{
-    ImportInfo, ImportedGlobalInfo, MemInfo, ModuleCtx, ModuleParts, WasiFn, index_u32, rust_type,
-    rust_types, table_elem_rust,
+    ImportInfo, ImportedGlobalInfo, MemInfo, ModuleCtx, ModuleParts, WasiFn, host_memory_methods,
+    index_u32, rust_type, rust_types, table_elem_rust,
 };
 use std::collections::{HashMap, HashSet};
 use wasmparser::ValType;
@@ -80,7 +80,7 @@ pub(crate) fn needs_host_trait(parts: &ModuleParts<'_>) -> bool {
     parts.imports.iter().any(ImportInfo::is_host)
         || !parts.tail_imports.is_empty()
         || !parts.imported_globals.is_empty()
-        || parts.memories.iter().any(|m| m.imported && !m.shared)
+        || parts.memories.iter().any(MemInfo::host_lent)
         || parts.table.is_some_and(|t| t.imported)
 }
 
@@ -283,7 +283,7 @@ pub(super) fn import_trait_lines(
     ctx: &ModuleCtx<'_>,
     imports: &[ImportInfo],
     imported_globals: &[ImportedGlobalInfo],
-    host_memory: Option<&MemInfo>,
+    memories: &[MemInfo],
     imported_tables: usize,
     dispatch_sigs: &HashSet<u32>,
 ) -> Result<Vec<String>, TranspileError> {
@@ -300,15 +300,16 @@ pub(super) fn import_trait_lines(
         "&mut self"
     };
     // Imported memory: the host lends its buffer for loads/stores/grow.
-    if let Some(mem) = host_memory {
-        lines.push("    fn memory(&self) -> &[u8];".to_string());
-        lines.push("    fn memory_mut(&mut self) -> &mut Vec<u8>;".to_string());
+    for (i, mem) in memories.iter().enumerate().filter(|(_, m)| m.host_lent()) {
+        let (get, get_mut, max) = host_memory_methods(index_u32(i)?);
+        lines.push(format!("    fn {get}(&self) -> &[u8];"));
+        lines.push(format!("    fn {get_mut}(&mut self) -> &mut Vec<u8>;"));
         // The exporter's maximum bounds `memory.grow`; the default is the one this module declares.
         if mem.host_max {
             let default = mem
                 .max_pages
                 .map_or_else(|| "None".to_string(), |m| format!("Some({m})"));
-            lines.push("    fn memory_max_pages(&self) -> Option<u64> {".to_string());
+            lines.push(format!("    fn {max}(&self) -> Option<u64> {{"));
             lines.push(format!("        {default}"));
             lines.push("    }".to_string());
         }

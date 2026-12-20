@@ -404,3 +404,108 @@ fn elements_come_before_a_trapping_data_segment_of_a_defined_memory() {
     let run = Command::new(&bin).status().expect("run generated binary");
     assert!(run.success(), "an element did not precede the data trap");
 }
+
+// Two host-lent memories: memory 1 is reached through `memory1`/`memory1_mut`,
+// so a store to one must never show up in the other.
+const TWO_IMPORTED_M: &str = r#"
+    (module
+      (import "env" "a" (memory 1))
+      (import "env" "b" (memory 1 3))
+      (data (memory 1) (i32.const 4) "\07\08")
+      (func (param i32) (result i32) (i32.load8_u (local.get 0)))
+      (func (param i32) (result i32) (i32.load8_u 1 (local.get 0)))
+      (func (param i32 i32) (i32.store8 1 (local.get 0) (local.get 1)))
+      (func (param i32) (result i32) (memory.grow 1 (local.get 0))))
+    "#;
+
+const HOST_TWO_PAGES: &str = r#"
+    struct Host { a: Vec<u8>, b: Vec<u8>, b_max: Option<u64> }
+    impl Imports for Host {
+        fn memory(&self) -> &[u8] { &self.a }
+        fn memory_mut(&mut self) -> &mut Vec<u8> { &mut self.a }
+        fn memory1(&self) -> &[u8] { &self.b }
+        fn memory1_mut(&mut self) -> &mut Vec<u8> { &mut self.b }
+        fn memory1_max_pages(&self) -> Option<u64> { self.b_max }
+    }
+"#;
+
+#[test]
+fn imported_non_zero_memory_is_independent_of_memory_zero() {
+    let extra = format!(
+        "{HOST_TWO_PAGES}\n\
+         fn main() {{\n    \
+         let host = Host {{ a: vec![0u8; 65536], b: vec![0u8; 65536], b_max: Some(3) }};\n    \
+         let mut inst = Instance::new(host);\n    \
+         assert_eq!(inst.func1(4), 7, \"data segment lands in memory 1\");\n    \
+         assert_eq!(inst.func0(4), 0, \"memory 0 is untouched\");\n    \
+         inst.func2(20, 99);\n    \
+         assert_eq!(inst.func1(20), 99);\n    \
+         assert_eq!(inst.func0(20), 0);\n    \
+         }}"
+    );
+    let bin = compile("non_zero_independent", TWO_IMPORTED_M, &extra);
+    let run = Command::new(&bin).status().expect("run generated binary");
+    assert!(run.success(), "imported non-zero memory round-trip failed");
+}
+
+#[test]
+fn imported_non_zero_memory_grow_uses_its_own_host_maximum() {
+    // The host reports a smaller maximum (2) than the module declares (3).
+    let extra = format!(
+        "{HOST_TWO_PAGES}\n\
+         fn main() {{\n    \
+         let host = Host {{ a: vec![0u8; 65536], b: vec![0u8; 65536], b_max: Some(2) }};\n    \
+         let mut inst = Instance::new(host);\n    \
+         assert_eq!(inst.func3(1), 1);\n    \
+         assert_eq!(inst.func3(1), -1, \"past the host's maximum\");\n    \
+         assert_eq!(inst.func3(0), 2);\n    \
+         assert_eq!(inst.memory().len(), 65536, \"memory 0 did not grow\");\n    \
+         assert_eq!(inst.memory1().len(), 2 * 65536);\n    \
+         }}"
+    );
+    let bin = compile("non_zero_grow", TWO_IMPORTED_M, &extra);
+    let run = Command::new(&bin).status().expect("run generated binary");
+    assert!(run.success(), "imported non-zero memory grow failed");
+}
+
+#[test]
+fn imported_non_zero_memory_traps_out_of_bounds() {
+    let extra = format!(
+        "{HOST_TWO_PAGES}\n\
+         fn main() {{\n    \
+         let host = Host {{ a: vec![0u8; 65536], b: vec![0u8; 65536], b_max: None }};\n    \
+         let mut inst = Instance::new(host);\n    \
+         inst.func1(65536);\n    \
+         }}"
+    );
+    let bin = compile("non_zero_oob", TWO_IMPORTED_M, &extra);
+    let run = Command::new(&bin).output().expect("run generated binary");
+    assert!(!run.status.success(), "expected a trap past memory 1");
+}
+
+#[test]
+fn imported_non_zero_memory_precedes_a_defined_memory_in_data_order() {
+    // Memory 1 is lent, memory 2 is defined: both segments are applied in module order.
+    let wat = r#"
+        (module
+          (import "env" "a" (memory 1))
+          (import "env" "b" (memory 1))
+          (memory 1)
+          (data (memory 1) (i32.const 0) "\01")
+          (data (memory 2) (i32.const 0) "\02")
+          (func (result i32) (i32.load8_u 1 (i32.const 0)))
+          (func (result i32) (i32.load8_u 2 (i32.const 0))))
+        "#;
+    let extra = format!(
+        "{HOST_TWO_PAGES}\n\
+         fn main() {{\n    \
+         let host = Host {{ a: vec![0u8; 65536], b: vec![0u8; 65536], b_max: None }};\n    \
+         let mut inst = Instance::new(host);\n    \
+         assert_eq!(inst.func0(), 1);\n    \
+         assert_eq!(inst.func1(), 2);\n    \
+         }}"
+    );
+    let bin = compile("non_zero_defined_after", wat, &extra);
+    let run = Command::new(&bin).status().expect("run generated binary");
+    assert!(run.success(), "lent memory 1 + defined memory 2 failed");
+}
