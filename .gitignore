@@ -19,3 +19,6 @@ tmp/
 /fuzz/artifacts
 /fuzz/coverage
 /mutants.out*
+
+# Coverage profile data (llvm-cov test runs)
+*.profraw

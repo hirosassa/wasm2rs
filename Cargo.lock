@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "wasm2rs"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "mimalloc",
  "wasm-encoder",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "wasm2rs-macros"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "wasm2rs",
 ]
