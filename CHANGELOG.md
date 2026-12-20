@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `wasm2rs-wasi` 0.2.2: the release that carries the epoch support of #497/#509 (`WasiHostBuilder::interrupt_on_epoch`, `WasiHost::set_epoch_deadline` and `WasiTrap::EpochDeadline`, additive on a `#[non_exhaustive]` enum). `wasm2rs` and `wasm2rs-macros` 0.8.0 were released with `wasm2rs-wasi` 0.2.1, which does not have them; 0.2.2 is published separately.
+
 ## [0.8.0] - 2026-12-20
 
 ### Added
