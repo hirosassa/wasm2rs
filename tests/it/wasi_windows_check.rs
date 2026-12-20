@@ -8,7 +8,7 @@ use std::process::Command;
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 
-/// Every preview1 import that the native shims implement with a file-system or OS call.
+/// The preview1 imports whose native shims touch the file system or the OS.
 const IMPORTS: &[(&str, &str)] = &[
     ("fd_prestat_get", "i32 i32"),
     ("fd_prestat_dir_name", "i32 i32 i32"),
@@ -18,6 +18,16 @@ const IMPORTS: &[(&str, &str)] = &[
     ("fd_pread", "i32 i32 i32 i64 i32"),
     ("fd_pwrite", "i32 i32 i32 i64 i32"),
     ("fd_readdir", "i32 i32 i32 i64 i32"),
+    ("fd_seek", "i32 i64 i32 i32"),
+    ("fd_tell", "i32 i32"),
+    ("fd_close", "i32"),
+    ("fd_filestat_get", "i32 i32"),
+    ("fd_filestat_set_size", "i32 i64"),
+    ("fd_filestat_set_times", "i32 i64 i64 i32"),
+    ("fd_sync", "i32"),
+    ("fd_renumber", "i32 i32"),
+    ("poll_oneoff", "i32 i32 i32 i32"),
+    ("clock_time_get", "i32 i64 i32"),
     ("random_get", "i32 i32"),
     ("path_create_directory", "i32 i32 i32"),
     ("path_remove_directory", "i32 i32 i32"),

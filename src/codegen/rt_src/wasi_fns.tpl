@@ -458,16 +458,22 @@ fn wasi_read_at(f: &mut std::fs::File, buf: &mut [u8], off: u64) -> std::io::Res
     use std::io::Seek;
     let cursor = f.stream_position()?;
     let r = std::os::windows::fs::FileExt::seek_read(f, buf, off);
-    f.seek(std::io::SeekFrom::Start(cursor))?;
-    r
+    // The transfer's own error comes first; a cursor that cannot be restored is still an error.
+    let restored = f.seek(std::io::SeekFrom::Start(cursor));
+    let n = r?;
+    restored?;
+    Ok(n)
 }
 #[cfg(windows)]
 fn wasi_write_at(f: &mut std::fs::File, chunk: &[u8], off: u64) -> std::io::Result<usize> {
     use std::io::Seek;
     let cursor = f.stream_position()?;
     let r = std::os::windows::fs::FileExt::seek_write(f, chunk, off);
-    f.seek(std::io::SeekFrom::Start(cursor))?;
-    r
+    // The transfer's own error comes first; a cursor that cannot be restored is still an error.
+    let restored = f.seek(std::io::SeekFrom::Start(cursor));
+    let n = r?;
+    restored?;
+    Ok(n)
 }
 #[cfg(not(any(unix, windows)))]
 fn wasi_read_at(_f: &mut std::fs::File, _buf: &mut [u8], _off: u64) -> std::io::Result<usize> {
