@@ -352,11 +352,6 @@ pub(super) fn index_expr64(code: &str) -> String {
     format!("(({code}) as u64).min(isize::MAX as u64) as usize")
 }
 
-/// The `Imports` method reporting the host maximum of memory `mem`.
-fn host_max_method(mem: u32) -> String {
-    host_memory_methods(usize::try_from(mem).unwrap_or(usize::MAX)).2
-}
-
 /// Widen a placeholder helper template to a 64-bit memory (memory64 proposal):
 /// `memory.grow`/`fill`/`copy` take `i64` operands. Scalar load/store templates
 /// need no rewrite — their `@ADDR`/`@OFF`/`@EA` placeholders resolve to `i64`/`u64`
@@ -385,7 +380,7 @@ fn widen_helper_lines(
             if host_max {
                 lines.push(format!(
                     "    if self.imports.{}().is_some_and(|max| new_pages > max) {{",
-                    host_max_method(mem)
+                    host_memory_methods(mem).2
                 ));
                 lines.push("        return -1;".to_string());
                 lines.push("    }".to_string());
@@ -578,7 +573,7 @@ fn base_helper_lines(
             if host_max {
                 format!(
                     "    if new_pages > self.imports.{}().map_or({WASM_MAX_PAGES}, |m| m.min({WASM_MAX_PAGES})) {{",
-                    host_max_method(mem)
+                    host_memory_methods(mem).2
                 )
             } else {
                 format!(

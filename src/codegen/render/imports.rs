@@ -80,7 +80,7 @@ pub(crate) fn needs_host_trait(parts: &ModuleParts<'_>) -> bool {
     parts.imports.iter().any(ImportInfo::is_host)
         || !parts.tail_imports.is_empty()
         || !parts.imported_globals.is_empty()
-        || parts.memories.iter().any(|m| m.imported && !m.shared)
+        || parts.memories.iter().any(MemInfo::host_lent)
         || parts.table.is_some_and(|t| t.imported)
 }
 
@@ -301,7 +301,7 @@ pub(super) fn import_trait_lines(
     };
     // Imported memory: the host lends its buffer for loads/stores/grow.
     for (i, mem) in memories.iter().enumerate().filter(|(_, m)| m.host_lent()) {
-        let (get, get_mut, max) = host_memory_methods(i);
+        let (get, get_mut, max) = host_memory_methods(index_u32(i)?);
         lines.push(format!("    fn {get}(&self) -> &[u8];"));
         lines.push(format!("    fn {get_mut}(&mut self) -> &mut Vec<u8>;"));
         // The exporter's maximum bounds `memory.grow`; the default is the one this module declares.

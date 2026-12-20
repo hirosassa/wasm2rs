@@ -1057,6 +1057,23 @@ fn every_imported_memory_of_main_stays_host_lent_before_an_appended_defined_one(
 }
 
 #[test]
+fn an_appended_module_importing_two_memories_is_refused() {
+    // `ImportSources` has one memory provider, so two imports would alias one memory.
+    let main = wasm(r#"(module (memory (export "m") 1) (func (export "f")))"#);
+    let lib = wasm(r#"(module (import "a" "m0" (memory 1)) (import "a" "m1" (memory 1)))"#);
+    let err = link_modules(
+        &[main, lib],
+        vec![ImportSources::default(), ImportSources::default()],
+    )
+    .err()
+    .expect("error");
+    assert!(
+        matches!(&err, TranspileError::Unsupported(i) if i.feature.contains("more than one memory")),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn a_main_global_provided_by_another_module_is_refused() {
     let main = wasm(r#"(module (import "b" "g" (global i32)))"#);
     let lib = wasm(r#"(module (global (export "g") i32 (i32.const 1)))"#);

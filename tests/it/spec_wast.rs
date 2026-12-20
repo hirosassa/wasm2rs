@@ -759,6 +759,7 @@ fn start_group_inner(
     let mut array_types: Vec<usize> = Vec::new();
     let mut cursor_funcs = 0;
     let mut cursor_globals = 0;
+    let mut memory_imports = 0;
     for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
         match payload {
             Ok(wasmparser::Payload::TypeSection(reader)) => {
@@ -778,6 +779,14 @@ fn start_group_inner(
             }
             Ok(wasmparser::Payload::ImportSection(reader)) => {
                 for import in reader.into_imports().flatten() {
+                    // The host bridges memory 0 only; a further imported memory is not wired up.
+                    if matches!(import.ty, wasmparser::TypeRef::Memory(_)) {
+                        memory_imports += 1;
+                        if memory_imports > 1 {
+                            unresolved.get_or_insert("module imports more than one memory".into());
+                            continue;
+                        }
+                    }
                     let replayed = import.module == "spectest"
                         && replay_spectest_import(
                             &import,

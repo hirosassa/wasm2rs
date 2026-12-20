@@ -199,7 +199,7 @@ pub(super) fn render_module_head(
         lines.push(String::new());
     }
     // Module-scope statics backing the data and element segments.
-    let trimmed = trimmed_data(parts, ctx, &layout);
+    let trimmed = trimmed_data(parts);
     lines.extend(segment_statics(parts.data, &trimmed, parts.elements, side));
     // Typed-continuations runtime: the step result, the per-continuation frame
     // structs and the tagged object stored in the instance's `conts` table.
@@ -239,7 +239,7 @@ pub(super) fn render_module_head(
             lines
         }
     };
-    inner.extend(inline_if_cgu(memory_accessor_lines(parts, ctx)));
+    inner.extend(inline_if_cgu(memory_accessor_lines(parts, ctx)?));
     inner.extend(inline_if_cgu(table_accessor_lines(parts)?));
     inner.extend(wasi_method_lines(
         parts.imports,

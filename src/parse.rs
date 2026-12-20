@@ -541,8 +541,8 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             self.memories.push(codegen::MemInfo {
                 min_pages: mem.initial,
                 max_pages: mem.maximum,
-                // Only memory 0 can be host-owned, and only when nothing (an
-                // imported memory) comes before it.
+                // `--import-memory` makes only memory 0 host-owned, and only when
+                // no imported memory comes before it.
                 imported: self.topts.import_memory && self.memories.is_empty() && !mem.shared,
                 host_max: false,
                 shared: mem.shared,

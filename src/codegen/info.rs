@@ -52,7 +52,7 @@ impl MemInfo {
 /// The `Imports` methods through which the host lends memory `index`:
 /// `(shared borrow, mutable borrow, maximum pages)`. Memory 0 keeps the
 /// historic `memory`; memory `i > 0` is `memory{i}`.
-pub(crate) fn host_memory_methods(index: usize) -> (String, String, String) {
+pub(crate) fn host_memory_methods(index: u32) -> (String, String, String) {
     let base = if index == 0 {
         "memory".to_string()
     } else {

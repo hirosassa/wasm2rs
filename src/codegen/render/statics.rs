@@ -1,8 +1,7 @@
 //! Segment statics and the zero-edge trimming of active data segments.
 
-use super::Layout;
 use crate::codegen::{
-    DATA_FILE_MIN_BYTES, DataFiles, DataSegment, ElemSegment, ModuleCtx, ModuleParts, SegOffset,
+    DATA_FILE_MIN_BYTES, DataFiles, DataSegment, ElemSegment, ModuleParts, SegOffset,
     WASM_PAGE_SIZE, data_include_line, data_static_line,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -26,14 +25,9 @@ pub(super) struct TrimmedData<'a> {
 /// instantiation, however many of its bytes are zero), have a constant offset,
 /// and no earlier segment of the same memory may overlap it or have an unknown
 /// offset (a later zero must still overwrite an earlier byte).
-pub(super) fn trimmed_data<'a>(
-    parts: &ModuleParts<'a>,
-    ctx: &ModuleCtx<'_>,
-    layout: &Layout,
-) -> Vec<Option<TrimmedData<'a>>> {
+pub(super) fn trimmed_data<'a>(parts: &ModuleParts<'a>) -> Vec<Option<TrimmedData<'a>>> {
     let mut written: HashMap<u32, WrittenSpans> = HashMap::new();
     let mut unknown: HashSet<u32> = HashSet::new();
-    let host_owned = layout.mem_imported || ctx.memory.shared;
     parts
         .data
         .iter()
@@ -53,8 +47,7 @@ pub(super) fn trimmed_data<'a>(
                 .overlap_then_add(base, end);
             let mem = parts.memories.get(usize::try_from(seg.mem_index).ok()?)?;
             let buffer = mem.min_pages.checked_mul(WASM_PAGE_SIZE)?;
-            if host_owned
-                || mem.imported
+            if mem.imported
                 || mem.shared
                 || overlaps
                 || unknown.contains(&seg.mem_index)
