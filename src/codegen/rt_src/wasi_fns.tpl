@@ -134,11 +134,10 @@ fn wasi_random_get(&mut self, a0: i32, a1: i32) -> i32 {
 // scanning for preopens.
 //# FdPrestatGet
 fn wasi_fd_prestat_get(&mut self, a0: i32, a1: i32) -> i32 {
-    use std::os::unix::ffi::OsStrExt;
     if a0 != 3 {
         return 8;
     }
-    let name_len = self.wasi_preopen.as_os_str().as_bytes().len();
+    let name_len = self.wasi_preopen.as_os_str().as_encoded_bytes().len();
     let b = a1 as u32 as usize;
 @prestat(name_len, b)@
     0
@@ -149,11 +148,10 @@ fn wasi_fd_prestat_get(&mut self, a0: i32, a1: i32) -> i32 {
 // (the process CWD "." by default). Other fds are EBADF (8).
 //# FdPrestatDirName
 fn wasi_fd_prestat_dir_name(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
-    use std::os::unix::ffi::OsStrExt;
     if a0 != 3 {
         return 8;
     }
-    let name = self.wasi_preopen.as_os_str().as_bytes().to_vec();
+    let name = self.wasi_preopen.as_os_str().as_encoded_bytes().to_vec();
     let p = a1 as u32 as usize;
     let n = (a2 as u32 as usize).min(name.len());
     @MEM_MUT@[Self::wasi_span(p as u64, n as u64)].copy_from_slice(&name[..n]);
@@ -410,7 +408,6 @@ fn wasi_fd_readdir(&mut self, a0: i32, a1: i32, a2: i32, a3: i64, a4: i32) -> i3
 //# IovIo files
 fn wasi_iov_read_once(&mut self, fd: i32, off: Option<u64>, buf: &mut [u8]) -> Result<std::io::Result<usize>, i32> {
     use std::io::Read;
-    use std::os::unix::fs::FileExt;
     match (fd, off) {
         (0, None) => Ok(@STDIN_READ@),
         (0..=2, Some(_)) => Err(70),
@@ -419,7 +416,7 @@ fn wasi_iov_read_once(&mut self, fd: i32, off: Option<u64>, buf: &mut [u8]) -> R
             let idx = fd as u32 as usize;
             match @FDS@.get_mut(idx.wrapping_sub(4)).and_then(|s| s.as_mut()).map(|t| &mut t.0) {
                 Some(f) => Ok(match off {
-                    Some(o) => f.read_at(buf, o),
+                    Some(o) => Self::wasi_read_at(f, buf, o),
                     None => f.read(buf),
                 }),
                 None => Err(8),
@@ -429,7 +426,6 @@ fn wasi_iov_read_once(&mut self, fd: i32, off: Option<u64>, buf: &mut [u8]) -> R
 }
 fn wasi_iov_write_once(&mut self, fd: i32, off: Option<u64>, chunk: &[u8]) -> Result<std::io::Result<usize>, i32> {
     use std::io::Write;
-    use std::os::unix::fs::FileExt;
     match (fd, off) {
         (1, None) => Ok(std::io::stdout().write(chunk)),
         (2, None) => Ok(std::io::stderr().write(chunk)),
@@ -438,13 +434,48 @@ fn wasi_iov_write_once(&mut self, fd: i32, off: Option<u64>, chunk: &[u8]) -> Re
             let idx = fd as u32 as usize;
             match @FDS@.get_mut(idx.wrapping_sub(4)).and_then(|s| s.as_mut()).map(|t| &mut t.0) {
                 Some(f) => Ok(match off {
-                    Some(o) => f.write_at(chunk, o),
+                    Some(o) => Self::wasi_write_at(f, chunk, o),
                     None => f.write(chunk),
                 }),
                 None => Err(8),
             }
         }
     }
+}
+// `pread`/`pwrite`: the descriptor's cursor must not move. Windows has only `seek_read`/`seek_write`,
+// which leave the cursor after the transfer, so the cursor is put back; the descriptor is held
+// exclusively here, so nothing else moves it in between.
+#[cfg(unix)]
+fn wasi_read_at(f: &mut std::fs::File, buf: &mut [u8], off: u64) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(f, buf, off)
+}
+#[cfg(unix)]
+fn wasi_write_at(f: &mut std::fs::File, chunk: &[u8], off: u64) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::write_at(f, chunk, off)
+}
+#[cfg(windows)]
+fn wasi_read_at(f: &mut std::fs::File, buf: &mut [u8], off: u64) -> std::io::Result<usize> {
+    use std::io::Seek;
+    let cursor = f.stream_position()?;
+    let r = std::os::windows::fs::FileExt::seek_read(f, buf, off);
+    f.seek(std::io::SeekFrom::Start(cursor))?;
+    r
+}
+#[cfg(windows)]
+fn wasi_write_at(f: &mut std::fs::File, chunk: &[u8], off: u64) -> std::io::Result<usize> {
+    use std::io::Seek;
+    let cursor = f.stream_position()?;
+    let r = std::os::windows::fs::FileExt::seek_write(f, chunk, off);
+    f.seek(std::io::SeekFrom::Start(cursor))?;
+    r
+}
+#[cfg(not(any(unix, windows)))]
+fn wasi_read_at(_f: &mut std::fs::File, _buf: &mut [u8], _off: u64) -> std::io::Result<usize> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+#[cfg(not(any(unix, windows)))]
+fn wasi_write_at(_f: &mut std::fs::File, _chunk: &[u8], _off: u64) -> std::io::Result<usize> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
 //# IovIo

@@ -179,6 +179,30 @@ jobs:
       - name: Test wasm2rs-wasi
         run: cargo test -p wasm2rs-wasi --no-fail-fast
 
+  # The WASI runtime code that wasm2rs generates is compiled on the user's machine, so it must
+  # also type-check for Windows (hirosassa/googlesql-rs#239). A metadata-only cross build of a
+  # generated module needs no Windows linker, so it runs here next to the transpiler's tests.
+  generated-wasi-windows:
+    name: Generated WASI code for Windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: generated-wasi-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Type-check the generated shims for x86_64-pc-windows-msvc
+        run: cargo test --test it wasi_windows_check
+        env:
+          WASM2RS_REQUIRE_WINDOWS_CHECK: "1"
+
   # The wasi-sdk E2E tests need a ~190MB toolchain, so they live in their own job
   # (cached) instead of slowing down every toolchain of the build matrix.
   e2e-wasi-sdk:
