@@ -5,8 +5,8 @@ use super::statics::TrimmedData;
 use crate::TranspileError;
 use crate::codegen::helpers::table_accessor;
 use crate::codegen::{
-    DataSegment, ElemSegment, ModuleCtx, ModuleParts, SegOffset, TableFill, WASM_PAGE_SIZE,
-    index_u32, is_gc_table_element, table_elem_rust, table_null,
+    DataSegment, ElemSegment, MemInfo, ModuleCtx, ModuleParts, SegOffset, TableFill,
+    WASM_PAGE_SIZE, index_u32, is_gc_table_element, table_elem_rust, table_null,
 };
 
 /// Open a block that reads a runtime segment offset once, as `off`. `host` names
@@ -103,7 +103,8 @@ impl<'a> CtorPlan<'a> {
             && !ctx.memory.shared
             && active.iter().any(|(_, d)| d.mem_index > 0);
         let post_init_data = data_in_module_order
-            || (layout.mem_imported && active.iter().any(|(_, d)| d.mem_index == 0));
+            || (parts.memories.first().is_some_and(MemInfo::host_lent)
+                && active.iter().any(|(_, d)| d.mem_index == 0));
         let post_init_elem = layout.table_imported && !active_elem.is_empty();
         let start_call = parts.start.map(|f| {
             ctx.call_expr(f as usize, "")
@@ -535,7 +536,7 @@ impl<'a> CtorPlan<'a> {
     /// and the exact single-memory rendering; memory `i > 0` is `memory{i}`.
     fn memory_init_lines(&self, inner: &mut Vec<String>) -> Result<(), TranspileError> {
         for (i, m) in self.parts.memories.iter().enumerate() {
-            if i == 0 && self.layout.mem_imported {
+            if m.host_lent() {
                 continue;
             }
             let field = if i == 0 {

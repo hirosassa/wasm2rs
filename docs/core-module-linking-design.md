@@ -104,7 +104,7 @@ Non-goals (for this work)
 | IR / codegen context | `src/parse.rs` `ModuleIr` (L61); `src/codegen/driver.rs` `ModuleParts` (L277), `ModuleCtx` (L49) | func/global/memory/table/tag/type index spaces are module-local; `funcN`, `g{N}`, `DATA{d}` carry no module id |
 | Generated names | `render/mod.rs` | fixed `Instance`, `Imports`, `SharedMemory`, `GcRef`, `Wasm2RsException`; `export_names.rs` `FIXED`/`is_reserved` |
 | State | `render/fields.rs` `instance_field_lines` | memory/table/globals/data/elem are **fields of the one `Instance`** |
-| Memory sharing | `render/`, `parse.rs` | imported memory is memory 0 only, lent by the host via `Imports::memory()`; the only thing shareable between `Instance`s is `SharedMemory` (Arc); no way to share a non-shared `Vec<u8>` |
+| Memory sharing | `render/`, `parse.rs` | each imported memory is lent by the host via `Imports::memory()` (memory 0) / `memory{i}()` (memory `i`); the only thing shareable between `Instance`s is `SharedMemory` (Arc); no way to share a non-shared `Vec<u8>` |
 | Imports | `render/imports.rs` `import_trait_lines` | one `Imports` trait; `reentrant_imports` takes `&mut Instance<Self>` of the *caller* |
 | Names | `export_names.rs` | import/export identifiers are assigned over **the whole module's** export list (this is why `glue_text` rejects a lift whose name differs from the standalone name; #186) |
 | Component selection | `component.rs` `select_index` (L166), `Layout`/`scan` (L207/L218) | picks one module; `scan` keeps only a 1-bit "holds state" per core instance and **drops the instantiate argument graph** |

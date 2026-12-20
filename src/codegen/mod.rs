@@ -61,8 +61,8 @@ pub(crate) use self::export_names::{
 pub(crate) use self::info::{
     CompositeKind, DataSegment, ElemSegment, ExportInfo, FieldInfo, FuncInput, GlobalExportInfo,
     GlobalInfo, ImportInfo, ImportedGlobalInfo, MemInfo, SegOffset, TableFill, TableInfo, TagInfo,
-    TypeRel, TypeSig, WASM_MAX_PAGES, WASM_PAGE_SIZE, is_gc_table_element, table_elem_rust,
-    table_null,
+    TypeRel, TypeSig, WASM_MAX_PAGES, WASM_PAGE_SIZE, host_memory_methods, is_gc_table_element,
+    table_elem_rust, table_null,
 };
 pub(crate) use self::reach::{ReachInput, live_functions};
 pub(crate) use self::wasi::WasiFn;

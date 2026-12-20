@@ -28,7 +28,7 @@ pub(super) use self::root::{
 };
 use self::statics::{segment_statics, trimmed_data};
 use super::render_cont::{continuation_method_lines, continuation_runtime_lines};
-use super::{ALLOW, DataFiles, Helper, ModuleCtx, ModuleParts, WasiFn, indent};
+use super::{ALLOW, DataFiles, Helper, MemInfo, ModuleCtx, ModuleParts, WasiFn, indent};
 use crate::TranspileError;
 use std::collections::HashSet;
 
@@ -52,13 +52,8 @@ struct Layout {
 
 impl Layout {
     fn of(parts: &ModuleParts<'_>) -> Self {
-        // Only memory 0 may be imported (an imported non-zero memory is rejected
-        // during parsing); `mem_imported` therefore governs just memory 0.
         // An imported *shared* memory is a handle passed to `new`, not lent by the host.
-        let mem_imported = parts
-            .memories
-            .first()
-            .is_some_and(|m| m.imported && !m.shared);
+        let mem_imported = parts.memories.iter().any(MemInfo::host_lent);
         let table_imported = parts
             .table
             .into_iter()
@@ -186,7 +181,7 @@ pub(super) fn render_module_head(
             ctx,
             parts.imports,
             parts.imported_globals,
-            parts.memories.first().filter(|_| layout.mem_imported),
+            parts.memories,
             parts
                 .table
                 .into_iter()

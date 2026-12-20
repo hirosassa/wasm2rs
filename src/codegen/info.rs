@@ -41,6 +41,30 @@ pub(crate) struct MemInfo {
     pub memory64: bool,
 }
 
+impl MemInfo {
+    /// Whether the host lends this memory's buffer through the `Imports` trait
+    /// (an imported shared memory is a `SharedMemory` handle instead).
+    pub(crate) fn host_lent(&self) -> bool {
+        self.imported && !self.shared
+    }
+}
+
+/// The `Imports` methods through which the host lends memory `index`:
+/// `(shared borrow, mutable borrow, maximum pages)`. Memory 0 keeps the
+/// historic `memory`; memory `i > 0` is `memory{i}`.
+pub(crate) fn host_memory_methods(index: usize) -> (String, String, String) {
+    let base = if index == 0 {
+        "memory".to_string()
+    } else {
+        format!("memory{index}")
+    };
+    (
+        base.clone(),
+        format!("{base}_mut"),
+        format!("{base}_max_pages"),
+    )
+}
+
 /// Metadata about one of the module's tables (`funcref`, `externref` or `exnref`). `max` is
 /// the declared maximum, which `table.grow` enforces.
 /// When `imported`, the host owns the `Vec<u32>` storage (lent through the

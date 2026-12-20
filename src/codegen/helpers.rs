@@ -1,5 +1,5 @@
 use super::runtime::{source_lines, tpl_section};
-use super::{Helper, WASM_MAX_PAGES, WASM_PAGE_SIZE};
+use super::{Helper, WASM_MAX_PAGES, WASM_PAGE_SIZE, host_memory_methods};
 
 /// The accessor pair `(mem(), mem_mut())` naming linear memory `mem`: memory 0
 /// keeps the historic `mem`/`mem_mut` names (so index-0 code and WASI are
@@ -229,12 +229,12 @@ pub(super) fn helper_lines(
     typed_traps: bool,
     memory64: bool,
 ) -> Vec<String> {
-    let base = base_helper_lines(helper, max_pages, host_max);
+    let base = base_helper_lines(helper, mem, max_pages, host_max);
     // Order matters: widening replaces the grow/fill/copy templates (scalar
     // accesses are widened later by `AccessCtx::render`), and the unchecked form
     // is derived from the (possibly widened) template.
     let base = if memory64 {
-        widen_helper_lines(helper, max_pages, host_max, base)
+        widen_helper_lines(helper, mem, max_pages, host_max, base)
     } else {
         base
     };
@@ -352,6 +352,11 @@ pub(super) fn index_expr64(code: &str) -> String {
     format!("(({code}) as u64).min(isize::MAX as u64) as usize")
 }
 
+/// The `Imports` method reporting the host maximum of memory `mem`.
+fn host_max_method(mem: u32) -> String {
+    host_memory_methods(usize::try_from(mem).unwrap_or(usize::MAX)).2
+}
+
 /// Widen a placeholder helper template to a 64-bit memory (memory64 proposal):
 /// `memory.grow`/`fill`/`copy` take `i64` operands. Scalar load/store templates
 /// need no rewrite — their `@ADDR`/`@OFF`/`@EA` placeholders resolve to `i64`/`u64`
@@ -359,6 +364,7 @@ pub(super) fn index_expr64(code: &str) -> String {
 /// with the offset overflows `u64` still traps) in [`AccessCtx::render`].
 fn widen_helper_lines(
     helper: Helper,
+    mem: u32,
     max_pages: Option<u64>,
     host_max: bool,
     base: Vec<String>,
@@ -377,10 +383,10 @@ fn widen_helper_lines(
             // huge) allocation is attempted.
             // An imported memory is bounded by its exporter's maximum, which the host reports.
             if host_max {
-                lines.push(
-                    "    if self.imports.memory_max_pages().is_some_and(|max| new_pages > max) {"
-                        .to_string(),
-                );
+                lines.push(format!(
+                    "    if self.imports.{}().is_some_and(|max| new_pages > max) {{",
+                    host_max_method(mem)
+                ));
                 lines.push("        return -1;".to_string());
                 lines.push("    }".to_string());
             } else if let Some(max) = max_pages {
@@ -509,7 +515,7 @@ pub(super) fn shared_helper_lines(helper: Helper) -> Vec<String> {
     // (`SharedMemory::with_max`, enforced in `SharedMemory::grow`); an imported
     // shared memory relies on the reservation the host made. Either way the
     // template's per-memory bound is not used here.
-    let base = base_helper_lines(helper, None, false);
+    let base = base_helper_lines(helper, 0, None, false);
     let ctx = AccessCtx {
         name: helper_name(helper).to_string(),
         read: "__m".to_string(),
@@ -555,7 +561,12 @@ pub(super) fn shared_helper_lines(helper: Helper) -> Vec<String> {
     clippy::expect_used,
     reason = "every memory helper but `Grow` has a section in mem_helpers.tpl, which tests cover"
 )]
-fn base_helper_lines(helper: Helper, max_pages: Option<u64>, host_max: bool) -> Vec<String> {
+fn base_helper_lines(
+    helper: Helper,
+    mem: u32,
+    max_pages: Option<u64>,
+    host_max: bool,
+) -> Vec<String> {
     match helper {
         // `delta` is an unsigned page count. Growth past the memory's own bound,
         // `min(declared maximum, wasm32 limit of 65536 pages = 4 GiB)`, fails
@@ -566,7 +577,8 @@ fn base_helper_lines(helper: Helper, max_pages: Option<u64>, host_max: bool) -> 
             "    let new_pages = old_pages + (delta as u32 as u64);".to_string(),
             if host_max {
                 format!(
-                    "    if new_pages > self.imports.memory_max_pages().map_or({WASM_MAX_PAGES}, |m| m.min({WASM_MAX_PAGES})) {{"
+                    "    if new_pages > self.imports.{}().map_or({WASM_MAX_PAGES}, |m| m.min({WASM_MAX_PAGES})) {{",
+                    host_max_method(mem)
                 )
             } else {
                 format!(
@@ -619,7 +631,7 @@ mod tests {
             .count();
         assert_eq!(sections, HELPER_ORDER.len() - 1);
         for helper in HELPER_ORDER.into_iter().filter(|h| *h != Helper::Grow) {
-            let lines = base_helper_lines(helper, None, false);
+            let lines = base_helper_lines(helper, 0, None, false);
             assert!(
                 lines
                     .first()
@@ -659,7 +671,7 @@ mod tests {
     #[test]
     fn address_templates_use_placeholders_not_32bit_literals() {
         for helper in HELPER_ORDER {
-            for line in base_helper_lines(helper, Some(5), false) {
+            for line in base_helper_lines(helper, 0, Some(5), false) {
                 assert!(
                     !line.contains("addr: i32") && !line.contains("offset: u32"),
                     "{}: {line}",
@@ -670,6 +682,17 @@ mod tests {
                     "{}: {line}",
                     helper_name(helper)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_host_bounded_grow_asks_its_own_memory_for_the_maximum() {
+        for (mem, method) in [(0, "memory_max_pages"), (2, "memory2_max_pages")] {
+            for memory64 in [false, true] {
+                let lines = helper_lines(Helper::Grow, mem, None, true, false, false, memory64);
+                let src = lines.join("\n");
+                assert!(src.contains(&format!("self.imports.{method}()")), "{src}");
             }
         }
     }

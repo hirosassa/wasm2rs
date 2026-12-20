@@ -2,7 +2,7 @@
 
 use crate::TranspileError;
 use crate::codegen::helpers::table_accessor;
-use crate::codegen::{ModuleCtx, ModuleParts, index_u32, table_elem_rust};
+use crate::codegen::{ModuleCtx, ModuleParts, host_memory_methods, index_u32, table_elem_rust};
 
 /// The host API of `TranspileOptions::fuel`: set, refill (saturating) and read the budget.
 pub(super) fn fuel_accessor_lines() -> Vec<String> {
@@ -55,10 +55,11 @@ pub(super) fn memory_accessor_lines(parts: &ModuleParts<'_>, ctx: &ModuleCtx<'_>
                 format!("memory{i}"),
             )
         };
-        let (borrow, borrow_mut) = if i == 0 && m.imported {
+        let (borrow, borrow_mut) = if m.host_lent() {
+            let (host_get, host_get_mut, _) = host_memory_methods(i);
             (
-                "self.imports.memory()".to_string(),
-                "self.imports.memory_mut()".to_string(),
+                format!("self.imports.{host_get}()"),
+                format!("self.imports.{host_get_mut}()"),
             )
         } else {
             let field = if i == 0 {

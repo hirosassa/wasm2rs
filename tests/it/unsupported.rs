@@ -90,17 +90,6 @@ fn assert_invalid(wat: &str) {
 }
 
 #[test]
-fn imported_non_zero_memory_is_rejected() {
-    // Multiple *defined* memories are now supported (see tests/multi_memory.rs),
-    // but a host-lent buffer is only wired up for memory 0, so an *imported*
-    // memory at a higher index remains unsupported.
-    assert_unsupported(
-        r#"(module (import "e" "m0" (memory 1)) (import "e" "m1" (memory 1)))"#,
-        "imported non-zero memory",
-    );
-}
-
-#[test]
 fn shared_memory64_is_rejected() {
     // Shared memory is backed by a `u32`-addressed `SharedMemory`, so a shared
     // 64-bit memory is not supported (a plain 64-bit memory is; see memory64.rs).
@@ -693,13 +682,14 @@ fn error_display_names_the_failure_kind() {
         "got {parse}",
     );
 
-    let wasm =
-        wat::parse_str(r#"(module (import "e" "m0" (memory 1)) (import "e" "m1" (memory 1)))"#)
-            .unwrap();
+    let wasm = wat::parse_str(
+        r#"(module (import "e" "m0" (memory 1)) (import "e" "m1" (memory 1 1 shared)))"#,
+    )
+    .unwrap();
     let unsupported = transpile(&wasm).unwrap_err();
     assert_eq!(
         unsupported.to_string(),
-        "unsupported: imported non-zero memory",
+        "unsupported: imported shared memory next to another memory",
     );
 
     assert_eq!(
@@ -961,8 +951,8 @@ fn parse_level_rejections_have_no_location() {
             "shared 64-bit memory",
         ),
         (
-            r#"(module (import "e" "m0" (memory 1)) (import "e" "m1" (memory 1)))"#,
-            "imported non-zero memory",
+            r#"(module (import "e" "m0" (memory 1)) (import "e" "m1" (memory 1 1 shared)))"#,
+            "imported shared memory next to another memory",
         ),
     ] {
         assert_eq!(located(wat, needle), (None, None), "{needle}");
