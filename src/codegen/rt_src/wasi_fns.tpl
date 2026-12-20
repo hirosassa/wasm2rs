@@ -346,8 +346,8 @@ fn wasi_fd_read(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
 
 // `fd_readdir(fd, buf, buf_len, cookie, bufused)` enumerates a
 // directory: fd 3 is the preopen root, and fd >= 4 is a directory
-// opened via `path_open` (whose recorded path is re-opened with
-// `read_dir`). It writes packed `dirent` records (a 24-byte header
+// opened via `path_open` (listed through the descriptor itself, so a
+// path swapped for a symlink afterwards changes nothing). It writes packed `dirent` records (a 24-byte header
 // then the name) starting at `cookie`, stores the byte count at
 // `bufused`, and truncates the final record when the buffer fills
 // (then bufused == buf_len signals "call again"). A synthetic "."
@@ -356,34 +356,21 @@ fn wasi_fd_read(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
 // a file table (`FdReaddir` forces `wasi_files`).
 //# FdReaddir
 fn wasi_fd_readdir(&mut self, a0: i32, a1: i32, a2: i32, a3: i64, a4: i32) -> i32 {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::DirEntryExt;
-    let dir = if a0 == 3 {
-        self.wasi_preopen.clone()
+    let dirf = if a0 == 3 {
+        match std::fs::File::open(&self.wasi_preopen) { Ok(f) => f, Err(e) => return Self::wasi_errno(&e) }
     } else {
         let idx = a0 as u32 as usize;
-        match @FDS@.get(idx.wrapping_sub(4)).and_then(|s| s.as_ref()) {
-            Some((_, p)) => p.clone(),
+        match @FDS@.get(idx.wrapping_sub(4)).and_then(|s| s.as_ref()).map(|t| t.0.try_clone()) {
+            Some(Ok(f)) => f,
+            Some(Err(e)) => return Self::wasi_errno(&e),
             None => return 8,
         }
     };
-    if !self.wasi_confine(&dir, true) {
-        return 76;
-    }
     let mut entries: Vec<(u64, Vec<u8>, u8)> = vec![(0, b".".to_vec(), 3u8), (0, b"..".to_vec(), 3u8)];
-    let rd = match std::fs::read_dir(&dir) {
-        Ok(rd) => rd,
+    let mut reals = match Self::wasi_list_dir(&dirf) {
+        Ok(r) => r,
         Err(e) => return Self::wasi_errno(&e),
     };
-    let mut reals: Vec<(u64, Vec<u8>, u8)> = Vec::new();
-    for ent in rd {
-        let ent = match ent { Ok(e) => e, Err(_) => return 29 };
-        let ftype = match ent.file_type() {
-            Ok(t) => if t.is_dir() { 3u8 } else if t.is_symlink() { 7u8 } else if t.is_file() { 4u8 } else { 0u8 },
-            Err(_) => 0u8,
-        };
-        reals.push((ent.ino(), ent.file_name().as_bytes().to_vec(), ftype));
-    }
     reals.sort_by(|a, b| a.1.cmp(&b.1));
     entries.extend(reals);
     let buf = a1 as u32 as usize;
@@ -701,9 +688,9 @@ fn wasi_environ_get(&mut self, a0: i32, a1: i32) -> i32 {
 // rights_inheriting, fdflags, opened_fd)` opens a file *within* the
 // preopen (fd 3). Absolute paths and ".." escapes are refused with
 // ENOTCAPABLE (76); the new descriptor is written at `opened_fd`.
-// Containment is lexical (component-wise) plus `wasi_confine`, which
-// canonicalizes the resolved path so a symlink pointing outside the
-// preopen is refused too.
+// Containment is lexical (component-wise) plus `wasi_resolve`, which walks
+// the path below directory handles without following a symlink out of the
+// preopen, and opens the final name in the same step.
 //# PathOpen
 fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i64, a6: i64, a7: i32, a8: i32) -> i32 {
     if a0 != 3 {
@@ -714,25 +701,22 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
     let excl = a4 & 0x4 != 0;
     let trunc = a4 & 0x8 != 0;
     let want_write = (a5 as u64) & (1 << 6) != 0;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    if want_write || creat || trunc {
-        opts.write(true);
-    }
-    if creat {
-        opts.create(true);
+    let mut flags = if want_write || creat || trunc { 2 } else { 0 };
+    if creat || excl {
+        flags |= Self::WASI_O_CREAT;
     }
     if excl {
-        opts.create_new(true);
+        flags |= Self::WASI_O_EXCL;
     }
     if trunc {
-        opts.truncate(true);
+        flags |= Self::WASI_O_TRUNC;
     }
-    let file = match opts.open(&full) {
+    let file = match Self::wasi_open_file(&full.0, &full.1, flags, 0o666) {
         Ok(f) => f,
         Err(e) => return Self::wasi_errno(&e),
     };
-@alloc_fd(file, full)@
+    let stored = self.wasi_preopen.join(&full_rel);
+@alloc_fd(file, stored)@
     let fd = idx as u32 + 4;
     let w = a8 as u32 as usize;
     @MEM_MUT@[Self::wasi_span(w as u64, 4)].copy_from_slice(&fd.to_le_bytes());
@@ -744,14 +728,14 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
 // `filestat` (filetype @16, nlink=1 @24, size @32). Path containment
 // is as in `path_open`: absolute paths, ".." escapes, and symlink
 // escapes are refused with ENOTCAPABLE (76). `flags` (symlink follow) is ignored;
-// `std::fs::metadata` follows symlinks.
+// a symlink is always followed.
 //# PathFilestatGet
 fn wasi_path_filestat_get(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> i32 {
     if a0 != 3 {
         return 8;
     }
 @contain(rel, a2, a3, true)@
-    let meta = match std::fs::metadata(&rel) {
+    let meta = match Self::wasi_open_stat(&rel.0, &rel.1).and_then(|f| f.metadata()) {
         Ok(m) => m,
         Err(e) => return Self::wasi_errno(&e),
     };
@@ -776,7 +760,7 @@ fn wasi_path_create_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
         return 8;
     }
 @contain(rel, a1, a2, false)@
-    match std::fs::create_dir(&rel) {
+    match Self::wasi_mkdirat(&rel.0, &rel.1) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
     }
@@ -793,7 +777,7 @@ fn wasi_path_remove_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
         return 8;
     }
 @contain(rel, a1, a2, false)@
-    match std::fs::remove_dir(&rel) {
+    match Self::wasi_unlinkat(&rel.0, &rel.1, true) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
     }
@@ -810,7 +794,7 @@ fn wasi_path_unlink_file(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
         return 8;
     }
 @contain(rel, a1, a2, false)@
-    match std::fs::remove_file(&rel) {
+    match Self::wasi_unlinkat(&rel.0, &rel.1, false) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
     }
@@ -825,7 +809,7 @@ fn wasi_path_rename(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: 
     }
 @contain(old, a1, a2, false)@
 @contain(new, a4, a5, false)@
-    match std::fs::rename(&old, &new) {
+    match Self::wasi_renameat(&old, &new) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
     }
@@ -835,7 +819,7 @@ fn wasi_path_rename(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: 
 // `new_path` (contained in the preopen, fd 3). `old_path` is the
 // link's *contents*, stored verbatim; an absolute target is refused
 // (ENOTCAPABLE) and a relative one that climbs out of the preopen
-// is caught when a later path resolves through it (`wasi_confine`).
+// is caught when a later path resolves through it (`wasi_resolve`).
 //# PathSymlink
 fn wasi_path_symlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> i32 {
     if a2 != 3 {
@@ -849,7 +833,8 @@ fn wasi_path_symlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> 
         return 76;
     }
 @contain(link, a3, a4, false)@
-    match std::os::unix::fs::symlink(&target, &link) {
+    let tc = match std::ffi::CString::new(target) { Ok(c) => c, Err(_) => return 28 };
+    match Self::wasi_symlinkat(&tc, &link.0, &link.1) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
     }
@@ -857,16 +842,17 @@ fn wasi_path_symlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> 
 
 // `path_link(old_fd, old_flags, old_path, new_fd, new_path)` creates
 // a hard link at `new_path` to `old_path`; both dirfds must be fd 3
-// and both paths are contained. `old_flags` (symlink follow) is
-// ignored (`std::fs::hard_link` does not follow the final symlink).
+// and both paths are contained. With `old_flags` bit 0 (symlink
+// follow) a symlink as `old_path` is resolved and the link is made to
+// what it points at; without it the symlink itself is linked.
 //# PathLink
 fn wasi_path_link(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32) -> i32 {
     if a0 != 3 || a4 != 3 {
         return 8;
     }
-@contain(old, a2, a3, true)@
+@contain(old, a2, a3, (a1 & 1 != 0))@
 @contain(new, a5, a6, false)@
-    match std::fs::hard_link(&old, &new) {
+    match Self::wasi_linkat(&old, &new) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
     }
@@ -1046,15 +1032,11 @@ fn wasi_path_filestat_set_times(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a
         return 8;
     }
 @times(a4, a5, a6)@
-@contain(p, a2, a3, true)@
-    if a1 & 1 == 0 {
-        match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_symlink() => return 58,
-            Ok(_) => {}
-            Err(e) => return Self::wasi_errno(&e),
-        }
+@contain(p, a2, a3, (a1 & 1 != 0))@
+    if a1 & 1 == 0 && Self::wasi_readlinkat(&p.0, &p.1).is_ok() {
+        return 58;
     }
-    match std::fs::File::open(&p).and_then(|f| f.set_times(times)) { Ok(_) => 0, Err(e) => Self::wasi_errno(&e) }
+    match Self::wasi_openat(&p.0, &p.1, 0, 0).and_then(|f| f.set_times(times)) { Ok(_) => 0, Err(e) => Self::wasi_errno(&e) }
 }
 
 // `path_readlink(fd, path, path_len, buf, buf_len, bufused)` copies a
@@ -1062,16 +1044,14 @@ fn wasi_path_filestat_set_times(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a
 // byte count at `bufused`. A path that is not a symlink is EINVAL.
 //# PathReadlink
 fn wasi_path_readlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32) -> i32 {
-    use std::os::unix::ffi::OsStrExt;
     if a0 != 3 {
         return 8;
     }
 @contain(p, a1, a2, false)@
-    let target = match std::fs::read_link(&p) {
+    let bytes = match Self::wasi_readlinkat(&p.0, &p.1) {
         Ok(t) => t,
         Err(e) => return Self::wasi_errno(&e),
     };
-    let bytes = target.as_os_str().as_bytes();
     let n = bytes.len().min(a4 as u32 as usize);
     let b = a3 as u32 as usize;
     @MEM_MUT@[Self::wasi_span(b as u64, n as u64)].copy_from_slice(&bytes[..n]);

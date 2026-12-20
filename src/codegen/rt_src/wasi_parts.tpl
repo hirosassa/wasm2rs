@@ -8,8 +8,9 @@
 
 // Read a UTF-8 path from linear memory at (ptr `@2@`, len `@3@`), lexically
 // contain it, and bind the result — resolved against the instance's preopen
-// root — to a local named `@1@`. An absolute path, a `..` escape, or a symlink
-// resolving outside the preopen (`wasi_confine`, with `@4@` deciding whether the
+// root — to a local named `@1@`, the directory handle that holds the final name and that name
+// (a `(File, CString)`). An absolute path, a `..` escape, or a symlink
+// resolving outside the preopen (`wasi_resolve`, with `@4@` deciding whether the
 // final component is resolved) returns ENOTCAPABLE (76); invalid UTF-8 returns
 // EINVAL (28). The scratch locals are derived from `@1@`, so two uses in one body
 // (e.g. `path_rename`) do not collide.
@@ -26,10 +27,7 @@
             _ => return 76,
         }
     }
-    let @1@ = self.wasi_preopen.join(&@1@_rel);
-    if !self.wasi_confine(&@1@, @4@) {
-        return 76;
-    }
+    let @1@ = match self.wasi_resolve(&@1@_rel, @4@) { Ok(r) => r, Err(e) => return e };
 
 // Validate the `fst_flags` (bit 0 ATIM, 1 ATIM_NOW, 2 MTIM, 3 MTIM_NOW; a set and
 // its `_NOW` twin conflict) and build `times` from the nanosecond timestamps in

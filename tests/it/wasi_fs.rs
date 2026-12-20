@@ -1403,9 +1403,10 @@ fn main() {
     assert!(std::fs::symlink_metadata(dir.join("abs")).is_err());
 }
 
-// A directory fd keeps only its path, so swapping that path for a symlink after
-// the open must not let fd_readdir list outside the preopen: open "d", remove
-// it, put `d -> ..` in its place, then readdir the still-open fd (ENOTCAPABLE).
+// fd_readdir lists through the open directory descriptor, so swapping its path for a symlink
+// after the open must not let it list outside the preopen: open "d", remove it, put `d -> ..` in
+// its place, then readdir the still-open fd. It lists the (now empty) directory it holds: only
+// the synthetic `.` and `..` records (25 + 26 bytes), none of the entries of `..`.
 #[test]
 fn fd_readdir_on_a_swapped_directory_fd_cannot_escape() {
     let wat = fs_module(
@@ -1434,7 +1435,9 @@ fn main() {
     let mut i = Instance::new();
     assert_eq!(i.func5(), 0);
     assert_eq!(i.func6(), 0);
-    assert_eq!(i.func7(), 76, "readdir through a swapped-in symlink must be ENOTCAPABLE");
+    assert_eq!(i.func7(), 0, "readdir lists the directory the fd holds");
+    let used = u32::from_le_bytes([i.mem()[404], i.mem()[405], i.mem()[406], i.mem()[407]]);
+    assert_eq!(used, 25 + 26, "only `.` and `..`, nothing from the swapped-in target");
 }
 "#;
     exec("readdir_swap", &wat, extra, |d| {
@@ -1491,4 +1494,128 @@ fn main() {
         .status()
         .expect("run generated binary");
     assert!(status.success(), "descriptor reuse assertions failed");
+}
+
+// Resolution must not be check-then-use: while the guest opens `d/f.txt`, a sibling thread flips
+// the symlink `d` between a directory inside the preopen (`inner`) and one outside it. Every open
+// must see the inner file or be refused; never the secret behind the escaping target.
+#[test]
+fn path_open_survives_a_symlink_swapped_between_check_and_use() {
+    let outside = crate::common::scratch_dir("race_outside");
+    let name = outside
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("utf-8 scratch dir name")
+        .to_owned();
+    std::fs::write(outside.join("f.txt"), b"SECRET").expect("seed secret");
+    let wat = fs_module(
+        r#"(import "wasi_snapshot_preview1" "fd_read"
+             (func $rd (param i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_close"
+             (func $cl (param i32) (result i32)))
+           (data (i32.const 0) "\c8\00\00\00\10\00\00\00")
+           (data (i32.const 400) "d/f.txt")"#,
+        r#"(func (export "read_df") (result i32)
+             (local $e i32)
+             (local.set $e (call $po (i32.const 3) (i32.const 0) (i32.const 400) (i32.const 7)
+                       (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 300)))
+             (if (local.get $e) (then (return (local.get $e))))
+             (local.set $e (call $rd (i32.load (i32.const 300)) (i32.const 0) (i32.const 1) (i32.const 8)))
+             (drop (call $cl (i32.load (i32.const 300))))
+             (local.get $e))"#,
+    );
+    let extra = format!(
+        r#"
+fn main() {{
+    use std::sync::atomic::{{AtomicBool, Ordering}};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let flipper = {{
+        let stop = stop.clone();
+        std::thread::spawn(move || {{
+            let targets = ["inner".to_string(), "../{name}".to_string()];
+            let mut k = 0;
+            while !stop.load(Ordering::Relaxed) {{
+                let _ = std::fs::remove_file("tmp");
+                std::os::unix::fs::symlink(&targets[k % 2], "tmp").expect("tmp link");
+                std::fs::rename("tmp", "d").expect("swap d");
+                k += 1;
+            }}
+        }})
+    }};
+    let mut i = Instance::new();
+    let mut opened = 0;
+    for _ in 0..20000 {{
+        if i.func3() == 0 {{
+            opened += 1;
+            let n = u32::from_le_bytes([i.mem()[8], i.mem()[9], i.mem()[10], i.mem()[11]]) as usize;
+            let got = i.mem()[200..200 + n].to_vec();
+            assert_eq!(got, b"inner", "opened a file outside the preopen");
+        }}
+    }}
+    stop.store(true, Ordering::Relaxed);
+    flipper.join().expect("flipper");
+    assert!(opened > 0, "the inner directory was never opened");
+}}
+"#
+    );
+    exec("race_swap", &wat, &extra, |d| {
+        let _ = std::fs::remove_file(d.join("d"));
+        let _ = std::fs::remove_dir_all(d.join("inner"));
+        std::fs::create_dir(d.join("inner")).expect("inner");
+        std::fs::write(d.join("inner/f.txt"), b"inner").expect("seed inner");
+    });
+}
+
+// Resolving below directory handles still follows a symlink that stays inside the preopen: as a
+// middle component, as the final name, with a `..` in its target, and a loop ends in ELOOP (32).
+#[test]
+fn symlinks_inside_the_preopen_are_followed_and_loops_end() {
+    let open = |off: u32, len: u32| {
+        format!(
+            "(call $po (i32.const 3) (i32.const 0) (i32.const {off}) (i32.const {len})
+                       (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 400))"
+        )
+    };
+    let wat = fs_module(
+        r#"(data (i32.const 200) "ln_dir/f.txt")
+           (data (i32.const 220) "ln_file")
+           (data (i32.const 230) "sub/up")
+           (data (i32.const 240) "loop")
+           (data (i32.const 250) "trail")"#,
+        &format!(
+            r#"(func (export "mid") (result i32) {})
+               (func (export "last") (result i32) {})
+               (func (export "dotdot_target") (result i32) {})
+               (func (export "looped") (result i32) {})
+               (func (export "trailing_slash") (result i32) {})"#,
+            open(200, 12),
+            open(220, 7),
+            open(230, 6),
+            open(240, 4),
+            open(250, 5),
+        ),
+    );
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func1(), 0, "a symlink to a directory as a middle component");
+    assert_eq!(i.func2(), 0, "a symlink as the final name");
+    assert_eq!(i.func3(), 0, "a symlink whose target climbs and comes back inside");
+    assert_eq!(i.func4(), 32, "a symlink loop is ELOOP");
+    assert_eq!(i.func5(), 0, "a symlink to a directory with a trailing slash opens the directory");
+}
+"#;
+    exec("symlinks_inside", &wat, extra, |d| {
+        for n in ["sub", "ln_dir", "ln_file", "loop", "trail"] {
+            let _ = std::fs::remove_dir_all(d.join(n));
+            let _ = std::fs::remove_file(d.join(n));
+        }
+        std::fs::create_dir(d.join("sub")).expect("sub");
+        std::fs::write(d.join("sub/f.txt"), b"x").expect("f");
+        std::os::unix::fs::symlink("sub", d.join("ln_dir")).expect("ln_dir");
+        std::os::unix::fs::symlink("sub/f.txt", d.join("ln_file")).expect("ln_file");
+        std::os::unix::fs::symlink("../ln_file", d.join("sub/up")).expect("up");
+        std::os::unix::fs::symlink("loop", d.join("loop")).expect("loop");
+        std::os::unix::fs::symlink("sub/", d.join("trail")).expect("trail");
+    });
 }
