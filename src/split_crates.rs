@@ -97,8 +97,9 @@ struct Item<'a> {
 /// Split `source`, the output of a transpilation with `cgu > 0` (a single file, or a component
 /// with its glue), into the crates described in the module documentation.
 ///
-/// `parts` is the number of `wasm2rs_part{k}` crates, at least 1. The functions are dealt out in
-/// order, `1/parts` of the lines each.
+/// `parts` is the number of `wasm2rs_part{k}` crates, at least 1. The functions are dealt out by
+/// estimated cost (`assign_parts`), so that the few huge ones do not end up in one part (#582);
+/// the functions of a part keep their order in the module.
 ///
 /// A module without state is returned as it is, as the one crate `wasm2rs_top`.
 ///
@@ -248,27 +249,16 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
         dispatchers.push((h.name, h.params, h.after, item));
     }
 
-    // `parts` runs of functions of about the same number of lines
-    let total: usize = funcs.iter().map(|f| f.lines.len()).sum();
-    let per = total.div_ceil(parts).max(1);
-    let mut part_of = Vec::with_capacity(funcs.len());
-    let mut acc = 0usize;
-    for f in &funcs {
-        part_of.push((acc / per).min(parts - 1));
-        acc += f.lines.len();
-    }
-    // `part_of` never decreases, so each part is one run of `funcs`
-    let mut runs: Vec<&[Func]> = Vec::with_capacity(parts);
-    let mut rest: &[Func] = &funcs;
-    for k in 0..parts {
-        let n = part_of
-            .iter()
-            .skip(funcs.len() - rest.len())
-            .take_while(|&&p| p == k)
-            .count();
-        let (run, tail) = rest.split_at(n);
-        runs.push(run);
-        rest = tail;
+    // each part gets about the same estimated cost, not the same number of lines (#582): a few
+    // huge functions are most of the `rustc` time and memory of a module
+    let sizes: Vec<usize> = funcs.iter().map(|f| f.lines.len()).collect();
+    let part_of = assign_parts(&sizes, parts);
+    // the functions of a part keep their order in the module
+    let mut runs: Vec<Vec<&Func>> = vec![Vec::new(); parts];
+    for (f, &k) in funcs.iter().zip(&part_of) {
+        if let Some(run) = runs.get_mut(k) {
+            run.push(f);
+        }
     }
 
     // the core, the parts and the top crate are independent texts: one thread for each of the
@@ -372,7 +362,7 @@ fn split_lines_in(source: &str, min_piece: usize) -> Result<Vec<&str>, Transpile
 
 /// The text of each part crate. The parts do not depend on each other, so they are rendered on
 /// up to one thread per core.
-fn render_parts(runs: &[&[Func]], g: &Generics) -> Result<Vec<String>, TranspileError> {
+fn render_parts(runs: &[Vec<&Func>], g: &Generics) -> Result<Vec<String>, TranspileError> {
     let jobs = cores().min(runs.len());
     if jobs <= 1 {
         return runs.iter().map(|run| render_part(run, g)).collect();
@@ -419,7 +409,7 @@ fn map_on_threads<T: Send, R: Send>(
 }
 
 /// One part crate: the header, then `mod cgu_j` blocks of about `LINES_PER_CGU` lines.
-fn render_part(funcs: &[Func], g: &Generics) -> Result<String, TranspileError> {
+fn render_part(funcs: &[&Func], g: &Generics) -> Result<String, TranspileError> {
     let mut text =
         format!("#![allow(warnings)]\nextern crate {CORE_CRATE}; use {CORE_CRATE}::*;\n");
     let (mut mods, mut in_last) = (0usize, LINES_PER_CGU);
@@ -439,6 +429,37 @@ fn render_part(funcs: &[Func], g: &Generics) -> Result<String, TranspileError> {
         text.push_str(&format!("}}\npub use cgu_{}::*;\n", mods - 1));
     }
     Ok(text)
+}
+
+/// Past this many lines a function costs more than its size: `rustc` borrow-checks one body with
+/// state of about locals x blocks, so the time and memory of a function of 40 000 lines are
+/// several times those of four of 10 000 (#582: the 93 000-line dispatch of the GoogleSQL
+/// module is 28.6 s and 4.2 GB of one part, the 300 000 lines around it 9 s and 1 GB).
+const COST_KNEE: usize = 10_000;
+
+/// The estimated cost of a function of `lines` lines, in lines: its size plus `lines^2 / COST_KNEE`.
+/// It is close to what was measured for the functions of 28 000 to 93 000 lines (#582).
+fn func_cost(lines: usize) -> usize {
+    lines.saturating_add(lines.saturating_mul(lines) / COST_KNEE)
+}
+
+/// The part of each function (`sizes` are their numbers of lines), `0..parts`: the greedy
+/// longest-processing-time rule, the most costly function first to the part with the least
+/// cost so far, ties to the lowest part and the lowest function. The heaviest part is at most
+/// the mean plus the heaviest function, and the result depends on `sizes` only.
+fn assign_parts(sizes: &[usize], parts: usize) -> Vec<usize> {
+    let mut order: Vec<(usize, usize)> = sizes.iter().copied().enumerate().collect();
+    order.sort_by_key(|&(i, n)| (std::cmp::Reverse(n), i));
+    let mut load = vec![0usize; parts.max(1)];
+    let mut placed: Vec<(usize, usize)> = Vec::with_capacity(sizes.len());
+    for (i, n) in order {
+        if let Some((k, l)) = load.iter_mut().enumerate().min_by_key(|(_, l)| **l) {
+            *l = l.saturating_add(func_cost(n));
+            placed.push((i, k));
+        }
+    }
+    placed.sort_unstable();
+    placed.into_iter().map(|(_, k)| k).collect()
 }
 
 /// The name of the crate of part `k`.
@@ -1085,5 +1106,68 @@ mod tests {
         assert!(got[0].starts_with("pub static "), "{got:?}");
         assert_eq!(got.get(1), Some(&lines[1]));
         assert_eq!(got.get(2), Some(&"pub fn real() {}"), "{got:?}");
+    }
+
+    /// The cost of the part `assign_parts` gives to part `k`.
+    fn load_of(sizes: &[usize], part_of: &[usize], k: usize) -> usize {
+        sizes
+            .iter()
+            .zip(part_of)
+            .filter(|(_, p)| **p == k)
+            .map(|(n, _)| func_cost(*n))
+            .sum()
+    }
+
+    #[test]
+    fn a_huge_function_gets_a_part_to_itself() {
+        let mut sizes = vec![93_000];
+        sizes.extend(std::iter::repeat_n(1_000, 60));
+        let part_of = assign_parts(&sizes, 4);
+        let giant = part_of[0];
+        assert_eq!(part_of.iter().filter(|&&k| k == giant).count(), 1);
+    }
+
+    #[test]
+    fn the_heaviest_part_is_within_the_greedy_bound() {
+        // the LPT bound: no more than the mean load plus the heaviest function
+        for (sizes, parts) in [
+            (
+                vec![93_000, 56_000, 54_000, 28_000, 17_000, 400, 300, 200],
+                8,
+            ),
+            ((1..=500).map(|i| i * 7 % 1_300 + 1).collect::<Vec<_>>(), 8),
+            (vec![5, 5, 5, 5, 5, 5, 5], 3),
+            (vec![10_000; 9], 4),
+        ] {
+            let part_of = assign_parts(&sizes, parts);
+            assert_eq!(part_of.len(), sizes.len());
+            let total: usize = sizes.iter().map(|&n| func_cost(n)).sum();
+            let max_item = sizes.iter().map(|&n| func_cost(n)).max().unwrap();
+            let bound = total.div_ceil(parts) + max_item;
+            for k in 0..parts {
+                assert!(
+                    load_of(&sizes, &part_of, k) <= bound,
+                    "part {k} of {sizes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_assignment_is_deterministic_and_stays_in_range() {
+        let sizes: Vec<usize> = (0..300).map(|i| i % 17 * 40 + 3).collect();
+        let a = assign_parts(&sizes, 5);
+        assert_eq!(a, assign_parts(&sizes, 5));
+        assert!(a.iter().all(|&k| k < 5));
+        // equal costs go to the lowest part first
+        assert_eq!(assign_parts(&[7, 7, 7], 3), [0, 1, 2]);
+        assert_eq!(assign_parts(&[], 3), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_cost_grows_faster_than_the_size_of_a_big_function() {
+        assert!(func_cost(0) == 0 && func_cost(1) >= 1);
+        assert!(func_cost(40_000) > 4 * func_cost(10_000));
+        assert!(func_cost(100) < 2 * 100 + 1);
     }
 }

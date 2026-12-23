@@ -245,7 +245,7 @@ It takes the text of a `--cgu` output of a stateful module and writes it as crat
 | crate | holds |
 |---|---|
 | `wasm2rs_core` | the `Imports` trait, `Instance` with its fields and memory/table helpers, `trait Funcs` (one associated function per function of the module and per `call_ref_tN` dispatcher) |
-| `wasm2rs_part{k}` | a run of the functions (`1/N` of the lines), each `fn funcN<H: Imports, F: Funcs<H>>(__inst, ..)`; a call is `F::funcM(__inst, ..)` |
+| `wasm2rs_part{k}` | a share of the functions (about `1/N` of the estimated cost, see below; in module order), each `fn funcN<H: Imports, F: Funcs<H>>(__inst, ..)`; a call is `F::funcM(__inst, ..)` |
 | `wasm2rs_top` | `struct Top` implementing `Funcs` (the part of each function, the dispatchers), `trait Api` (`new`, the exports, `funcN`: the methods that need the functions) and what followed the functions (the glue of a component) |
 
 The call graph has cycles, so the parts cannot depend on each other; they go through `F`, and
@@ -254,6 +254,33 @@ generic code (everything is generic over the host already, so the code was insta
 user's crate before as well). The parts need the core only and build in parallel; the CLI writes
 `build.sh`. Changes visible to a user: `Instance::new`, the exports and `funcN` are methods of
 `Api` (`use` it where they are called), and the output is a directory.
+
+### Which function goes to which part (#582)
+
+The parts used to be runs of `1/N` of the *lines*, which is not an even share of `rustc` time
+and memory: the cost of a function is superlinear in its size (the dataflow state of the borrow
+checker is about locals x blocks). On the GoogleSQL module (2.36 M lines, `--call-depth-limit=1800
+--split-crates=8`, `-C opt-level=0`, `rustc` only, one run each, parts built one after the other)
+part 6 held a 92 923-line flattened dispatch and took 37.8 s and 5.3 GB (that function alone:
+28.6 s and 4.2 GB; with its body stubbed to `loop {}` the part is 9.3 s and 1.1 GB), part 2 held
+three of 17 000 to 56 000 lines and took 21.2 s and 3.0 GB, and the other six parts 5.8-9.4 s and
+1.0-1.4 GB. The critical path (core + the slowest part + top) was 58.8 s.
+
+Now the functions are dealt out greedily: the most costly first, each to the part with the least
+cost so far (the longest-processing-time rule), the cost of a function of `n` lines being
+`n + n^2 / 10 000` (it matches the stubbing measurements above). The heaviest part is at most the
+mean plus the heaviest function; the result depends on the sizes only, and the functions of a
+part keep their order in the module. On the module above:
+
+| | slowest part | critical path |
+|---|---|---|
+| lines in runs (before) | 37.8 s | 58.8 s |
+| by estimated cost | 28.5 s (the 93 000-line function alone) | 49.7 s |
+| by estimated cost, `--split-dispatch=512` | 16.2 s | 37.3 s |
+
+A function is never cut, so the biggest one bounds the critical path: only `--split-dispatch`
+(a flattened dispatch) or `--outline` (a plain body) make it smaller. `--split-crates` does not
+turn `--split-dispatch` on; the last row is what it gives together with the balancing.
 
 Apple Silicon, `rustc +nightly 1.102`, `-C opt-level=1`, footprint, one run each, the JS
 component (jco, `--cgu=500`, 13 003 functions, 1.97 M lines) and the Python one (componentize-py,

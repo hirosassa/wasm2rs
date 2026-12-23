@@ -370,3 +370,57 @@ fn a_wasi_module_with_path_functions_splits_too() {
     let got = run_split("split_wasi_2", &source, 2, main);
     assert_eq!(got, want);
 }
+
+/// One function of 8000 statements and eight of 300: the big one costs more than the other
+/// eight together.
+fn one_big_function() -> String {
+    let body = |n: usize, f: usize| {
+        let mut s = format!("(func (export \"f{f}\") (param i32) (result i32)\n");
+        for k in 0..n {
+            s.push_str(&format!(
+                "(local.set 0 (i32.add (local.get 0) (i32.const {})))\n",
+                k % 7 + f
+            ));
+        }
+        s.push_str("(i32.store (i32.const 0) (local.get 0))\n(local.get 0))\n");
+        s
+    };
+    let mut wat = String::from("(module (memory 1)\n");
+    wat.push_str(&body(8000, 0));
+    for f in 1..9 {
+        wat.push_str(&body(300, f));
+    }
+    wat.push(')');
+    wat
+}
+
+#[test]
+fn a_huge_function_does_not_share_its_part_and_the_rest_is_spread() {
+    let source = transpile(&one_big_function(), &options());
+    let crates = wasm2rs::split_crates(&source, 3).expect("split");
+    let count = |k: usize| crates[1 + k].source.matches("pub fn func").count();
+    // part 0 is the first of the least loaded: the big function, dealt out first, is alone
+    assert_eq!(count(0), 1, "the big function");
+    assert!(crates[1].source.contains("pub fn func0<"));
+    assert_eq!((count(1), count(2)), (4, 4), "the eight small ones");
+    // the same text again: the assignment depends on the source only
+    let again = wasm2rs::split_crates(&source, 3).expect("split");
+    for (a, b) in crates.iter().zip(&again) {
+        assert_eq!(a.source, b.source, "{}", a.name);
+    }
+}
+
+#[test]
+fn the_functions_of_a_part_keep_their_order_in_the_module() {
+    let source = transpile(&one_big_function(), &options());
+    let crates = wasm2rs::split_crates(&source, 3).expect("split");
+    for part in &crates[1..4] {
+        let at: Vec<usize> = (0..9)
+            .filter_map(|f| part.source.find(&format!("pub fn func{f}<")))
+            .collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{}", part.name);
+    }
+    let main = r#"fn main() { let mut m = Instance::new(); println!("{} {} {}", m.f0(1), m.f4(2), m.f8(3)); }"#;
+    let want = unsplit("split_balance_plain", &source, main);
+    assert_eq!(run_split("split_balance", &source, 3, main), want);
+}
