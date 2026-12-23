@@ -317,14 +317,14 @@ fn a_method_that_calls_a_method_of_the_top_crate_goes_there_too() {
     );
 }
 
-/// Six functions of 6000 statements each: more lines than a part puts in one `mod`.
-fn long_functions() -> String {
+/// A module of functions `f0`, `f1`, .. of `sizes[i]` statements each.
+fn sized_functions(sizes: &[usize]) -> String {
     let mut wat = String::from("(module (memory 1)\n");
-    for f in 0..6 {
+    for (f, n) in sizes.iter().enumerate() {
         wat.push_str(&format!(
             "(func (export \"f{f}\") (param i32) (result i32)\n"
         ));
-        for k in 0..6000 {
+        for k in 0..*n {
             wat.push_str(&format!(
                 "(local.set 0 (i32.add (local.get 0) (i32.const {})))\n",
                 k % 7 + f
@@ -334,6 +334,11 @@ fn long_functions() -> String {
     }
     wat.push(')');
     wat
+}
+
+/// Six functions of 6000 statements each: more lines than a part puts in one `mod`.
+fn long_functions() -> String {
+    sized_functions(&[6000; 6])
 }
 
 #[test]
@@ -374,24 +379,9 @@ fn a_wasi_module_with_path_functions_splits_too() {
 /// One function of 8000 statements and eight of 300: the big one costs more than the other
 /// eight together.
 fn one_big_function() -> String {
-    let body = |n: usize, f: usize| {
-        let mut s = format!("(func (export \"f{f}\") (param i32) (result i32)\n");
-        for k in 0..n {
-            s.push_str(&format!(
-                "(local.set 0 (i32.add (local.get 0) (i32.const {})))\n",
-                k % 7 + f
-            ));
-        }
-        s.push_str("(i32.store (i32.const 0) (local.get 0))\n(local.get 0))\n");
-        s
-    };
-    let mut wat = String::from("(module (memory 1)\n");
-    wat.push_str(&body(8000, 0));
-    for f in 1..9 {
-        wat.push_str(&body(300, f));
-    }
-    wat.push(')');
-    wat
+    let mut sizes = vec![8000];
+    sizes.extend([300; 8]);
+    sized_functions(&sizes)
 }
 
 #[test]

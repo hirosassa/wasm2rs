@@ -278,6 +278,12 @@ part keep their order in the module. On the module above:
 | by estimated cost | 28.5 s (the 93 000-line function alone) | 49.7 s |
 | by estimated cost, `--split-dispatch=512` | 16.2 s | 37.3 s |
 
+The cost formula is fitted to this one module at `-C opt-level=0` (and the times are of parts built
+one after the other; `build.sh` runs them in parallel, where memory and core contention matter), so
+it is an estimate, not a model of `rustc`. Moving one function can reshuffle many others between
+parts (the parts are no longer runs of the module), so a part's text is not stable across small
+changes of the input.
+
 A function is never cut, so the biggest one bounds the critical path: only `--split-dispatch`
 (a flattened dispatch) or `--outline` (a plain body) make it smaller. `--split-crates` does not
 turn `--split-dispatch` on; the last row is what it gives together with the balancing.

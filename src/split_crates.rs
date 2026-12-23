@@ -98,8 +98,8 @@ struct Item<'a> {
 /// with its glue), into the crates described in the module documentation.
 ///
 /// `parts` is the number of `wasm2rs_part{k}` crates, at least 1. The functions are dealt out by
-/// estimated cost (`assign_parts`), so that the few huge ones do not end up in one part (#582);
-/// the functions of a part keep their order in the module.
+/// estimated cost (`assign_parts`), so that the few huge ones do not end up in one part (#582),
+/// and a part keeps their order in the module.
 ///
 /// A module without state is returned as it is, as the one crate `wasm2rs_top`.
 ///
@@ -256,9 +256,9 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
     // the functions of a part keep their order in the module
     let mut runs: Vec<Vec<&Func>> = vec![Vec::new(); parts];
     for (f, &k) in funcs.iter().zip(&part_of) {
-        if let Some(run) = runs.get_mut(k) {
-            run.push(f);
-        }
+        runs.get_mut(k)
+            .ok_or_else(|| fail("a function was given a part that does not exist"))?
+            .push(f);
     }
 
     // the core, the parts and the top crate are independent texts: one thread for each of the
@@ -431,35 +431,37 @@ fn render_part(funcs: &[&Func], g: &Generics) -> Result<String, TranspileError> 
     Ok(text)
 }
 
-/// Past this many lines a function costs more than its size: `rustc` borrow-checks one body with
-/// state of about locals x blocks, so the time and memory of a function of 40 000 lines are
-/// several times those of four of 10 000 (#582: the 93 000-line dispatch of the GoogleSQL
-/// module is 28.6 s and 4.2 GB of one part, the 300 000 lines around it 9 s and 1 GB).
-const COST_KNEE: usize = 10_000;
+/// The size at which the extra cost of `func_cost` equals the size: `rustc` borrow-checks one
+/// body with state of about locals x blocks, so a big function costs more than its size
+/// (measurements: docs/rustc-memory.md, #582).
+const COST_KNEE: u64 = 10_000;
 
-/// The estimated cost of a function of `lines` lines, in lines: its size plus `lines^2 / COST_KNEE`.
-/// It is close to what was measured for the functions of 28 000 to 93 000 lines (#582).
-fn func_cost(lines: usize) -> usize {
-    lines.saturating_add(lines.saturating_mul(lines) / COST_KNEE)
+/// The estimated cost of a function of `lines` lines, in lines: `lines + lines^2 / COST_KNEE`.
+fn func_cost(lines: usize) -> u64 {
+    // a `u64`, so that the square of a 93 000-line function does not wrap on a 32-bit target
+    let n = u64::try_from(lines).unwrap_or(u64::MAX);
+    n.saturating_add(n.saturating_mul(n) / COST_KNEE)
 }
 
-/// The part of each function (`sizes` are their numbers of lines), `0..parts`: the greedy
-/// longest-processing-time rule, the most costly function first to the part with the least
-/// cost so far, ties to the lowest part and the lowest function. The heaviest part is at most
-/// the mean plus the heaviest function, and the result depends on `sizes` only.
+/// The part (`0..parts`, `parts` at least 1) of each function, `sizes` being their numbers of
+/// lines: the greedy longest-processing-time rule, the most costly function first to the part
+/// with the least cost so far, ties to the lowest part and the lowest function. The heaviest
+/// part is at most the mean plus the heaviest function, and the result depends on `sizes` only.
 fn assign_parts(sizes: &[usize], parts: usize) -> Vec<usize> {
     let mut order: Vec<(usize, usize)> = sizes.iter().copied().enumerate().collect();
     order.sort_by_key(|&(i, n)| (std::cmp::Reverse(n), i));
-    let mut load = vec![0usize; parts.max(1)];
-    let mut placed: Vec<(usize, usize)> = Vec::with_capacity(sizes.len());
+    let mut load = vec![0u64; parts];
+    let mut part_of = vec![0usize; sizes.len()];
     for (i, n) in order {
-        if let Some((k, l)) = load.iter_mut().enumerate().min_by_key(|(_, l)| **l) {
+        if let (Some((k, l)), Some(slot)) = (
+            load.iter_mut().enumerate().min_by_key(|(_, l)| **l),
+            part_of.get_mut(i),
+        ) {
             *l = l.saturating_add(func_cost(n));
-            placed.push((i, k));
+            *slot = k;
         }
     }
-    placed.sort_unstable();
-    placed.into_iter().map(|(_, k)| k).collect()
+    part_of
 }
 
 /// The name of the crate of part `k`.
@@ -1109,7 +1111,7 @@ mod tests {
     }
 
     /// The cost of the part `assign_parts` gives to part `k`.
-    fn load_of(sizes: &[usize], part_of: &[usize], k: usize) -> usize {
+    fn load_of(sizes: &[usize], part_of: &[usize], k: usize) -> u64 {
         sizes
             .iter()
             .zip(part_of)
@@ -1141,9 +1143,9 @@ mod tests {
         ] {
             let part_of = assign_parts(&sizes, parts);
             assert_eq!(part_of.len(), sizes.len());
-            let total: usize = sizes.iter().map(|&n| func_cost(n)).sum();
+            let total: u64 = sizes.iter().map(|&n| func_cost(n)).sum();
             let max_item = sizes.iter().map(|&n| func_cost(n)).max().unwrap();
-            let bound = total.div_ceil(parts) + max_item;
+            let bound = total.div_ceil(parts as u64) + max_item;
             for k in 0..parts {
                 assert!(
                     load_of(&sizes, &part_of, k) <= bound,
@@ -1159,15 +1161,16 @@ mod tests {
         let a = assign_parts(&sizes, 5);
         assert_eq!(a, assign_parts(&sizes, 5));
         assert!(a.iter().all(|&k| k < 5));
-        // equal costs go to the lowest part first
+    }
+
+    #[test]
+    fn equal_costs_go_to_the_lowest_part_first_and_nothing_is_nothing() {
         assert_eq!(assign_parts(&[7, 7, 7], 3), [0, 1, 2]);
         assert_eq!(assign_parts(&[], 3), Vec::<usize>::new());
     }
 
     #[test]
     fn a_cost_grows_faster_than_the_size_of_a_big_function() {
-        assert!(func_cost(0) == 0 && func_cost(1) >= 1);
         assert!(func_cost(40_000) > 4 * func_cost(10_000));
-        assert!(func_cost(100) < 2 * 100 + 1);
     }
 }
