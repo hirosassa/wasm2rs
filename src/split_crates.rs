@@ -477,13 +477,14 @@ fn calls_function(line: &str) -> bool {
     })
 }
 
-/// The items of `impl Instance`: a method with its attributes, as `lines`.
+/// The items of `impl Instance`: a method or a one-line `const`, with its attributes, as `lines`.
 fn impl_items<'a>(body: &'a [&'a str]) -> Result<Vec<Item<'a>>, TranspileError> {
     let mut items = Vec::new();
     let mut i = 0;
     while i < body.len() {
         let line = body.get(i).copied().unwrap_or_default();
         let starts = line.starts_with("    #[")
+            || line.starts_with("    const ")
             || line.starts_with("    pub fn ")
             || line.starts_with("    fn ")
             || line.starts_with("    pub unsafe fn ")
@@ -494,9 +495,24 @@ fn impl_items<'a>(body: &'a [&'a str]) -> Result<Vec<Item<'a>>, TranspileError> 
         }
         let start = i;
         while body.get(i).is_some_and(|l| l.starts_with("    #[")) {
+            // a long `#[cfg(..)]` is wrapped over several lines
+            while body.get(i).is_some_and(|l| !l.trim_end().ends_with(']')) {
+                i += 1;
+            }
             i += 1;
         }
         let fn_line = body.get(i).copied().unwrap_or_default();
+        // a one-line `const NAME: T = ...;` (the runtime's `WASI_*`, possibly under `#[cfg]`)
+        if let Some(name) = fn_line
+            .strip_prefix("    const ")
+            .filter(|_| fn_line.trim_end().ends_with(';'))
+            .and_then(|r| r.split(':').next())
+        {
+            let lines = body.get(start..=i).ok_or_else(|| fail("a const ends"))?;
+            items.push(Item { name, lines });
+            i += 1;
+            continue;
+        }
         let after = fn_line
             .trim_start()
             .trim_start_matches("pub ")
@@ -671,12 +687,13 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
     for item in core_items {
         for l in item.lines {
             // an item that is private in the generated text is reached from the other crates
-            match l.strip_prefix("    fn ") {
-                Some(rest) => s.push_str(&format!("    pub fn {rest}\n")),
-                None => {
-                    s.push_str(l);
-                    s.push('\n');
-                }
+            if let Some(rest) = l.strip_prefix("    fn ") {
+                s.push_str(&format!("    pub fn {rest}\n"));
+            } else if let Some(rest) = l.strip_prefix("    const ") {
+                s.push_str(&format!("    pub const {rest}\n"));
+            } else {
+                s.push_str(l);
+                s.push('\n');
             }
         }
     }
