@@ -687,12 +687,13 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
     for item in core_items {
         for l in item.lines {
             // an item that is private in the generated text is reached from the other crates
-            match l.strip_prefix("    fn ") {
-                Some(rest) => s.push_str(&format!("    pub fn {rest}\n")),
-                None => {
-                    s.push_str(l);
-                    s.push('\n');
-                }
+            if let Some(rest) = l.strip_prefix("    fn ") {
+                s.push_str(&format!("    pub fn {rest}\n"));
+            } else if let Some(rest) = l.strip_prefix("    const ") {
+                s.push_str(&format!("    pub const {rest}\n"));
+            } else {
+                s.push_str(l);
+                s.push('\n');
             }
         }
     }
