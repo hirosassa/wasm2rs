@@ -349,3 +349,24 @@ fn a_part_with_many_lines_is_several_mods() {
     let want = unsplit("split_long_plain", &source, main);
     assert_eq!(run_split("split_long", &source, 1, main), want);
 }
+
+/// `path_open` makes the module carry `const WASI_*` items (some behind `#[cfg]`) in
+/// `impl Instance`: the split must keep them in the core instead of failing to read them.
+const WASI_PATHS: &str = r#"(module
+    (import "wasi_snapshot_preview1" "path_open"
+      (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+    (memory (export "memory") 1)
+    (data (i32.const 0) "missing")
+    (func (export "run") (result i32)
+      (call $open (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 7) (i32.const 0)
+        (i64.const 0) (i64.const 0) (i32.const 0) (i32.const 64))))"#;
+
+#[test]
+fn a_wasi_module_with_path_functions_splits_too() {
+    let source = transpile(WASI_PATHS, &options());
+    assert!(source.contains("const WASI_FLAGS"), "{source}");
+    let main = "fn main() { let mut m = Instance::new(); println!(\"{}\", m.run()); }";
+    let want = unsplit("split_wasi_plain", &source, main);
+    let got = run_split("split_wasi_2", &source, 2, main);
+    assert_eq!(got, want);
+}
