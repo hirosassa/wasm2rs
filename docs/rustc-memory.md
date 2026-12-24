@@ -288,7 +288,7 @@ A function is never cut, so the biggest one bounds the critical path: only `--sp
 (a flattened dispatch) or `--outline` (a plain body) make it smaller. `--split-crates` does not
 turn `--split-dispatch` on; the last row is what it gives together with the balancing.
 
-Do not turn it on for a production (optimized) build: it is an opt-in for a dev (`opt-level=0`)
+Do not turn `--split-dispatch` on for a production (optimized) build: it is an opt-in for a dev (`opt-level=0`)
 build that wants build time and memory first (#582). On the GoogleSQL module `--split-dispatch=512`
 takes the `opt-level=0` part builds from 52 s to 42 s (-19%) and the peak from 4.45 to 3.49 GB,
 but the run time of a release build (the pinned v0.4.0 wasm) gets much worse: parse about 2x,
