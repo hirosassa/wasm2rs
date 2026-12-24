@@ -288,6 +288,15 @@ A function is never cut, so the biggest one bounds the critical path: only `--sp
 (a flattened dispatch) or `--outline` (a plain body) make it smaller. `--split-crates` does not
 turn `--split-dispatch` on; the last row is what it gives together with the balancing.
 
+Do not turn it on for a production (optimized) build: it is an opt-in for a dev (`opt-level=0`)
+build that wants build time and memory first (#582). On the GoogleSQL module `--split-dispatch=512`
+takes the `opt-level=0` part builds from 52 s to 42 s (-19%) and the peak from 4.45 to 3.49 GB,
+but the run time of a release build (the pinned v0.4.0 wasm) gets much worse: parse about 2x,
+format about 4x, analyze +8-12% (the same for `N` = 256, 512, 1024 and 2048). `N = 4096` costs
+nothing at run time (+1%), but the `opt-level=0` part builds take 121 s instead of 52 s (about
+2.3x) and the memory does not improve. The `opt-level=3` build of the final crate takes 26-29
+minutes with or without it.
+
 Apple Silicon, `rustc +nightly 1.102`, `-C opt-level=1`, footprint, one run each, the JS
 component (jco, `--cgu=500`, 13 003 functions, 1.97 M lines) and the Python one (componentize-py,
 1.50 M lines):
