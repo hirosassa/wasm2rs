@@ -33,7 +33,8 @@ const WASI_AT_REMOVEDIR: i32 = Self::WASI_FLAGS[7];
 /// `rel` (already lexically contained: normal components only) below the preopen, as the
 /// directory that holds its final name and that name. A symlink met on the way is read
 /// and its target spliced into the walk, so it may lead anywhere inside the preopen but
-/// not out (`..` past the root is ENOTCAPABLE, 76). With `follow` a symlink as the final
+/// not out (`..` past the root is ENOTCAPABLE, 76). An absolute target restarts the walk at
+/// the preopen root, so `/b` means `<preopen>/b`. With `follow` a symlink as the final
 /// name is resolved too; without it the name is returned as is.
 #[cfg(unix)]
 fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::File, std::ffi::CString), i32> {
@@ -81,8 +82,11 @@ fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::
         if links > 40 {
             return Err(32);
         }
+        // An absolute target is read against the preopen root (chroot-like): the walk restarts at the
+        // preopen handle, so `..` in it still cannot climb out, and nothing outside is ever reached.
         if target.first() == Some(&b'/') {
-            return Err(76);
+            dir = std::fs::File::open(&self.wasi_preopen).map_err(|e| Self::wasi_errno(&e))?;
+            parents.clear();
         }
         pending.extend(target.split(|&b| b == b'/').rev().map(<[u8]>::to_vec));
     }
