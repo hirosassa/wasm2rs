@@ -44,6 +44,9 @@ fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::
     }
     // `dir` is the handle the walk is in; `parents` are the ones above it, popped by `..`.
     let mut dir = std::fs::File::open(&self.wasi_preopen).map_err(|e| Self::wasi_errno(&e))?;
+    // Kept for absolute symlink targets, so the restart is the directory the walk began in even if the
+    // preopen path is renamed or the cwd changes meanwhile.
+    let root = dir.try_clone().map_err(|e| Self::wasi_errno(&e))?;
     let mut parents: Vec<std::fs::File> = Vec::new();
     let mut pending: Vec<Vec<u8>> = rel.components().rev().map(|c| c.as_os_str().as_bytes().to_vec()).collect();
     let mut links = 0;
@@ -85,7 +88,7 @@ fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::
         // An absolute target is read against the preopen root (chroot-like): the walk restarts at the
         // preopen handle, so `..` in it still cannot climb out, and nothing outside is ever reached.
         if target.first() == Some(&b'/') {
-            dir = std::fs::File::open(&self.wasi_preopen).map_err(|e| Self::wasi_errno(&e))?;
+            dir = root.try_clone().map_err(|e| Self::wasi_errno(&e))?;
             parents.clear();
         }
         pending.extend(target.split(|&b| b == b'/').rev().map(<[u8]>::to_vec));
