@@ -1326,7 +1326,7 @@ dependencies = [
 
 [[package]]
 name = "wasm2rs"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "mimalloc",
  "wasm-encoder 0.264.0",
