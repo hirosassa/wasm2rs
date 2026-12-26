@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
 ### Fixed
 - The WASI preview1 shims that `wasm2rs` generates compile for Windows (`x86_64-pc-windows-msvc`) again (hirosassa/googlesql-rs#239): the generated code used `std::os::unix` and `std::os::fd`. The preopen name is read with `OsStr::as_encoded_bytes` (unchanged on Unix; WTF-8 on Windows). `fd_pread`/`fd_pwrite` have a Windows implementation (`seek_read`/`seek_write`, the descriptor's cursor put back afterwards) that is only reachable once Windows can open files; today no descriptor can be opened there. The `openat`-based path functions (`path_open`, `path_create_directory`, ...) remain Unix-only: on Windows they return `ENOTSUP`, as on any target whose open-flag values are not listed. Unix output is unchanged except for the new `cfg`-gated helpers. A new CI job cross type-checks a generated module for `x86_64-pc-windows-msvc`.
 - A symlink with an absolute target below a preopen is followed again (#585): since #575 the generated preview1 path functions refused it with `ENOTCAPABLE`, so on macOS a guest could not read tzdata through a `/` preopen (`/usr/share/zoneinfo -> /var/db/timezone/...`). The target is now read against the preopen root (chroot-like): the walk restarts at the preopen handle, so `..` in it still cannot climb out, nothing outside the preopen is reachable, and the loop limit and `O_NOFOLLOW` confinement of #575 are unchanged. A target that names a host path is now looked up inside the preopen (usually `ENOENT`) instead of failing with `ENOTCAPABLE`.
@@ -815,7 +817,8 @@ bounds checks, and trap behaviour).
   faster code on modules trusted to stay in bounds (an out-of-bounds access
   becomes undefined behaviour instead of a wasm trap).
 
-[Unreleased]: https://github.com/hirosassa/wasm2rs/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/hirosassa/wasm2rs/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/hirosassa/wasm2rs/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/hirosassa/wasm2rs/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/hirosassa/wasm2rs/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/hirosassa/wasm2rs/compare/v0.5.0...v0.6.0
