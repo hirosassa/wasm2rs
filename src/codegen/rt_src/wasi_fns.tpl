@@ -763,8 +763,8 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
 // `path_filestat_get(dirfd, flags, path, path_len, buf)` stats a path
 // within the preopen (fd 3) *without opening it*, writing a 64-byte
 // `filestat` (filetype @16, nlink=1 @24, size @32). Path containment
-// is as in `path_open`: absolute paths, ".." escapes, and symlink
-// escapes are refused with ENOTCAPABLE (76). `flags` (symlink follow) is ignored;
+// is as in `path_open`: absolute guest paths and ".." escapes
+// are refused with ENOTCAPABLE (76); an absolute symlink target is read inside the preopen. `flags` (symlink follow) is ignored;
 // a symlink is always followed.
 //# PathFilestatGet
 fn wasi_path_filestat_get(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> i32 {
@@ -789,8 +789,8 @@ fn wasi_path_filestat_get(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32
 // `path_create_directory(fd, path)`, `path_remove_directory(fd,
 // path)`, and `path_unlink_file(fd, path)` mutate a single path
 // within the preopen (fd 3). Path containment is as in `path_open`
-// (absolute paths, ".." escapes, and symlink escapes are
-// ENOTCAPABLE, 76).
+// (absolute guest paths and ".." escapes are
+// ENOTCAPABLE, 76; an absolute symlink target is read inside the preopen).
 //# PathCreateDirectory
 fn wasi_path_create_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
     if a0 != 3 {
@@ -806,8 +806,8 @@ fn wasi_path_create_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
 // `path_create_directory(fd, path)`, `path_remove_directory(fd,
 // path)`, and `path_unlink_file(fd, path)` mutate a single path
 // within the preopen (fd 3). Path containment is as in `path_open`
-// (absolute paths, ".." escapes, and symlink escapes are
-// ENOTCAPABLE, 76).
+// (absolute guest paths and ".." escapes are
+// ENOTCAPABLE, 76; an absolute symlink target is read inside the preopen).
 //# PathRemoveDirectory
 fn wasi_path_remove_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
     if a0 != 3 {
@@ -823,8 +823,8 @@ fn wasi_path_remove_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
 // `path_create_directory(fd, path)`, `path_remove_directory(fd,
 // path)`, and `path_unlink_file(fd, path)` mutate a single path
 // within the preopen (fd 3). Path containment is as in `path_open`
-// (absolute paths, ".." escapes, and symlink escapes are
-// ENOTCAPABLE, 76).
+// (absolute guest paths and ".." escapes are
+// ENOTCAPABLE, 76; an absolute symlink target is read inside the preopen).
 //# PathUnlinkFile
 fn wasi_path_unlink_file(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
     if a0 != 3 {

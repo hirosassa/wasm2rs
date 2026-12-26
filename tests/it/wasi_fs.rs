@@ -1619,3 +1619,73 @@ fn main() {
         std::os::unix::fs::symlink("sub/", d.join("trail")).expect("trail");
     });
 }
+
+// An absolute symlink target met below the preopen is read against the preopen root (macOS
+// `/usr/share/zoneinfo` is one, under a `/` preopen): `a -> /b` opens `<preopen>/b`, also as a middle
+// component and via a chain. It still cannot lead out: `..` past the root is ENOTCAPABLE (76), a target
+// naming a host path is read inside the preopen (ENOENT, never the host file), and a loop is ELOOP (32).
+#[test]
+fn absolute_symlink_targets_resolve_against_the_preopen_root() {
+    let open = |off: u32, len: u32| {
+        format!(
+            "(call $po (i32.const 3) (i32.const 0) (i32.const {off}) (i32.const {len})
+                       (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 400))"
+        )
+    };
+    let wat = fs_module(
+        r#"(data (i32.const 200) "abs_file")
+           (data (i32.const 210) "abs_dir/f.txt")
+           (data (i32.const 230) "chain")
+           (data (i32.const 240) "abs_up")
+           (data (i32.const 250) "abs_host")
+           (data (i32.const 260) "abs_loop")
+           (data (i32.const 270) "sub/abs_back")"#,
+        &format!(
+            r#"(func (export "file") (result i32) {})
+               (func (export "mid") (result i32) {})
+               (func (export "chain") (result i32) {})
+               (func (export "up") (result i32) {})
+               (func (export "host") (result i32) {})
+               (func (export "looped") (result i32) {})
+               (func (export "from_subdir") (result i32) {})"#,
+            open(200, 8),
+            open(210, 13),
+            open(230, 5),
+            open(240, 6),
+            open(250, 8),
+            open(260, 8),
+            open(270, 12),
+        ),
+    );
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func1(), 0, "a final absolute symlink is read against the preopen");
+    assert_eq!(i.func2(), 0, "an absolute symlink to a directory as a middle component");
+    assert_eq!(i.func3(), 0, "a chain of absolute and relative symlinks");
+    assert_eq!(i.func4(), 76, "`/..` in an absolute target cannot climb out of the preopen");
+    assert_eq!(i.func5(), 44, "a host path is looked up inside the preopen, not on the host");
+    assert_eq!(i.func6(), 32, "an absolute symlink loop is ELOOP");
+    assert_eq!(i.func7(), 0, "an absolute target found in a subdirectory restarts at the root");
+}
+"#;
+    exec("abs_symlinks", &wat, extra, |d| {
+        for n in [
+            "b", "abs_file", "abs_dir", "chain", "abs_up", "abs_host", "abs_loop", "sub", "real",
+        ] {
+            let _ = std::fs::remove_dir_all(d.join(n));
+            let _ = std::fs::remove_file(d.join(n));
+        }
+        std::fs::create_dir(d.join("real")).expect("real");
+        std::fs::write(d.join("real/f.txt"), b"x").expect("f");
+        std::fs::write(d.join("b"), b"x").expect("b");
+        std::os::unix::fs::symlink("/b", d.join("abs_file")).expect("abs_file");
+        std::os::unix::fs::symlink("/real", d.join("abs_dir")).expect("abs_dir");
+        std::os::unix::fs::symlink("abs_file", d.join("chain")).expect("chain");
+        std::os::unix::fs::symlink("/../b", d.join("abs_up")).expect("abs_up");
+        std::os::unix::fs::symlink("/etc/hosts", d.join("abs_host")).expect("abs_host");
+        std::os::unix::fs::symlink("/abs_loop", d.join("abs_loop")).expect("abs_loop");
+        std::fs::create_dir(d.join("sub")).expect("sub");
+        std::os::unix::fs::symlink("/b", d.join("sub/abs_back")).expect("abs_back");
+    });
+}
