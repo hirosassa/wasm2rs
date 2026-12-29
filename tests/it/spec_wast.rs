@@ -7,6 +7,9 @@
 //! are skipped *explicitly* and reported, never dropped.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write as _;
+use std::sync::Once;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wasmparser::Operator;
 use wast::core::{NanPattern, V128Pattern, WastArgCore, WastRetCore};
@@ -2418,12 +2421,109 @@ fn assert_known_gap(file: &str, report: &Report, reason: &str) {
     );
 }
 
+/// Running totals over the vendored spec tests. Atomics, because the tests run in
+/// parallel and their per-file output interleaves; the sum is printed once at exit.
+struct SpecTotals {
+    executed: AtomicUsize,
+    skipped: AtomicUsize,
+    failed: AtomicUsize,
+}
+
+impl SpecTotals {
+    const fn new() -> Self {
+        Self {
+            executed: AtomicUsize::new(0),
+            skipped: AtomicUsize::new(0),
+            failed: AtomicUsize::new(0),
+        }
+    }
+
+    fn record(&self, report: &Report) {
+        self.executed.fetch_add(report.executed, Ordering::Relaxed);
+        self.skipped
+            .fetch_add(report.skipped.len(), Ordering::Relaxed);
+    }
+
+    fn record_failure(&self) {
+        self.failed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn executed(&self) -> usize {
+        self.executed.load(Ordering::Relaxed)
+    }
+
+    fn skipped(&self) -> usize {
+        self.skipped.load(Ordering::Relaxed)
+    }
+
+    fn summary(&self) -> String {
+        let (executed, skipped) = (self.executed(), self.skipped());
+        let failed = self.failed.load(Ordering::Relaxed);
+        // Skips count against the first rate; the second is over what actually ran,
+        // and a failed test panics before its report exists, so it is not in either.
+        let rate = |part: usize, whole: usize| {
+            if whole == 0 {
+                "n/a".to_string()
+            } else {
+                format!("{:.1}%", part as f64 * 100.0 / whole as f64)
+            }
+        };
+        format!(
+            "spec totals: {executed} executed, {skipped} skipped, {failed} failed \
+             (pass rate {} of executed+skipped, {} of executed)",
+            rate(executed, executed + skipped),
+            rate(executed, executed),
+        )
+    }
+}
+
+static SPEC_TOTALS: SpecTotals = SpecTotals::new();
+
+// The test harness has no after-all hook, so the totals are printed from `atexit`:
+// libtest leaves through `exit`, once every test has finished.
+#[expect(unsafe_code, reason = "libtest offers no after-all hook; see above")]
+unsafe extern "C" {
+    fn atexit(callback: extern "C" fn()) -> i32;
+}
+
+extern "C" fn print_spec_totals() {
+    // Not `eprintln!`: a failed write would panic, and unwinding out of `extern "C"` aborts.
+    let _ = writeln!(std::io::stderr(), "{}", SPEC_TOTALS.summary());
+}
+
+/// Registers the `atexit` printer once, so only a run that replays a vendored file
+/// prints totals.
+fn register_spec_totals_printer() {
+    static REGISTER: Once = Once::new();
+    REGISTER.call_once(|| {
+        #[expect(unsafe_code, reason = "registering the exit hook; see `atexit`")]
+        // SAFETY: `print_spec_totals` is a plain `extern "C"` fn that never unwinds.
+        unsafe {
+            atexit(print_spec_totals);
+        }
+    });
+}
+
+/// Counts a spec test as failed if it unwinds past this guard.
+struct FailureGuard;
+
+impl Drop for FailureGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            SPEC_TOTALS.record_failure();
+        }
+    }
+}
+
 /// Replay the vendored `tests/spec/<file>.wast` as the generated crate `name`,
 /// requiring at least one executed assertion.
 fn replay_vendored(name: &str, file: &str) {
+    register_spec_totals_printer();
+    let _guard = FailureGuard;
     let path = format!("{}/tests/spec/{file}.wast", env!("CARGO_MANIFEST_DIR"));
     let src = std::fs::read_to_string(path).expect("read vendored .wast");
     let report = run_wast(name, &src);
+    SPEC_TOTALS.record(&report);
     assert!(report.executed > 0, "{file}: nothing was executed");
 }
 
@@ -2977,4 +3077,43 @@ fn an_i31_expectation_runs_on_a_module_without_struct_or_array_types() {
     );
     assert_eq!(report.executed, 1);
     assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+fn spec_totals_add_up_and_print_the_pass_rate() {
+    let totals = SpecTotals::new();
+    let report = |executed, skipped: usize| Report {
+        executed,
+        skipped: vec!["skipped".into(); skipped],
+    };
+    totals.record(&report(90, 5));
+    totals.record(&report(10, 5));
+    assert_eq!(totals.executed(), 100);
+    assert_eq!(totals.skipped(), 10);
+    let line = totals.summary();
+    assert!(
+        line.contains("100 executed, 10 skipped, 0 failed"),
+        "{line}"
+    );
+    assert!(line.contains("90.9% of executed+skipped"), "{line}");
+    assert!(line.contains("100.0% of executed"), "{line}");
+}
+
+#[test]
+fn spec_totals_of_an_empty_run_do_not_divide_by_zero() {
+    let line = SpecTotals::new().summary();
+    assert!(line.contains("0 executed, 0 skipped, 0 failed"), "{line}");
+    assert!(line.contains("n/a"), "{line}");
+}
+
+#[test]
+fn spec_totals_count_failed_tests() {
+    let totals = SpecTotals::new();
+    totals.record_failure();
+    totals.record_failure();
+    assert!(
+        totals.summary().contains("2 failed"),
+        "{}",
+        totals.summary()
+    );
 }

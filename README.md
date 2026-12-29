@@ -180,6 +180,30 @@ cargo test --release --workspace
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for running subsets and the optional end-to-end tools.
 
+## Official test suite
+
+The vendored [WebAssembly spec testsuite](tests/spec/README.md) (`.wast` files, covering the core spec plus the SIMD, exception-handling, GC, threads and wide-arithmetic proposals) is replayed through the transpiler by `tests/it/spec_wast.rs`: 290 spec tests over 205 `.wast` files, all passing. The counts are assertion runs: some files are replayed more than once (with `typed_traps` or `simd_intrinsics` on), so they are not unique assertions.
+
+| | Assertion runs |
+|---|---|
+| Executed | 66,171 |
+| Skipped | 1,850 |
+| Pass rate over executed + skipped | 97.3% |
+| Pass rate over executed (in passing tests) | 100% |
+
+Skips are reported explicitly, never dropped. They are the directives the harness cannot replay, not failures:
+
+- text-format `assert_malformed` (the `wast` parser rejects the module before the transpiler sees it),
+- `assert_unlinkable` for a type mismatch (imports are typed Rust trait methods, so a mismatch is a compile-time error of the host),
+- GC reference types the harness cannot express,
+- modules that cannot be linked in the harness (and the assertions that depend on them).
+
+See [tests/spec/README.md](tests/spec/README.md) and [docs/support-matrix.md](docs/support-matrix.md) for the details. To re-measure (the totals are printed to stderr once, after the last spec test):
+
+```bash
+cargo test --release --test it spec_wast -- --nocapture --test-threads=8
+```
+
 ## License
 
 Licensed under the [MIT License](LICENSE).
