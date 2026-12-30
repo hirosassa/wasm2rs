@@ -628,8 +628,8 @@ fn caught_throw_does_not_run_the_panic_hook() {
 fn dead_typed_catch_with_nested_try_is_dropped() {
     // The body cannot raise, so `catch $a` is dead. Its handler holds a nested
     // `try`/`catch_all` + `rethrow 0`, the shape of a typed catch running cleanup.
-    // The whole dead clause must convert and compile cleanly, and `run` yields the
-    // body's 7.
+    // The dead clause must convert and compile cleanly (`-D warnings`), and `run`
+    // yields the body's 7.
     let wat = r#"(module
         (tag $a (param i32))
         (func $quiet (result i32)
@@ -685,4 +685,10 @@ fn dead_typed_catch_in_try_table_is_dropped() {
     common::compile_run_raw_both_modes("eh_dead_catch_try_table", wat, |_| {
         "fn main() { assert_eq!(func1(), 7); }".to_string()
     });
+    common::compile_run_split(
+        "eh_dead_catch_try_table_split",
+        wat,
+        1,
+        "assert_eq!(func1(), 7);",
+    );
 }
