@@ -623,3 +623,72 @@ fn caught_throw_does_not_run_the_panic_hook() {
         "throw ran the panic hook:\n{stderr}"
     );
 }
+
+#[test]
+fn dead_typed_catch_with_nested_try_converts_and_runs() {
+    // The body cannot raise, so `catch $a` is dead. Its handler holds a nested
+    // `try`/`catch_all` + `rethrow 0`, the shape of a typed catch running cleanup.
+    // The dead clause must convert and compile cleanly (`-D warnings`), and `run`
+    // yields the body's 7.
+    let wat = r#"(module
+        (tag $a (param i32))
+        (func $quiet (result i32)
+          i32.const 7)
+        (func (export "run") (result i32)
+          try (result i32)
+            call $quiet
+          catch $a
+            drop
+            try
+              call $quiet
+              drop
+            catch_all
+              rethrow 0
+            end
+            i32.const 0
+          end))"#;
+    common::compile_run_raw_both_modes("eh_dead_catch_nested_try", wat, |_| {
+        "fn main() { assert_eq!(func1(), 7); }".to_string()
+    });
+    common::compile_run_split(
+        "eh_dead_catch_nested_try_split",
+        wat,
+        1,
+        "assert_eq!(func1(), 7);",
+    );
+}
+
+#[test]
+fn dead_typed_catch_in_try_table_converts_and_runs() {
+    // Same shape with `try_table`: the body cannot raise, so the typed catch
+    // handler (with a nested catch_all_ref + throw_ref) is unreachable.
+    let wat = r#"(module
+        (tag $a (param i32))
+        (func $quiet (result i32)
+          i32.const 7)
+        (func (export "run") (result i32)
+          (local $x exnref)
+          (block $done (result i32)
+            (block $h (result i32)
+              (try_table (result i32) (catch $a $h)
+                call $quiet
+                br $done))
+            drop
+            (block $r (result exnref)
+              (try_table (catch_all_ref $r)
+                call $quiet
+                br $done)
+              unreachable)
+            local.set $x
+            (throw_ref (local.get $x))
+            i32.const 0)))"#;
+    common::compile_run_raw_both_modes("eh_dead_catch_try_table", wat, |_| {
+        "fn main() { assert_eq!(func1(), 7); }".to_string()
+    });
+    common::compile_run_split(
+        "eh_dead_catch_try_table_split",
+        wat,
+        1,
+        "assert_eq!(func1(), 7);",
+    );
+}
