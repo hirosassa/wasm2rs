@@ -502,7 +502,7 @@ impl<'a> super::FuncGen<'a> {
         let addr = self.pop()?;
         if self.ctx.memory.shared {
             // A shared memory does the whole read-modify-write as one atomic
-            // compare-exchange loop (`SharedMemory::atomic_rmw`), so it is atomic
+            // `fetch_*` / `swap` (`SharedMemory::atomic_rmw`), so it is atomic
             // across threads; the runtime masks the operand and zero-extends the
             // old value. No load/store helper is used on this path.
             let byte = width.byte_width();

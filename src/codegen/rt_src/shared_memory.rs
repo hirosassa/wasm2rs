@@ -151,20 +151,6 @@ fn shared_width_mask(width: usize) -> u64 {
     }
 }
 
-// RMW op codes: 0=add 1=sub 2=and 3=or 4=xor 5=xchg
-fn shared_combine(op: u8, old: u64, val: u64, width: usize) -> u64 {
-    let m = shared_width_mask(width);
-    let r = match op {
-        0 => old.wrapping_add(val),
-        1 => old.wrapping_sub(val),
-        2 => old & val,
-        3 => old | val,
-        4 => old ^ val,
-        _ => val, // xchg
-    };
-    r & m
-}
-
 #[allow(dead_code)]
 impl SharedMemory {
     // The host-created handle: room to grow to the wasm32 limit (4 GiB of
@@ -291,24 +277,27 @@ impl SharedMemory {
         }
     }
 
-    // Atomic read-modify-write (a compare-exchange loop, so one routine serves
-    // every width and op). Returns the (zero-extended) old value.
+    // Atomic read-modify-write through the hardware `fetch_*` / `swap` forms (a
+    // single instruction where the target has one, e.g. `ldadd` with LSE). They wrap,
+    // as Wasm's `rmw` does. RMW op codes: 0=add 1=sub 2=and 3=or 4=xor 5=xchg.
+    // Returns the (zero-extended) old value.
     fn atomic_rmw(&self, addr: u64, width: usize, op: u8, val: u64) -> u64 {
         use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::SeqCst};
         let p = self.atomic_cell(addr, width);
-        let val = val & shared_width_mask(width);
         macro_rules! rmw {
             ($atomic:ty, $int:ty) => {{
                 // SAFETY: `p` is in bounds and aligned for `width` (checked above).
                 let cell = unsafe { &*(p as *const $atomic) };
-                let mut old = cell.load(SeqCst);
-                loop {
-                    let new = shared_combine(op, old as u64, val, width) as $int;
-                    match cell.compare_exchange_weak(old, new, SeqCst, SeqCst) {
-                        Ok(_) => break old as u64,
-                        Err(actual) => old = actual,
-                    }
-                }
+                // The cast truncates the operand to the access width.
+                let v = val as $int;
+                (match op {
+                    0 => cell.fetch_add(v, SeqCst),
+                    1 => cell.fetch_sub(v, SeqCst),
+                    2 => cell.fetch_and(v, SeqCst),
+                    3 => cell.fetch_or(v, SeqCst),
+                    4 => cell.fetch_xor(v, SeqCst),
+                    _ => cell.swap(v, SeqCst),
+                }) as u64
             }};
         }
         match width {

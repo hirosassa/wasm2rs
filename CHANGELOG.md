@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- On a shared memory, `rmw.add/sub/and/or/xor/xchg` (every width) use `fetch_add` / `fetch_sub` / `fetch_and` / `fetch_or` / `fetch_xor` / `swap` instead of a `compare_exchange_weak` loop (#595 measured the gap). Same results and wrap-around; `cmpxchg` and non-shared memories are unchanged, and only the runtime template differs (the generated function code is the same). On aarch64 with LSE (`ldadd`/`swp` instead of `casal` retries) a tight loop is 57% faster with one thread and 49-85% faster with 2-8 threads on one address; without LSE there is no difference. x86_64 is not measured.
+
 ## [0.8.1] - 2026-12-26
 
 ### Fixed

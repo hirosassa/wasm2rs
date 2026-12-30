@@ -639,3 +639,134 @@ fn shared_memory_rmw_ops_return_old_and_store_the_width_masked_result() {
         }"#,
     );
 }
+
+const RMW_OPS: [&str; 6] = ["add", "sub", "and", "or", "xor", "xchg"];
+
+// (mnemonic prefix, access width in bytes, operand/result type, `_u` suffix on the op)
+const RMW_FORMS: [(&str, u32, &str, &str); 7] = [
+    ("i32.atomic.rmw", 4, "i32", ""),
+    ("i32.atomic.rmw8", 1, "i32", "_u"),
+    ("i32.atomic.rmw16", 2, "i32", "_u"),
+    ("i64.atomic.rmw", 8, "i64", ""),
+    ("i64.atomic.rmw8", 1, "i64", "_u"),
+    ("i64.atomic.rmw16", 2, "i64", "_u"),
+    ("i64.atomic.rmw32", 4, "i64", "_u"),
+];
+
+#[test]
+fn shared_rmw_matches_the_wasm_semantics_for_every_op_and_width() {
+    // Pins `SharedMemory::atomic_rmw` end to end: each export stores a 64-bit
+    // `init`, runs one RMW at address 0 and returns the old value. The check is
+    // against a wide-integer model: the operand is truncated to the access width,
+    // the old value comes back zero-extended, the result wraps, and the bytes
+    // above the access are untouched.
+    let mut funcs = String::new();
+    let mut calls = String::new();
+    let mut k = 1;
+    for (prefix, width, ty, suffix) in RMW_FORMS {
+        let (wrap, extend) = if ty == "i32" {
+            ("i32.wrap_i64", "i64.extend_i32_u")
+        } else {
+            ("", "")
+        };
+        for (op_code, op) in RMW_OPS.iter().enumerate() {
+            funcs += &format!(
+                "(func (export \"c{k}\") (param i64 i64) (result i64)
+                   i32.const 0 local.get 0 i64.atomic.store
+                   i32.const 0 local.get 1 {wrap} {prefix}.{op}{suffix} {extend})\n"
+            );
+            calls += &format!(
+                "check(inst.func{k}(INIT as i64, VAL as i64) as u64, inst.func0() as u64, {width}, {op_code});\n"
+            );
+            k += 1;
+        }
+    }
+    let wat = format!(
+        "(module (memory 1 1 shared)
+           (func (export \"get\") (result i64) i32.const 0 i64.atomic.load)
+           {funcs})"
+    );
+    let trailer = format!(
+        r#"const INIT: u64 = 0x8899_aabb_ccdd_eeff;
+        const VAL: u64 = 0xf0e1_d2c3_b4a5_9687;
+        fn check(old: u64, mem: u64, width: u32, op: u32) {{
+            let m: u128 = (1u128 << (width * 8)) - 1;
+            let (o, v) = (INIT as u128 & m, VAL as u128 & m);
+            let new = match op {{
+                0 => (o + v) & m,
+                1 => o.wrapping_sub(v) & m,
+                2 => o & v,
+                3 => o | v,
+                4 => o ^ v,
+                _ => v,
+            }};
+            assert_eq!(old as u128, o, "old value, op {{op}} width {{width}}");
+            let kept = (INIT as u128) & !m;
+            assert_eq!(mem as u128, kept | new, "memory, op {{op}} width {{width}}");
+        }}
+        fn main() {{
+            let mut inst = Instance::new();
+            {calls}
+        }}"#
+    );
+    compile_run_raw("atomics_threads_rmw_semantics", &wat, &trailer);
+}
+
+#[test]
+fn concurrent_rmw_is_atomic_at_every_width_and_op() {
+    // Each thread applies a fixed number of RMWs to one cell, so the final value is
+    // known in closed form even after wrap-around at the access width. A lost
+    // update would break it.
+    compile_run_raw(
+        "atomics_threads_rmw_widths",
+        r#"(module
+            (memory 1 1 shared)
+            (func (export "add8")  i32.const 0 i32.const 1 i32.atomic.rmw8.add_u drop)
+            (func (export "add16") i32.const 8 i32.const 1 i32.atomic.rmw16.add_u drop)
+            (func (export "add64") i32.const 16 i64.const 1 i64.atomic.rmw.add drop)
+            (func (export "sub32") i32.const 24 i32.const 1 i32.atomic.rmw.sub drop)
+            (func (export "xor32") i32.const 28 i32.const 1 i32.atomic.rmw.xor drop)
+            (func (export "xchg32") (param i32) i32.const 32 local.get 0 i32.atomic.rmw.xchg drop)
+            (func (export "or64") (param i64) i32.const 40 local.get 0 i64.atomic.rmw.or drop)
+            (func (export "get8") (result i32) i32.const 0 i32.atomic.load8_u)
+            (func (export "get16") (result i32) i32.const 8 i32.atomic.load16_u)
+            (func (export "get64") (result i64) i32.const 16 i64.atomic.load)
+            (func (export "get_sub32") (result i32) i32.const 24 i32.atomic.load)
+            (func (export "get_xor32") (result i32) i32.const 28 i32.atomic.load)
+            (func (export "get_xchg32") (result i32) i32.const 32 i32.atomic.load)
+            (func (export "get_or64") (result i64) i32.const 40 i64.atomic.load))"#,
+        r#"fn main() {
+            let inst = Instance::new();
+            let handle = inst.shared_memory();
+            let threads: u32 = 8;
+            let per: u32 = 10_001;
+            let mut joins = Vec::new();
+            for t in 0..threads {
+                let m = handle.clone();
+                joins.push(std::thread::spawn(move || {
+                    let mut i = Instance::with_memory(m);
+                    for _ in 0..per {
+                        i.func0();
+                        i.func1();
+                        i.func2();
+                        i.func3();
+                        i.func4();
+                    }
+                    i.func5(t as i32 + 1);
+                    i.func6(1i64 << (t * 8));
+                }));
+            }
+            for j in joins { j.join().unwrap(); }
+            let mut r = Instance::with_memory(handle);
+            let total = threads * per;
+            assert_eq!(r.func7() as u32, total % 256);
+            assert_eq!(r.func8() as u32, total % 65_536);
+            assert_eq!(r.func9() as u64, total as u64);
+            assert_eq!(r.func10() as u32, 0u32.wrapping_sub(total));
+            assert_eq!(r.func11() as u32, total & 1);
+            let last = r.func12();
+            assert!((1..=threads as i32).contains(&last), "xchg left {last}");
+            assert_eq!(r.func13() as u64, 0x0101_0101_0101_0101);
+        }"#,
+    );
+}
