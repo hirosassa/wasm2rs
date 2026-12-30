@@ -2,7 +2,7 @@
 
 Question: `SharedMemory::atomic_rmw` (`src/codegen/rt_src/shared_memory.rs`) implements
 every `rmw.add/sub/and/or/xor/xchg` as a `compare_exchange_weak` retry loop. PR #594
-(`docs/rmw-atomics-inline.md`) showed the loop is inlined but stays a loop (`casal` on
+(still open when this was written; it adds `docs/rmw-atomics-inline.md`) showed the loop is inlined but stays a loop (`casal` on
 aarch64, no `ldadd`/`swp`), and left the contended case unmeasured. How much faster
 would several threads hitting one address be if the runtime used `fetch_add` /
 `fetch_sub` / `fetch_and` / `fetch_or` / `fetch_xor` / `swap` instead? Measurement
@@ -10,7 +10,7 @@ only; no product change.
 
 ## Answer
 
-**It depends on the target CPU feature set, not on the ops or widths.**
+**It depends mainly on the target CPU feature set; widths do not matter, ops matter only in size.** The gain varies by op (xchg gains least, -33% at 8 threads, because its CAS baseline is already cheaper).
 
 - **With LSE (the default for `aarch64-apple-darwin`, `ldadd`/`swp` available):**
   `fetch_*` is clearly faster: **-50% to -85%** wall time when 2-8 threads hammer one
@@ -113,7 +113,7 @@ An odd but real by-product: without LSE the single-thread LL/SC loop (6.8 ms) is
 (8 threads add: 181 ms vs 986 ms). That is a property of `casal` on this CPU, and it is
 the reason `fetch_*` helps so much with LSE: `ldaddal` (240 ms at 8 threads) is only
 ~1.3x slower than the LL/SC loop under the same contention, whereas `casal` retries cost
-~5x. Which variant the user's target picks decides the outcome.
+~5x. Note that LSE `ldaddal` at 8 threads (240 ms) is still slower than the no-LSE LL/SC loop (181 ms) on this CPU; `fetch_*` removes the `casal`-specific penalty, it does not beat LL/SC here. Which variant the target picks decides the outcome.
 
 ## Conclusion
 
@@ -134,8 +134,8 @@ the reason `fetch_*` helps so much with LSE: `ldaddal` (240 ms at 8 threads) is 
 
 Whether to adopt it is a product decision; this measurement only sets the upper bound.
 If adopted, the change is small and contained: replace the loop in `atomic_rmw`'s `rmw!`
-macro with the `match op` shown in Method step 2 (keep the operand mask and the
-`as u64` zero-extension), and keep `shared_combine` only if something else needs it.
+macro with the `match op` shown in Method step 2 (keep the operand mask, cast the operand with `as $int`, and keep the
+`as u64` zero-extension), and delete `shared_combine`, whose only caller is that loop (grep-checked).
 Pin it with the existing `concurrent_atomic_rmw_add_is_atomic` test plus a case per op
 and width (`and/or/xor/xchg` on `rmw8`/`rmw16` with wrap-around values). Before merging,
 measure x86_64 (Linux) and Linux aarch64 (outlined atomics) if either is a deployment
@@ -156,4 +156,4 @@ rustc --edition 2024 -C opt-level=3 -C codegen-units=1 -C target-cpu=generic ben
 objdump -d bench_cas_native | grep -E 'casal|ldaddal|swpal'   # which instruction the build picked
 ```
 
-Point-in-time measurement; no test pins it.
+The scratch harness is intentionally not committed (measurement-only PR); the tables are the medians of 5 interleaved runs. Point-in-time measurement; no test pins it.
