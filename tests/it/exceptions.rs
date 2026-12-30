@@ -625,7 +625,7 @@ fn caught_throw_does_not_run_the_panic_hook() {
 }
 
 #[test]
-fn dead_typed_catch_with_nested_try_is_dropped() {
+fn dead_typed_catch_with_nested_try_converts_and_runs() {
     // The body cannot raise, so `catch $a` is dead. Its handler holds a nested
     // `try`/`catch_all` + `rethrow 0`, the shape of a typed catch running cleanup.
     // The dead clause must convert and compile cleanly (`-D warnings`), and `run`
@@ -659,7 +659,7 @@ fn dead_typed_catch_with_nested_try_is_dropped() {
 }
 
 #[test]
-fn dead_typed_catch_in_try_table_is_dropped() {
+fn dead_typed_catch_in_try_table_converts_and_runs() {
     // Same shape with `try_table`: the body cannot raise, so the typed catch
     // handler (with a nested catch_all_ref + throw_ref) is unreachable.
     let wat = r#"(module
