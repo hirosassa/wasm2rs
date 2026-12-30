@@ -664,12 +664,12 @@ fn shared_rmw_matches_the_wasm_semantics_for_every_op_and_width() {
     let mut calls = String::new();
     let mut k = 1;
     for (prefix, width, ty, suffix) in RMW_FORMS {
+        let (wrap, extend) = if ty == "i32" {
+            ("i32.wrap_i64", "i64.extend_i32_u")
+        } else {
+            ("", "")
+        };
         for (op_code, op) in RMW_OPS.iter().enumerate() {
-            let (wrap, extend) = if ty == "i32" {
-                ("i32.wrap_i64", "i64.extend_i32_u")
-            } else {
-                ("", "")
-            };
             funcs += &format!(
                 "(func (export \"c{k}\") (param i64 i64) (result i64)
                    i32.const 0 local.get 0 i64.atomic.store

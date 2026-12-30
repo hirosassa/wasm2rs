@@ -284,11 +284,11 @@ impl SharedMemory {
     fn atomic_rmw(&self, addr: u64, width: usize, op: u8, val: u64) -> u64 {
         use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::SeqCst};
         let p = self.atomic_cell(addr, width);
-        let val = val & shared_width_mask(width);
         macro_rules! rmw {
             ($atomic:ty, $int:ty) => {{
                 // SAFETY: `p` is in bounds and aligned for `width` (checked above).
                 let cell = unsafe { &*(p as *const $atomic) };
+                // The cast truncates the operand to the access width.
                 let v = val as $int;
                 (match op {
                     0 => cell.fetch_add(v, SeqCst),
