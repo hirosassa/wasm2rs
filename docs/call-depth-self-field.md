@@ -39,9 +39,7 @@ A field of `self` changes what the option promises (`TranspileOptions::call_dept
 - **Native stack bound.** The limit exists to bound the *thread's* native stack. With a
   per-`Instance` counter, instance A calling the host which calls instance B on the same
   thread counts each instance separately, so the combined depth can reach
-  `2 x limit`. Re-entry through the host (`--reentrant-imports`) has the same effect on
-  one instance only if the host re-enters through a different path that is not
-  counted; with several instances the sum is no longer bounded.
+  `2 x limit` (more with more instances).
 - **Stateless modules.** A module with no memory/globals/table emits free functions
   with no `self` (and `--cgu`/`--split-crates` outputs use free functions too). There
   is nowhere to put the field, so TLS would have to stay for them: two mechanisms.
