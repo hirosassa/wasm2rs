@@ -39,7 +39,7 @@ What the testsuite harness cannot replay (details in `tests/spec/README.md`, "Li
 
 | Area | Status | Notes |
 |---|---|---|
-| WASI preview1 (core module) | supported | Implemented natively in the generated code; other imports go to the generated `Imports` trait. Also under the wasm64 ABI (Emscripten `MEMORY64` layout). Known limitation: the preopen check is check-then-use and can be raced by a wasi-threads sibling or a host process swapping a symlink ([cli-reference.md](cli-reference.md); #225 closed as documented-only). |
+| WASI preview1 (core module) | supported | Implemented natively in the generated code; other imports go to the generated `Imports` trait. Also under the wasm64 ABI (Emscripten `MEMORY64` layout). The preopen is confined with `openat(O_NOFOLLOW)`, so a wasi-threads sibling or a host process swapping a symlink cannot lead out of it. The path functions and `fd_readdir` work on 64-bit Linux (x86_64, aarch64, riscv64) and arm64 macOS only; on other targets (including Windows and x86_64 macOS) they fail ([cli-reference.md](cli-reference.md)). |
 | wasi-threads | supported | Needs a shared memory and an exported `wasi_thread_start` ([wasi-threads-e2e.md](wasi-threads-e2e.md)). |
 | Emscripten pthreads | supported | Needs a shared memory and a module-defined table; the fixed shared memory cannot grow. |
 | WASI 0.2 components (`--component`) | supported | `wasm2rs-wasi` `WasiHost` implements all methods of the 0.2.0 WIT plus `wasi:cli/exit` `exit-with-code`; `wasi:http` client and server. Verified toolchains (Rust, Python, JS, TinyGo, wasi-sdk C/C++, ...) are in the [README](../README.md#verified-toolchains). |
