@@ -336,3 +336,45 @@ fn a_cast_accepts_an_equivalent_type_of_another_index() {
         "assert_eq!((func0(), func1(), func2(), func3()), (1, 1, 1, 0));",
     );
 }
+
+#[test]
+fn reference_operators_take_a_global_without_moving_it_out() {
+    // A `GcRef` global is a field of the instance: consuming it has to clone.
+    for (name, body) in [
+        ("ref_cast", "(ref.is_null (ref.cast (ref null $s) (global.get $g)))"),
+        ("ref_as_non_null", "(ref.is_null (ref.as_non_null (global.get $g)))"),
+        (
+            "br_on_cast",
+            "(ref.is_null (block $l (result anyref)
+               (br_on_cast $l anyref (ref null $s) (global.get $g))))",
+        ),
+        (
+            "br_on_cast_fail",
+            "(ref.is_null (block $l (result anyref)
+               (br_on_cast_fail $l anyref (ref null $s) (global.get $g))))",
+        ),
+        (
+            "br_on_null",
+            "(block $l (result i32)
+               (drop (br_on_null $l (i32.const 0) (global.get $g))) (drop) (i32.const 0))",
+        ),
+        (
+            "br_on_non_null",
+            "(ref.is_null (block $l (result (ref any))
+               (br_on_non_null $l (global.get $g)) (unreachable)))",
+        ),
+    ] {
+        compile_run(
+            &format!("gc_global_by_value_{name}"),
+            &format!(
+                r#"(module
+                    (type $s (struct))
+                    (global $g (mut anyref) (ref.null any))
+                    (func (export "set") (global.set $g (struct.new $s)))
+                    (func (export "f") (result i32) {body}))"#
+            ),
+            "let mut inst = Instance::new(); inst.func0(); \
+             assert_eq!(inst.func1(), 0); assert_eq!(inst.func1(), 0);",
+        );
+    }
+}

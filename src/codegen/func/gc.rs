@@ -867,7 +867,7 @@ impl super::FuncGen<'_> {
         let fail = self.trap_or_panic(Rt::TrapCastFailure, "ref.cast failed");
         let code = format!(
             "{{ let __r = ({}); if {test} {{ __r }} else {{ {fail} }} }}",
-            r.code
+            self.move_val(&r)?
         );
         self.materialize(code, Self::cast_result_ty(hty, null_matches)?)
     }
@@ -890,7 +890,8 @@ impl super::FuncGen<'_> {
         self.freeze_trapping()?;
         let temp = self.fresh_temp();
         let rust_ty = super::super::rust_type(r.ty, self.ctx.type_kinds)?;
-        self.line(format!("let {temp}: {rust_ty} = {};", r.code));
+        let value = self.move_val(&r)?;
+        self.line(format!("let {temp}: {rust_ty} = {value};"));
         // The condition tests the runtime type against `to_ref_type` (whose
         // nullability decides how null is treated). `br_on_cast` branches on a
         // match; `br_on_cast_fail` branches on the complement.
@@ -1009,7 +1010,7 @@ impl super::FuncGen<'_> {
         let code = format!(
             "{{ let __r = ({}); \
              if {is_null} {{ {fail} }} else {{ __r }} }}",
-            r.code
+            self.move_val(&r)?
         );
         self.materialize(code, ty)
     }
@@ -1036,7 +1037,8 @@ impl super::FuncGen<'_> {
         let ty = r.ty;
         let temp = self.fresh_temp();
         let (is_null, rust_ty) = self.null_test(ty, &temp)?;
-        self.line(format!("let {temp}: {rust_ty} = {};", r.code));
+        let value = self.move_val(&r)?;
+        self.line(format!("let {temp}: {rust_ty} = {value};"));
         // At this point the operand stack top is exactly the block's non-ref
         // results (the ref has been popped), so `branch` carries them on the null
         // path and leaves them for fall-through.
@@ -1068,7 +1070,8 @@ impl super::FuncGen<'_> {
         let ty = r.ty;
         let temp = self.fresh_temp();
         let (is_null, rust_ty) = self.null_test(ty, &temp)?;
-        self.line(format!("let {temp}: {rust_ty} = {};", r.code));
+        let value = self.move_val(&r)?;
+        self.line(format!("let {temp}: {rust_ty} = {value};"));
         // Push the ref back as the stack-top carried value so `branch` carries it
         // on the (non-null) taken path.
         self.push(Val {
