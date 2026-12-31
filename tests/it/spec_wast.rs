@@ -253,6 +253,20 @@ fn is_func_or_extern(ty: &wast::core::HeapType<'_>) -> bool {
     )
 }
 
+/// Whether a heap type is an abstract one of the `any` hierarchy, whose references
+/// are the managed `GcRef`. A concrete type index may name a function type, so it
+/// is not one of them.
+fn is_managed_gc(ty: &wast::core::HeapType<'_>) -> bool {
+    use wast::core::AbstractHeapType::{Any, Array, Eq, I31, None, Struct};
+    matches!(
+        ty,
+        wast::core::HeapType::Abstract {
+            ty: Any | Eq | I31 | Struct | Array | None,
+            shared: false
+        }
+    )
+}
+
 /// Rust expression for a core argument value.
 fn arg_expr(arg: &WastArg<'_>) -> Result<String, String> {
     match arg {
@@ -263,6 +277,9 @@ fn arg_expr(arg: &WastArg<'_>) -> Result<String, String> {
         // A `funcref`/`externref` is a `u32` handle and `u32::MAX` is null.
         WastArg::Core(WastArgCore::RefNull(ty)) if is_func_or_extern(ty) => {
             Ok("u32::MAX".to_string())
+        }
+        WastArg::Core(WastArgCore::RefNull(ty)) if is_managed_gc(ty) => {
+            Ok("GcRef::Null".to_string())
         }
         WastArg::Core(WastArgCore::RefExtern(n)) => Ok(format!("{n}u32")),
         // A `v128` is a `u128` of the vector's little-endian bytes.
@@ -1939,6 +1956,30 @@ fn gc_reference_expectations_match_the_kind_of_the_managed_value() {
 }
 
 #[test]
+fn gc_null_arguments_are_replayed_as_the_null_managed_reference() {
+    let report = run_wast(
+        "spec_gc_null_args",
+        r#"
+(module
+  (func (export "any") (param anyref) (result i32) (ref.is_null (local.get 0)))
+  (func (export "eq") (param eqref) (result i32) (ref.is_null (local.get 0)))
+  (func (export "i31") (param i31ref) (result i32) (ref.is_null (local.get 0)))
+  (func (export "struct") (param structref) (result i32) (ref.is_null (local.get 0)))
+  (func (export "array") (param arrayref) (result i32) (ref.is_null (local.get 0)))
+  (func (export "none") (param nullref) (result i32) (ref.is_null (local.get 0))))
+(assert_return (invoke "any" (ref.null any)) (i32.const 1))
+(assert_return (invoke "eq" (ref.null eq)) (i32.const 1))
+(assert_return (invoke "i31" (ref.null i31)) (i32.const 1))
+(assert_return (invoke "struct" (ref.null struct)) (i32.const 1))
+(assert_return (invoke "array" (ref.null array)) (i32.const 1))
+(assert_return (invoke "none" (ref.null none)) (i32.const 1))
+"#,
+    );
+    assert_eq!(report.executed, 6, "{:?}", report.skipped);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
 #[should_panic(expected = "generated program assertions failed")]
 fn a_struct_expectation_fails_for_an_array() {
     let src = format!("{GC_KINDS_MODULE}\n(assert_return (invoke \"array\") (ref.struct))\n");
@@ -2381,7 +2422,7 @@ fn unsupported_directives_are_skipped_with_a_reason() {
         (func (export "v") (param anyref) (result anyref) local.get 0))
 (assert_return (invoke "id" (i32.const 5)) (i32.const 5))
 (assert_return (invoke "pair") (i32.const 1) (i32.const 2))
-(assert_return (invoke "v" (ref.null any)) (ref.null any))
+(assert_return (invoke "v" (ref.host 0)) (ref.null any))
 (assert_invalid (module (func (result i32))) "type mismatch")
 (module $imp (import "env" "g" (func (param i32)))
   (func (export "f") (result i32) i32.const 1))
@@ -2393,7 +2434,7 @@ fn unsupported_directives_are_skipped_with_a_reason() {
     // `assert_invalid` (checked by validation) run.
     assert_eq!(report.executed, 3);
     let reasons = report.skipped.join("\n");
-    for needle in ["refnull", "imports", "register"] {
+    for needle in ["refhost", "imports", "register"] {
         assert!(
             reasons.contains(needle),
             "no skip reason {needle:?} in:\n{reasons}"
@@ -2517,19 +2558,26 @@ impl Drop for FailureGuard {
     }
 }
 
-/// Replay the vendored `tests/spec/<file>.wast` as the generated crate `name`,
-/// requiring at least one executed assertion and the pinned number of skips.
-fn replay_vendored(name: &str, file: &str) {
+/// Replay the vendored `tests/spec/<file>.wast` as the generated crate `name`, apply
+/// `check` to the report and require the pinned number of skips.
+fn replay_pinned(name: &str, file: &str, check: impl FnOnce(&Report)) {
     register_spec_totals_printer();
     let _guard = FailureGuard;
     let path = format!("{}/tests/spec/{file}.wast", env!("CARGO_MANIFEST_DIR"));
     let src = std::fs::read_to_string(path).expect("read vendored .wast");
     let report = run_wast(name, &src);
     SPEC_TOTALS.record(&report);
-    assert!(report.executed > 0, "{file}: nothing was executed");
+    check(&report);
     if let Err(why) = skips::check_skips(file, report.skipped.len()) {
         panic!("{why}");
     }
+}
+
+/// [`replay_pinned`] for a file that must execute at least one assertion.
+fn replay_vendored(name: &str, file: &str) {
+    replay_pinned(name, file, |report| {
+        assert!(report.executed > 0, "{file}: nothing was executed");
+    });
 }
 
 /// Replay a vendored `tests/spec/<file>.wast`.
@@ -2626,20 +2674,32 @@ threads_spec_test! {
 }
 
 /// Files whose module the transpiler rejects today (see `assert_known_gap`).
-#[allow(
-    unused_macros,
-    reason = "no known gaps at the moment; kept to pin the next one"
-)]
 macro_rules! spec_known_gap {
     ($($name:ident => ($file:literal, $reason:literal)),+ $(,)?) => {$(
         #[test]
         fn $name() {
-            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/spec/", $file, ".wast");
-            let src = std::fs::read_to_string(path).expect("read vendored .wast");
-            let report = run_wast(concat!("spec_", $file), &src);
-            assert_known_gap($file, &report, $reason);
+            replay_pinned(concat!("spec_", $file), $file, |report| {
+                assert_known_gap($file, report, $reason);
+            });
         }
     )+};
+}
+
+// GC files that execute nothing until the transpiler gaps of #547 are closed.
+spec_known_gap! {
+    spec_i31 => ("i31", "table of a non-funcref/externref type"),
+    spec_ref_test => ("ref_test", "table of a non-funcref/externref type"),
+    spec_ref_cast => ("ref_cast", "table of a non-funcref/externref type"),
+    spec_extern => ("extern", "table of a non-funcref/externref type"),
+}
+
+/// `type-canon` has no assertion: it checks that its recursive types transpile and
+/// that the generated program compiles.
+#[test]
+fn spec_type_canon() {
+    replay_pinned("spec_type-canon", "type-canon", |report| {
+        assert_eq!(report.executed, 0, "type-canon has no assertion");
+    });
 }
 
 spec_test! {
@@ -2890,7 +2950,7 @@ fn an_unmapped_trap_message_only_requires_a_trap() {
 
 #[test]
 fn assertions_after_a_skipped_state_change_are_skipped_not_replayed() {
-    // `set` takes an anyref argument the harness cannot express, so the call that
+    // `set` is called with a host reference, which the harness cannot express, so the call that
     // would set the global is skipped. Replaying the later assertions against the
     // stale state would fail for a reason that is no bug in the transpiler.
     let report = run_wast(
@@ -2899,7 +2959,7 @@ fn assertions_after_a_skipped_state_change_are_skipped_not_replayed() {
 (module (global $g (mut i32) (i32.const 0))
   (func (export "set") (param anyref) (global.set $g (i32.const 9)))
   (func (export "get") (result i32) global.get $g))
-(invoke "set" (ref.null any))
+(invoke "set" (ref.host 0))
 (assert_return (invoke "get") (i32.const 9))
 "#,
     );
@@ -2920,7 +2980,7 @@ fn a_skipped_call_does_not_taint_the_next_module() {
         "spec_taint_next_module",
         r#"
 (module (func (export "set") (param anyref)))
-(invoke "set" (ref.null any))
+(invoke "set" (ref.host 0))
 (module (func (export "one") (result i32) i32.const 1))
 (assert_return (invoke "one") (i32.const 1))
 "#,

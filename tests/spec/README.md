@@ -32,9 +32,8 @@ Also vendored (C9): `float_exprs`, `float_literals`, `float_memory`, `int_exprs`
 Not vendored yet: `type`, `token`, `annotations`, `id`, `obsolete-keywords`, `utf8-invalid-encoding`,
 `memory64-imports`, `imports0`, `imports1`, `imports3`, `simd_linking` and `i32x4_relaxed_trunc` (nothing would
 run: only `assert_malformed`/`assert_unlinkable` or a table shared between modules), `names` (the `wast` parser's confusing-unicode lint
-rejects it), `tag` (the stack-switching proposal allows tag results, so its `assert_invalid`
-"non-empty tag result type" is intentionally accepted), and the `gc` files that are not vendored (the threads files are
-vendored, see below; the GC section lists the rest).
+rejects it) and `tag` (the stack-switching proposal allows tag results, so its `assert_invalid`
+"non-empty tag result type" is intentionally accepted). The threads and GC files are vendored, see below.
 
 `return_call*`, `switch` and the exception-handling files
 (`throw`, `throw_ref`, `try_table`, `unwind`) are vendored. `global`, `elem` and `data` are vendored
@@ -125,18 +124,25 @@ Skipped, with the reason reported by the harness:
 - `imports`: `assert_unlinkable` and `register` (no multi-module linking), text-format `assert_malformed`.
 - Shared memory x memory64 and shared x multi-memory (rejected by the transpiler) do not occur in these files.
 
-## GC (`struct`, `array*`, `ref_eq`, `type-*`)
+## GC (`i31`, `struct`, `array*`, `ref_*`, `br_on_cast*`, `extern`, `type-*`)
 
-Vendored: `br_on_cast`, `br_on_cast_fail` (only their `assert_invalid` modules run today), `struct`, `array`, `array_copy`, `array_fill`, `array_init_data`, `array_init_elem`, `array_new_data`,
-`array_new_elem`, `ref_eq`, `ref_as_non_null`, `type-equivalence`, `type-rec`, `type-subtyping`. A managed
-`(ref.i31)`, `(ref.struct)`, `(ref.array)`, `(ref.eq)` or `(ref.any)` result is checked by the object's kind
-(a struct and an array are told apart by their type index in the module's type section). The spec files have no
-GC *argument* values, so only results need replaying. Each file only partly runs: the harness reports every module
-the transpiler cannot build, and the assertions that depend on it are skipped with it. The gaps are
-`Unsupported` features, not harness limits:
+Vendored: `i31`, `ref_test`, `ref_cast`, `extern`, `br_on_cast`, `br_on_cast_fail`, `struct`, `array`,
+`array_copy`, `array_fill`, `array_init_data`, `array_init_elem`, `array_new_data`, `array_new_elem`, `ref_eq`,
+`ref_as_non_null`, `type-canon`, `type-equivalence`, `type-rec`, `type-subtyping`.
+
+A managed `(ref.i31)`, `(ref.struct)`, `(ref.array)`, `(ref.eq)` or `(ref.any)` result is checked by the object's kind
+(a struct and an array are told apart by their type index in the module's type section). A `(ref.null ..)` argument of
+an abstract type of the `any` hierarchy is passed as the null managed reference. A `(ref.host N)` argument or result is
+skipped: the transpiler has no representation for a host `externref` converted to `anyref` (`any.convert_extern` only
+takes back what `extern.convert_any` produced).
+
+Each file only partly runs: the harness reports every module the transpiler cannot build, and the assertions that
+depend on it are skipped with it (the counts are pinned in `tests/it/spec_wast/skips.rs`). The gaps are
+`Unsupported` features (#547), not harness limits:
 - a table whose element type is a GC reference (`anyref`, `eqref`, `(ref null $t)` of a struct/array)
 - a global initializer that is `ref.i31`, `struct.new*` or `array.new*`
 - an element segment item that is not `ref.func`/`ref.null`/`global.get`
 
-Not vendored yet because they would execute nothing today: `i31`, `ref_test`, `ref_cast`, `extern` (each module
-needs one of the gaps above) and `type-canon` (only `register`/imports).
+`i31`, `ref_test`, `ref_cast` and `extern` execute nothing today (`spec_known_gap` in `tests/it/spec_wast.rs` pins
+the reason), and `br_on_cast*` only run their `assert_invalid` modules. `type-canon` has no assertion: it checks that
+its recursive types transpile and compile.
