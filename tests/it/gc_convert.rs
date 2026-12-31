@@ -3,12 +3,12 @@
 //!
 //! An `externref` stays a `u32`; a non-null one internalised from an `anyref`
 //! indexes a per-instance box (`extern_box: Vec<GcRef>`). `extern.convert_any`
-//! boxes the managed handle and returns its index; `any.convert_extern` reads it
-//! back. So an `any -> extern -> any` round trip preserves the reference
-//! (including `Rc` identity), and null maps to the null `externref`
-//! (`u32::MAX`) and back. A host-provided `externref` internalises to an `anyref`
-//! of no kind but `any` and externalises to the handle it was. Using either op
-//! forces the module stateful (the box lives on the `Instance`).
+//! boxes the managed handle and returns its index tagged with `0x8000_0000`;
+//! `any.convert_extern` reads it back. So an `any -> extern -> any` round trip
+//! preserves the reference (including `Rc` identity), and null maps to the null
+//! `externref` (`u32::MAX`) and back. A host-provided `externref` internalises to
+//! an `anyref` of no kind but `any` and externalises to the handle it was. Using
+//! either op forces the module stateful (the box lives on the `Instance`).
 
 use crate::common;
 

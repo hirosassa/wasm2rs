@@ -963,9 +963,11 @@ impl super::FuncGen<'_> {
     pub(super) fn extern_convert_any(&mut self) -> Result<(), TranspileError> {
         let a = self.pop()?;
         // Borrow (not move) the operand: it may be a local reused afterwards.
+        // The assert keeps a tagged index below the null externref.
         let code = format!(
             "{{ match &({}) {{ GcRef::Null => u32::MAX, GcRef::Host(__h) => *__h, \
              __x => {{ let __i = self.extern_box.len() as u32; \
+             assert!(__i < !{EXTERN_BOX_TAG:#x}u32, \"too many externref conversions\"); \
              self.extern_box.push(__x.clone()); {EXTERN_BOX_TAG:#x}u32 | __i }} }} }}",
             a.code
         );
