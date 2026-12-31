@@ -1231,3 +1231,121 @@ fn a_write_to_a_dropped_file_stream_is_closed_not_failed() {
         Err(StreamError::Closed)
     );
 }
+
+/// `set-times-at` on `path`, failing the test instead of hanging it if the host blocks.
+#[cfg(unix)]
+fn set_times_bounded(root: &Path, path_flags: PathFlags, path: &str) -> Result<(), Fs> {
+    let mut host = host_over(root, Access::ReadWrite);
+    let path = path.to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(host.wasi_filesystem_types_method_descriptor_set_times_at(
+            ROOT,
+            path_flags,
+            path,
+            timestamp(1_000, 0),
+            timestamp(2_000, 0),
+        ))
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("set-times-at blocked")
+}
+
+#[cfg(unix)]
+fn times_of(path: &Path) -> (u64, u64) {
+    let meta = std::fs::metadata(path).unwrap();
+    let secs = |t: std::time::SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    (
+        secs(meta.accessed().unwrap()),
+        secs(meta.modified().unwrap()),
+    )
+}
+
+// An open for reading blocks on a FIFO with no writer, so setting times must not open it.
+#[cfg(unix)]
+#[test]
+fn set_times_at_does_not_block_on_a_fifo() {
+    for (name, path_flags, path) in [
+        ("fifo-follow", FOLLOW, "p"),
+        ("fifo-nofollow", PathFlags(0), "p"),
+        ("fifo-link", FOLLOW, "l"),
+    ] {
+        let root = scratch(name);
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join("p"))
+            .status();
+        assert!(made.unwrap().success(), "mkfifo failed");
+        std::os::unix::fs::symlink("p", root.join("l")).unwrap();
+        assert_eq!(set_times_bounded(&root, path_flags, path), Ok(()), "{name}");
+        assert_eq!(times_of(&root.join("p")), (1_000, 2_000), "{name}");
+        // named as a directory it is refused, without blocking
+        assert_eq!(
+            set_times_bounded(&root, FOLLOW, "p/"),
+            Err(Fs::NotDirectory),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn set_times_at_needs_no_read_permission_on_a_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("times-unreadable");
+    std::fs::write(root.join("f"), b"1").unwrap();
+    std::fs::set_permissions(root.join("f"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(set_times_bounded(&root, FOLLOW, "f"), Ok(()));
+    assert_eq!(times_of(&root.join("f")), (1_000, 2_000));
+}
+
+// What following a symlink and naming a directory mean for `set-times-at`.
+#[cfg(unix)]
+#[test]
+fn set_times_at_resolves_links_and_directory_names() {
+    use std::os::unix::fs::symlink;
+    let root = scratch("times-resolve");
+    std::fs::create_dir_all(root.join("d/e")).unwrap();
+    std::fs::write(root.join("d/f"), b"1").unwrap();
+    symlink("../f", root.join("d/e/up")).unwrap();
+    symlink("d/e/up", root.join("chain")).unwrap();
+    symlink("d", root.join("dl")).unwrap();
+    symlink("loop", root.join("loop")).unwrap();
+    symlink("gone", root.join("dangling")).unwrap();
+    symlink(root.join("d/f"), root.join("absolute")).unwrap();
+    symlink("../outside", root.join("escape")).unwrap();
+    let set = |path: &str| set_times_bounded(&root, FOLLOW, path);
+
+    assert_eq!(set("chain"), Ok(()));
+    assert_eq!(times_of(&root.join("d/f")), (1_000, 2_000));
+    for dir in ["d/e", "d/e/", "d/e/.", "dl", "dl/", "dl/.", ""] {
+        assert_eq!(set(dir), Ok(()), "{dir:?}");
+    }
+    assert_eq!(times_of(&root.join("d/e")), (1_000, 2_000));
+    assert_eq!(times_of(&root), (1_000, 2_000));
+    assert_eq!(set("d/f/"), Err(Fs::NotDirectory));
+    assert_eq!(set("missing"), Err(Fs::NoEntry));
+    assert_eq!(set("dangling"), Err(Fs::NoEntry));
+    assert_eq!(set("loop"), Err(Fs::Loop));
+    assert_eq!(set("absolute"), Err(Fs::NotPermitted));
+    assert_eq!(set("escape"), Err(Fs::NotPermitted));
+}
+
+// The link limit is the sandbox's own: 40 links are followed, one more is a loop. A link to
+// `..` leaves a path that ends in `..`.
+#[cfg(unix)]
+#[test]
+fn set_times_at_follows_links_up_to_the_sandbox_limit() {
+    use std::os::unix::fs::symlink;
+    let root = scratch("times-link-limit");
+    std::fs::create_dir_all(root.join("d")).unwrap();
+    std::fs::write(root.join("l0"), b"1").unwrap();
+    for i in 1..=41 {
+        symlink(format!("l{}", i - 1), root.join(format!("l{i}"))).unwrap();
+    }
+    symlink("..", root.join("d/back")).unwrap();
+    assert_eq!(set_times_bounded(&root, FOLLOW, "l40"), Ok(()));
+    assert_eq!(times_of(&root.join("l0")), (1_000, 2_000));
+    assert_eq!(set_times_bounded(&root, FOLLOW, "l41"), Err(Fs::Loop));
+    assert_eq!(set_times_bounded(&root, FOLLOW, "d/back"), Ok(()));
+    assert_eq!(times_of(&root), (1_000, 2_000));
+}
