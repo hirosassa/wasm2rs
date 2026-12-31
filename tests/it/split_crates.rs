@@ -628,3 +628,102 @@ fn the_parts_keep_the_cold_attributes_of_hot_funcs() {
     ];
     assert_eq!(run_split_with("split_cold", &source, 2, main, &flags), want);
 }
+
+#[test]
+fn a_wasi_threads_module_splits_too() {
+    // A `thread-spawn` called directly and through the table; `wasi_thread_start` calls a function
+    // and the host.
+    let wat = r#"(module
+        (import "env" "memory" (memory 1 1 shared))
+        (import "wasi" "thread-spawn" (func $spawn (param i32) (result i32)))
+        (import "env" "h" (func $h (param i32) (result i32)))
+        (type $t (func (param i32) (result i32)))
+        (table 1 funcref)
+        (elem (i32.const 0) $spawn)
+        (func $add (param i32)
+          (drop (i32.atomic.rmw.add (i32.const 0) (call $h (local.get 0))))
+          (drop (i32.atomic.rmw.add (i32.const 4) (i32.const 1)))
+          (drop (memory.atomic.notify (i32.const 4) (i32.const 1))))
+        (func (export "wasi_thread_start") (param i32 i32) (call $add (local.get 1)))
+        ;; until both threads are counted or a wait times out: a notify can come late, after the
+        ;; next wait has started
+        (func $wait (local $n i32)
+          (loop $again
+            (local.set $n (i32.atomic.load (i32.const 4)))
+            (if (i32.lt_u (local.get $n) (i32.const 2))
+              (then (br_if $again (i32.ne (i32.const 2)
+                (memory.atomic.wait32 (i32.const 4) (local.get $n) (i64.const 5000000000))))))))
+        (func (export "run") (result i32)
+          (drop (call $spawn (i32.const 20)))
+          (drop (call_indirect (type $t) (i32.const 22) (i32.const 0)))
+          (call $wait)
+          (i32.atomic.load (i32.const 0))))"#;
+    let opts = options().with_fuel(true).with_epoch(true);
+    let source = transpile(wat, &opts);
+    let main = r#"#[derive(Clone)]
+struct H;
+impl Imports for H { fn import1(&mut self, x: i32) -> i32 { x } }
+fn main() {
+    let mut m = Instance::new(SharedMemory::new(65536), H);
+    m.set_fuel(1_000_000);
+    m.set_epoch_deadline(1_000);
+    println!("{}", m.run());
+}"#;
+    let want = unsplit("split_threads_plain", &source, main);
+    assert_eq!(want, "42\n");
+    assert_eq!(run_split("split_threads", &source, 2, main), want);
+}
+
+#[test]
+fn an_emscripten_pthread_module_splits_too() {
+    // Emscripten's `pthread_create`, whose thread runs the exported start-up functions and the
+    // start routine from the table.
+    let wat = r#"(module
+        (import "env" "memory" (memory 1 1 shared))
+        (import "env" "__pthread_create_js" (func $create (param i32 i32 i32 i32) (result i32)))
+        (global $sp (mut i32) (i32.const 1000))
+        (table 2 funcref)
+        (elem (i32.const 1) $start)
+        (func (export "_emscripten_thread_init") (param i32 i32 i32 i32 i32 i32)
+          (i32.atomic.store (i32.const 0) (local.get 0)))
+        (func (export "_emscripten_tls_init") (result i32) i32.const 0)
+        (func (export "emscripten_stack_set_limits") (param i32 i32))
+        (func (export "_emscripten_stack_restore") (param i32) (global.set $sp (local.get 0)))
+        (func $start (param i32) (result i32)
+          (i32.atomic.store (i32.const 8) (i32.add (local.get 0) (i32.const 1)))
+          i32.const 0)
+        (func (export "_emscripten_thread_exit") (param i32)
+          (i32.atomic.store (i32.const 12) (i32.const 1))
+          (drop (memory.atomic.notify (i32.const 12) (i32.const 1))))
+        (func (export "run") (result i32)
+          (drop (call $create (i32.const 100) (i32.const 0) (i32.const 1) (i32.const 41)))
+          (drop (memory.atomic.wait32 (i32.const 12) (i32.const 0) (i64.const 5000000000)))
+          (i32.add (i32.atomic.load (i32.const 8)) (i32.atomic.load (i32.const 0)))))"#;
+    let source = transpile(wat, &options());
+    let main = r#"fn main() { let mut m = Instance::new(SharedMemory::new(65536)); println!("{}", m.run()); }"#;
+    let want = unsplit("split_pthread_plain", &source, main);
+    assert_eq!(want, "142\n");
+    assert_eq!(run_split("split_pthread", &source, 2, main), want);
+}
+
+#[test]
+fn an_emscripten_main_thread_module_splits_too() {
+    // Emscripten's main-thread set-up, an import that calls the exported start-up functions.
+    let wat = r#"(module
+        (import "env" "memory" (memory 1 1 shared))
+        (import "env" "_emscripten_init_main_thread_js" (func $init (param i32)))
+        (func (export "_emscripten_thread_init") (param i32 i32 i32 i32 i32 i32)
+          (i32.atomic.store (i32.const 0) (local.get 0)))
+        (func (export "_emscripten_tls_init") (result i32)
+          (i32.atomic.store (i32.const 4) (i32.const 7))
+          i32.const 0)
+        (func (export "_emscripten_thread_exit") (param i32))
+        (func (export "run") (result i32)
+          (call $init (i32.const 35))
+          (i32.add (i32.atomic.load (i32.const 0)) (i32.atomic.load (i32.const 4)))))"#;
+    let source = transpile(wat, &options());
+    let main = r#"fn main() { let mut m = Instance::new(SharedMemory::new(65536)); println!("{}", m.run()); }"#;
+    let want = unsplit("split_main_thread_plain", &source, main);
+    assert_eq!(want, "42\n");
+    assert_eq!(run_split("split_main_thread", &source, 2, main), want);
+}
