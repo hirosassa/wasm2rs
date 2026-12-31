@@ -136,7 +136,7 @@ an abstract type of the `any` hierarchy is passed as the null managed reference.
 skipped: the transpiler has no representation for a host `externref` converted to `anyref` (`any.convert_extern` only
 takes back what `extern.convert_any` produced, #615).
 
-Each file only partly runs: the harness reports every module the transpiler cannot build, and the assertions that
+No file runs in full: the harness reports every module the transpiler cannot build, and the assertions that
 depend on it are skipped with it (the counts are pinned in `tests/it/spec_wast/skips.rs`). The gaps are
 `Unsupported` features (#547), not harness limits:
 - a table whose element type is a GC reference (`anyref`, `eqref`, `(ref null $t)` of a struct/array)

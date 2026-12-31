@@ -182,13 +182,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for running subsets and the optional end-
 
 ## Official test suite
 
-The vendored [WebAssembly spec testsuite](tests/spec/README.md) (`.wast` files, covering the core spec plus the SIMD, exception-handling, GC, threads and wide-arithmetic proposals) is replayed through the transpiler by `tests/it/spec_wast.rs`: 290 spec tests over 205 `.wast` files, all passing. The counts are assertion runs: some files are replayed more than once (with `typed_traps` or `simd_intrinsics` on), so they are not unique assertions.
+The vendored [WebAssembly spec testsuite](tests/spec/README.md) (`.wast` files, covering the core spec plus the SIMD, exception-handling, GC, threads and wide-arithmetic proposals) is replayed through the transpiler by `tests/it/spec_wast.rs`: 295 spec tests over 210 `.wast` files, all passing. The counts are assertion runs: some files are replayed more than once (with `typed_traps` or `simd_intrinsics` on), so they are not unique assertions.
 
 | | Assertion runs |
 |---|---|
 | Executed | 66,171 |
-| Skipped | 1,850 |
-| Pass rate over executed + skipped | 97.3% |
+| Skipped | 2,055 |
+| Pass rate over executed + skipped | 97.0% |
 | Pass rate over executed (in passing tests) | 100% |
 
 Skips are reported explicitly, never dropped. They are the directives the harness cannot replay, not failures:
