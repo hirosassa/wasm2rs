@@ -62,6 +62,8 @@ fn wasi_fd_seek(&mut self, a0: i32, a1: i64, a2: i32, a3: i32) -> i32 {
 // this right after `path_open`, so the file cases are required.
 //# FdFdstatGet files
 fn wasi_fd_fdstat_get(&mut self, a0: i32, a1: i32) -> i32 {
+    // The one descriptor flag reported: NONBLOCK, read back from the descriptor.
+    let mut fdflags = 0u8;
     let filetype = if (0..=2).contains(&a0) {
         2u8
     } else if a0 == 3 {
@@ -69,13 +71,30 @@ fn wasi_fd_fdstat_get(&mut self, a0: i32, a1: i32) -> i32 {
     } else {
         let idx = a0 as u32 as usize;
         match @FDS@.get(idx.wrapping_sub(4)).and_then(|s| s.as_ref()).map(|t| &t.0) {
-            Some(_) => 4u8,
+            Some(f) => {
+                #[cfg(unix)]
+                {
+                    use std::os::fd::AsRawFd;
+                    unsafe extern "C" {
+                        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+                    }
+                    // F_GETFL = 3
+                    let fl = unsafe { fcntl(f.as_raw_fd(), 3) };
+                    if fl >= 0 && fl & if cfg!(target_os = "macos") { 0x4 } else { 0o4000 } != 0 {
+                        fdflags = 4;
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = (f, &mut fdflags);
+                4u8
+            }
             None => return 8,
         }
     };
     let b = a1 as u32 as usize;
     let mut stat = [0u8; 24];
     stat[0] = filetype;
+    stat[2] = fdflags;
     stat[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
     stat[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
     @MEM_MUT@[Self::wasi_span(b as u64, 24)].copy_from_slice(&stat);
@@ -751,6 +770,10 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
     if trunc {
         flags |= Self::WASI_O_TRUNC;
     }
+    // fdflags NONBLOCK: an open of a FIFO must not wait for the other end.
+    if a7 & 0x4 != 0 {
+        flags |= Self::WASI_O_NONBLOCK;
+    }
     let file = match Self::wasi_open_file(&full.0, &full.1, flags, 0o666) {
         Ok(f) => f,
         Err(e) => return Self::wasi_errno(&e),
@@ -1104,9 +1127,9 @@ fn wasi_path_readlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5
     0
 }
 
-// `fd_fdstat_set_flags(fd, flags)`: `std` cannot change APPEND/NONBLOCK
-// etc. on an open descriptor, so clearing every flag succeeds and any
-// other request is ENOTSUP rather than being silently ignored.
+// `fd_fdstat_set_flags(fd, flags)`: NONBLOCK is set or cleared on an
+// opened file with `fcntl`. The other flags cannot be changed, so asking
+// for one is ENOTSUP rather than being silently ignored.
 //# FdFdstatSetFlags files
 fn wasi_fd_fdstat_set_flags(&mut self, a0: i32, a1: i32) -> i32 {
     if (0..=2).contains(&a0) {
@@ -1117,7 +1140,31 @@ fn wasi_fd_fdstat_set_flags(&mut self, a0: i32, a1: i32) -> i32 {
     }
     let idx = a0 as u32 as usize;
     match @FDS@.get(idx.wrapping_sub(4)).and_then(|s| s.as_ref()).map(|t| &t.0) {
-        Some(f) => if a1 == 0 { 0 } else { 58 },
+        Some(f) => {
+            if a1 & !0x4 != 0 {
+                return 58;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::fd::AsRawFd;
+                unsafe extern "C" {
+                    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+                }
+                let nonblock: i32 = if cfg!(target_os = "macos") { 0x4 } else { 0o4000 };
+                // F_GETFL = 3, F_SETFL = 4
+                let fl = unsafe { fcntl(f.as_raw_fd(), 3) };
+                let new = if a1 & 0x4 != 0 { fl | nonblock } else { fl & !nonblock };
+                if fl < 0 || unsafe { fcntl(f.as_raw_fd(), 4, new) } < 0 {
+                    return Self::wasi_errno(&std::io::Error::last_os_error());
+                }
+                0
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = f;
+                if a1 == 0 { 0 } else { 58 }
+            }
+        }
         None => 8,
     }
 }
