@@ -135,10 +135,5 @@ A managed `(ref.i31)`, `(ref.struct)`, `(ref.array)`, `(ref.eq)` or `(ref.any)` 
 an abstract type of the `any` hierarchy is passed as the null managed reference. A `(ref.host N)` argument or result
 is `GcRef::Host(N)`, what `any.convert_extern` makes of the host `externref` `N`.
 
-The harness reports every module the transpiler cannot build, and the assertions that depend on it are
-skipped with it (the counts are pinned in `tests/it/spec_wast/skips.rs`). The gaps are `Unsupported` features (#547),
-not harness limits:
-- an element segment item that is not `ref.func`/`ref.null`/`global.get`
-
-`type-canon`
-has no assertion: it checks that its recursive types transpile and compile.
+Every GC file runs in full (the one skip in `struct` is a text-format `assert_malformed`). `type-canon` has no
+assertion: it checks that its recursive types transpile and compile.

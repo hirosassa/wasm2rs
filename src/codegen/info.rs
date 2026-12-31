@@ -178,6 +178,12 @@ pub(crate) struct ElemSegment {
     /// null placeholder at that index. A passive segment has none (its items live
     /// in a static, which cannot hold a runtime value).
     pub imported_items: Vec<(usize, u32)>,
+    /// For a segment of managed references, the Rust expression of each item
+    /// (`None` for `ref.null`), evaluated when the instance is built; `funcs`
+    /// holds a placeholder per item. `None` for a segment of `u32` handles.
+    pub gc_items: Option<Vec<Option<String>>>,
+    /// Some item converts between `extern` and `any` (see [`GlobalInfo::bridges_extern`]).
+    pub bridges_extern: bool,
 }
 
 /// One data segment: raw bytes for linear memory. `offset` is `Some` for an

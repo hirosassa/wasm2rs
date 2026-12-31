@@ -186,9 +186,9 @@ The vendored [WebAssembly spec testsuite](tests/spec/README.md) (`.wast` files, 
 
 | | Assertion runs |
 |---|---|
-| Executed | 66,611 |
-| Skipped | 1,592 |
-| Pass rate over executed + skipped | 97.7% |
+| Executed | 66,682 |
+| Skipped | 1,511 |
+| Pass rate over executed + skipped | 97.8% |
 | Pass rate over executed (in passing tests) | 100% |
 
 Skips are reported explicitly, never dropped. They are the directives the harness cannot replay, not failures:

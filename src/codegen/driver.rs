@@ -139,6 +139,8 @@ pub(crate) struct ModuleCtx<'a> {
     /// Per-element-segment: whether it is passive (so `table.init`/`elem.drop`
     /// can reference it through an `elem{e}` field), indexed by element index.
     pub(crate) elem_passive: Vec<bool>,
+    /// Per-element-segment: whether it holds managed references (`Vec<GcRef>`).
+    pub(crate) elem_managed: Vec<bool>,
     /// Whether functions are emitted as `&mut self` methods (stateful module).
     pub(crate) is_method: bool,
     /// Whether any body uses `extern.convert_any`/`any.convert_extern`, which
@@ -602,8 +604,10 @@ pub(crate) fn build_ctx<'a>(
     let scan = crate::timing::time("  build_ctx: scan_bodies", || {
         scan_bodies(funcs, parts.opts.jobs)
     })?;
-    // A global initializer may convert between `extern` and `any` too.
-    let uses_extern_box = scan.uses_extern_box || globals.iter().any(|g| g.bridges_extern);
+    // A constant expression may convert between `extern` and `any` too.
+    let uses_extern_box = scan.uses_extern_box
+        || globals.iter().any(|g| g.bridges_extern)
+        || elements.iter().any(|e| e.bridges_extern);
     // Continuations carry per-instance state (the `conts` handle table), so any
     // module that creates one is stateful even without other mutable state.
     let cont_bodies = scan.cont_bodies;
@@ -755,7 +759,11 @@ pub(crate) fn build_ctx<'a>(
             &guest_referenced,
         )
     });
-    let needs_gc_types = needs_gc_types(parts, scan.uses_abstract_gc || uses_extern_box);
+    let gc_segments = elements.iter().any(|e| e.gc_items.is_some());
+    let needs_gc_types = needs_gc_types(
+        parts,
+        scan.uses_abstract_gc || uses_extern_box || gc_segments,
+    );
     // The first table, then the extra tables: table-index order.
     let tables = || table.into_iter().chain(extra_tables);
     let ctx = ModuleCtx {
@@ -787,6 +795,7 @@ pub(crate) fn build_ctx<'a>(
             elements: tables().map(|t| t.element).collect(),
         },
         data_passive: data.iter().map(|d| d.offset.is_none()).collect(),
+        elem_managed: elements.iter().map(|e| e.gc_items.is_some()).collect(),
         elem_passive: elements
             .iter()
             .map(|e| e.offset.is_none() && !e.declared)

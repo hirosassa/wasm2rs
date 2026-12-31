@@ -370,26 +370,25 @@ impl super::FuncGen<'_> {
     }
 
     /// `array.new_elem $t $e`: operand stack `[offset, size]` (`size` on top).
-    /// Read `size` funcrefs from passive element segment `$e`, starting at index
-    /// `offset`, into a fresh array. The array element type must be a funcref
-    /// (`GcSlot::Func`). An out-of-range read traps.
+    /// Read `size` references from passive element segment `$e`, starting at
+    /// index `offset`, into a fresh array. An out-of-range read traps.
     pub(super) fn array_new_elem(
         &mut self,
         type_index: u32,
         elem_index: u32,
     ) -> Result<(), TranspileError> {
         self.require_passive(&self.ctx.elem_passive, elem_index, "elem")?;
-        self.require_func_element(type_index, "array.new_elem")?;
+        let (seg_expr, slot) = self.segment_slot(type_index, elem_index, "array.new_elem")?;
         self.freeze_survivors(2)?;
         let size = self.pop()?;
         let offset = self.pop()?;
         let seg = self.typed_trap(Rt::TrapTableOob);
         let code = format!(
-            "{{ let __seg = self.elem{elem_index}; \
+            "{{ let __seg = {seg_expr}; \
              let __off = ({}) as u32 as usize; let __n = ({}) as u32 as usize; \
              {} \
              let mut __v: Vec<GcSlot> = Vec::with_capacity(__n); \
-             for __k in 0..__n {{ __v.push(GcSlot::Func(__seg[__off + __k])); }} \
+             for __k in 0..__n {{ let __i = __off + __k; __v.push({slot}); }} \
              GcRef::Obj {{ ty: {type_index}u32, \
              slots: std::rc::Rc::new(std::cell::RefCell::new(__v)) }} }}",
             offset.code,
@@ -400,16 +399,16 @@ impl super::FuncGen<'_> {
     }
 
     /// `array.init_elem $t $e`: operand stack `[arrayref, dest, src, size]`
-    /// (`size` on top). Copy `size` funcrefs from passive element segment `$e`
-    /// (from index `src`) into the array starting at element `dest`. The array
-    /// element type must be a funcref. Out-of-range indexing traps.
+    /// (`size` on top). Copy `size` references from passive element segment `$e`
+    /// (from index `src`) into the array starting at element `dest`. Out-of-range
+    /// indexing traps.
     pub(super) fn array_init_elem(
         &mut self,
         type_index: u32,
         elem_index: u32,
     ) -> Result<(), TranspileError> {
         self.require_passive(&self.ctx.elem_passive, elem_index, "elem")?;
-        self.require_func_element(type_index, "array.init_elem")?;
+        let (seg_expr, slot) = self.segment_slot(type_index, elem_index, "array.init_elem")?;
         self.freeze_survivors(4)?;
         let size = self.pop()?;
         let src = self.pop()?;
@@ -420,12 +419,12 @@ impl super::FuncGen<'_> {
         let seg = self.typed_trap(Rt::TrapTableOob);
         self.line(format!(
             "{{ {bind_r} \
-             let __seg = self.elem{elem_index}; \
+             let __seg = {seg_expr}; \
              let __d = ({}) as u32 as usize; let __s = ({}) as u32 as usize; \
              let __n = ({}) as u32 as usize; \
              {obj} let mut __b = __o.borrow_mut(); \
              {} {} \
-             for __k in 0..__n {{ __b[__d + __k] = GcSlot::Func(__seg[__s + __k]); }} }}",
+             for __k in 0..__n {{ let __i = __s + __k; __b[__d + __k] = {slot}; }} }}",
             dest.code,
             src.code,
             size.code,
@@ -435,16 +434,26 @@ impl super::FuncGen<'_> {
         Ok(())
     }
 
-    /// Require array type `type_index`'s element to be a funcref/externref
-    /// (`GcSlot::Func`-backed), the only element an element segment can fill.
-    fn require_func_element(&self, type_index: u32, op: &str) -> Result<(), TranspileError> {
-        let shape = self.array_element_shape(type_index)?;
-        if matches!(shape, SlotShape::Func(_)) {
-            Ok(())
-        } else {
-            Err(TranspileError::unsupported(format!(
-                "{op} needs a funcref array element type"
-            )))
+    /// How `array.new_elem`/`init_elem` read element segment `elem_index`: the
+    /// expression binding it, and the `GcSlot` of its item `__i`.
+    fn segment_slot(
+        &self,
+        type_index: u32,
+        elem_index: u32,
+        op: &str,
+    ) -> Result<(String, &'static str), TranspileError> {
+        let managed = self.is_managed_segment(elem_index);
+        match self.array_element_shape(type_index)? {
+            SlotShape::Func(_) if !managed => {
+                Ok((format!("self.elem{elem_index}"), "GcSlot::Func(__seg[__i])"))
+            }
+            SlotShape::Val(ValType::Ref(_)) if managed => Ok((
+                format!("&self.elem{elem_index}"),
+                "GcSlot::Ref(__seg[__i].clone())",
+            )),
+            _ => Err(TranspileError::unsupported(format!(
+                "{op}: the segment does not fit the array element type"
+            ))),
         }
     }
 

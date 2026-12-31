@@ -98,7 +98,7 @@ pub(super) fn segment_statics(
         }
     }
     for (e, seg) in elements.iter().enumerate() {
-        if seg.offset.is_none() && !seg.declared {
+        if seg.offset.is_none() && !seg.declared && seg.gc_items.is_none() {
             let funcs_lit = seg
                 .funcs
                 .iter()

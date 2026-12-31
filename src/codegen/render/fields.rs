@@ -154,7 +154,12 @@ pub(super) fn instance_field_lines(
     }
     for (e, seg) in elements.iter().enumerate() {
         if seg.offset.is_none() && !seg.declared {
-            lines.push(format!("    elem{e}: &'static [u32],"));
+            let ty = if seg.gc_items.is_some() {
+                "Vec<GcRef>"
+            } else {
+                "&'static [u32]"
+            };
+            lines.push(format!("    elem{e}: {ty},"));
         }
     }
     // The externref internalisation box: `extern.convert_any` pushes a managed

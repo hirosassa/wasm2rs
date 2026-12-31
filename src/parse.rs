@@ -650,11 +650,15 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                         declared: true,
                         funcs: Vec::new(),
                         imported_items: Vec::new(),
+                        gc_items: None,
+                        bridges_extern: false,
                     });
                     continue;
                 }
             };
             let mut imported_items: Vec<(usize, u32)> = Vec::new();
+            let mut gc_items = None;
+            let mut bridges_extern = false;
             let funcs = match element.items {
                 ElementItems::Functions(reader) => {
                     let mut indices = Vec::new();
@@ -667,6 +671,29 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                 // supported when each is a plain `ref.func`, `ref.null` or
                 // `global.get`. An imported global's value is the host's, so
                 // only an active segment (written at instantiation) may read one.
+                ElementItems::Expressions(ty, reader)
+                    if codegen::is_gc_table_element(ValType::Ref(ty), &self.types.kinds) =>
+                {
+                    let mut items = Vec::new();
+                    for expr in reader {
+                        let expr = expr?;
+                        self.global_funcs.extend(codegen::ref_funcs(&expr)?);
+                        bridges_extern |= codegen::bridges_extern(&expr)?;
+                        items.push(if codegen::is_ref_null(&expr)? {
+                            None
+                        } else {
+                            Some(codegen::const_expr_to_rust(
+                                &expr,
+                                &self.types.kinds,
+                                &self.imported_globals,
+                                &self.globals,
+                            )?)
+                        });
+                    }
+                    let placeholders = vec![u32::MAX; items.len()];
+                    gc_items = Some(items);
+                    placeholders
+                }
                 ElementItems::Expressions(_, reader) => {
                     let mut indices = Vec::new();
                     for (k, expr) in reader.into_iter().enumerate() {
@@ -698,6 +725,8 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                 declared: false,
                 funcs,
                 imported_items,
+                gc_items,
+                bridges_extern,
             });
         }
         Ok(())
