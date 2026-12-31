@@ -2,7 +2,7 @@
 
 use crate::codegen::{
     DATA_FILE_MIN_BYTES, DataFiles, DataSegment, ElemSegment, ModuleParts, SegOffset,
-    WASM_PAGE_SIZE, data_include_line, data_static_line,
+    data_include_line, data_static_line,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
@@ -46,7 +46,7 @@ pub(super) fn trimmed_data<'a>(parts: &ModuleParts<'a>) -> Vec<Option<TrimmedDat
                 .or_default()
                 .overlap_then_add(base, end);
             let mem = parts.memories.get(usize::try_from(seg.mem_index).ok()?)?;
-            let buffer = mem.min_pages.checked_mul(WASM_PAGE_SIZE)?;
+            let buffer = mem.min_bytes()?;
             if mem.imported
                 || mem.shared
                 || overlaps

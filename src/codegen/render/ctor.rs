@@ -3,7 +3,7 @@
 use super::Layout;
 use super::statics::TrimmedData;
 use crate::TranspileError;
-use crate::codegen::helpers::table_accessor;
+use crate::codegen::helpers::{checked_place, table_accessor};
 use crate::codegen::{
     DataSegment, ElemSegment, MemInfo, ModuleCtx, ModuleParts, SegOffset, TableFill,
     WASM_PAGE_SIZE, index_u32, is_gc_table_element, table_elem_rust, table_null,
@@ -22,11 +22,70 @@ fn open_runtime_offset(lines: &mut Vec<String>, expr: &str, host: &str, indent: 
     ));
 }
 
+/// Whether `len` entries at the constant `offset` end within `limit`; a runtime
+/// offset is unknown, so it never does.
+fn const_range_fits(offset: &SegOffset, len: usize, limit: Option<u64>) -> bool {
+    let SegOffset::Const(base) = offset else {
+        return false;
+    };
+    u64::try_from(len)
+        .ok()
+        .and_then(|len| base.checked_add(len))
+        .zip(limit)
+        .is_some_and(|(end, limit)| end <= limit)
+}
+
+/// Whether copying the active data segment `seg` can fail at instantiation in a
+/// way only an explicit check can type: not a constant range inside a memory the
+/// module creates. A shared memory is excluded, its `SharedBytes` indexing already
+/// raises the typed trap.
+pub(in crate::codegen) fn data_seg_may_trap(
+    parts: &ModuleParts<'_>,
+    seg: &DataSegment<'_>,
+) -> bool {
+    let Some(offset) = seg.offset.as_ref() else {
+        return false;
+    };
+    let mem = usize::try_from(seg.mem_index)
+        .ok()
+        .and_then(|i| parts.memories.get(i));
+    let Some(mem) = mem else {
+        return true;
+    };
+    if mem.shared {
+        return false;
+    }
+    mem.imported || !const_range_fits(offset, seg.bytes.len(), mem.min_bytes())
+}
+
+/// Like [`data_seg_may_trap`], for an active element segment and its table.
+pub(in crate::codegen) fn elem_seg_may_trap(parts: &ModuleParts<'_>, seg: &ElemSegment) -> bool {
+    let Some(offset) = seg.offset.as_ref() else {
+        return false;
+    };
+    let table = usize::try_from(seg.table)
+        .ok()
+        .and_then(|i| parts.table.into_iter().chain(parts.extra_tables).nth(i));
+    let Some(table) = table else {
+        return true;
+    };
+    table.imported || !const_range_fits(offset, seg.funcs.len(), Some(u64::from(table.min)))
+}
+
 /// A table holds at most `u32::MAX` entries, so any slot at or above that is out
 /// of range: clamping keeps the spelled literal valid on a 32-bit `usize` while
 /// the access still traps.
 fn elem_slot(slot: u64) -> u64 {
     slot.min(u64::from(u32::MAX))
+}
+
+/// The place `target[index]`, raising the typed trap `trap_fn`, if any, when out
+/// of range.
+fn slice_place(target: &str, index: &str, trap_fn: Option<&str>) -> String {
+    match trap_fn {
+        Some(trap_fn) => checked_place(&format!("{target}.get_mut({index})"), trap_fn),
+        None => format!("{target}[{index}]"),
+    }
 }
 
 /// The byte size of `pages` wasm pages.
@@ -159,14 +218,17 @@ impl<'a> CtorPlan<'a> {
     /// (`instance.mem_mut()`), `host` names the host a runtime offset reads, and
     /// `indent` matches the surrounding block.
     fn copy_data_seg(
+        &self,
         lines: &mut Vec<String>,
         d: usize,
         seg: &DataSegment<'_>,
-        trimmed: Option<&TrimmedData<'_>>,
         target: &str,
         host: &str,
         indent: &str,
     ) {
+        let trimmed = self.trimmed.get(d).and_then(Option::as_ref);
+        let trap_fn = (self.ctx.typed_traps && data_seg_may_trap(self.parts, seg))
+            .then_some("trap_memory_oob");
         let (base, runtime) = SegOffset::split(seg.offset.as_ref());
         // A trimmed segment is in bounds and has a constant offset, so skipping
         // its zero edges (or the whole copy) cannot change a trap or a byte.
@@ -180,9 +242,8 @@ impl<'a> CtorPlan<'a> {
         };
         if let Some(expr) = runtime {
             open_runtime_offset(lines, expr, host, indent);
-            let copy =
-                format!("{target}[off..off.saturating_add({len})].copy_from_slice(&DATA{d});");
-            lines.push(format!("{indent}    {copy}"));
+            let dest = slice_place(target, &format!("off..off.saturating_add({len})"), trap_fn);
+            lines.push(format!("{indent}    {dest}.copy_from_slice(&DATA{d});"));
             lines.push(format!("{indent}}}"));
             return;
         }
@@ -190,9 +251,8 @@ impl<'a> CtorPlan<'a> {
         // `u64` (a 64-bit memory's segment can lie above 4 GiB); an end that
         // would overflow saturates and is then out of bounds in the target.
         let end = base.saturating_add(len);
-        lines.push(format!(
-            "{indent}{target}[{base}..{end}].copy_from_slice(&DATA{d});"
-        ));
+        let dest = slice_place(target, &format!("{base}..{end}"), trap_fn);
+        lines.push(format!("{indent}{dest}.copy_from_slice(&DATA{d});"));
     }
 
     /// The active data segments targeting memory `mem`, in module order.
@@ -205,8 +265,7 @@ impl<'a> CtorPlan<'a> {
         indent: &str,
     ) {
         for (d, seg) in self.active_for(mem) {
-            let trimmed = self.trimmed.get(d).and_then(Option::as_ref);
-            Self::copy_data_seg(lines, d, seg, trimmed, target, host, indent);
+            self.copy_data_seg(lines, d, seg, target, host, indent);
         }
     }
 
@@ -239,9 +298,14 @@ impl<'a> CtorPlan<'a> {
         // up-front range check; a defined table is a local that a trap discards.
         // An empty segment writes nothing but still traps past the end of the
         // table. A lone slot is its own check, unless reading an imported global
-        // would call the host before the trap.
+        // would call the host before the trap. Typed traps check a longer segment
+        // up front too, so each slot needs no check of its own.
         let len = seg.funcs.len();
-        let needs_check = len == 0 || (host_owned && (len > 1 || !seg.imported_items.is_empty()));
+        let checked = self.ctx.typed_traps && elem_seg_may_trap(self.parts, seg);
+        let needs_check = len == 0
+            || ((host_owned || checked) && len > 1)
+            || (host_owned && !seg.imported_items.is_empty());
+        let slot_trap = (checked && !needs_check).then_some("trap_table_oob");
         if needs_check {
             let range = if runtime.is_some() {
                 format!("off..off.saturating_add({len})")
@@ -249,7 +313,11 @@ impl<'a> CtorPlan<'a> {
                 let end = base.saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
                 format!("{}..{}", elem_slot(base), elem_slot(end))
             };
-            lines.push(format!("{ind}let _ = &{target}[{range}];"));
+            lines.push(if checked {
+                format!("{ind}if {target}.get({range}).is_none() {{ trap_table_oob(); }}")
+            } else {
+                format!("{ind}let _ = &{target}[{range}];")
+            });
         }
         let gc_table = self
             .ctx
@@ -278,7 +346,8 @@ impl<'a> CtorPlan<'a> {
                     },
                     |(_, global)| format!("{imports}.get_global{global}()"),
                 );
-            lines.push(format!("{ind}{target}[{idx}] = {value};"));
+            let slot = slice_place(target, &idx, slot_trap);
+            lines.push(format!("{ind}{slot} = {value};"));
         }
         if runtime.is_some() {
             lines.push(format!("{indent}}}"));
@@ -578,7 +647,7 @@ impl<'a> CtorPlan<'a> {
         inner.push(close.to_string());
         if post_init {
             // Copy the active element segments, then the data segments, into the
-            // host-owned storage. An out-of-bounds write panics here, faithfully
+            // host-owned storage. An out-of-bounds write traps here, faithfully
             // reproducing a wasm instantiation trap when a segment does not fit.
             self.push_bound_elems(inner);
             if self.data_in_module_order {
@@ -588,16 +657,7 @@ impl<'a> CtorPlan<'a> {
                     } else {
                         format!("instance.mem{}_mut()", seg.mem_index)
                     };
-                    let trimmed = self.trimmed.get(*d).and_then(Option::as_ref);
-                    Self::copy_data_seg(
-                        inner,
-                        *d,
-                        seg,
-                        trimmed,
-                        &target,
-                        "instance.imports",
-                        "    ",
-                    );
+                    self.copy_data_seg(inner, *d, seg, &target, "instance.imports", "    ");
                 }
             } else if self.post_init_data {
                 self.copy_active_data(inner, 0, "instance.mem_mut()", "instance.imports", "    ");

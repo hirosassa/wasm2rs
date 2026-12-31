@@ -112,12 +112,15 @@ fn wasi_clock_time_get(&mut self, a0: i32, a1: i64, a2: i32) -> i32 {
 
 // `random_get(buf, buf_len)` fills the buffer with OS entropy read
 // from `/dev/urandom`. Returns 0 on success or an errno on failure.
+// A `@TYPED@` line exists only under typed traps: here the range is checked
+// before `len` bytes are allocated, which panics untyped for a huge `len`.
 //# RandomGet
 fn wasi_random_get(&mut self, a0: i32, a1: i32) -> i32 {
     use std::io::Read;
     let buf = a0 as u32 as usize;
     let len = a1 as u32 as usize;
     let span = Self::wasi_span(buf as u64, len as u64);
+    @TYPED@let _ = &@MEM@[span.clone()];
     let mut tmp = vec![0u8; len];
     let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut tmp));
     if read.is_err() {

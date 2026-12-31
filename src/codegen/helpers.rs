@@ -437,7 +437,7 @@ fn widen_helper_lines(
     clippy::expect_used,
     reason = "a helper-template index is always closed on its line (see the doc above)"
 )]
-fn rewrite_index(
+pub(super) fn rewrite_index(
     line: &str,
     placeholder: &str,
     accessor: &str,

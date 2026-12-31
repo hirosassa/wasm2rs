@@ -42,6 +42,11 @@ pub(crate) struct MemInfo {
 }
 
 impl MemInfo {
+    /// The size in bytes of the memory's initial buffer.
+    pub(crate) fn min_bytes(&self) -> Option<u64> {
+        self.min_pages.checked_mul(WASM_PAGE_SIZE)
+    }
+
     /// Whether the host lends this memory's buffer through the `Imports` trait
     /// (an imported shared memory is a `SharedMemory` handle instead).
     pub(crate) fn host_lent(&self) -> bool {

@@ -1,5 +1,7 @@
 use wasmparser::ValType;
 
+use super::ImportInfo;
+use super::helpers::rewrite_index;
 use super::runtime::{source_lines, tpl_section};
 
 /// A recognised WASI (`wasi_snapshot_preview1`) function that is generated as a
@@ -613,6 +615,7 @@ impl WasiFn {
     pub(super) fn lines(self, files: bool, access: WasiAccess) -> Vec<String> {
         self.template(files, access)
             .into_iter()
+            .filter_map(|l| access.gate(l))
             .map(|l| access.fill(&l))
             .map(|l| if access.wide { self.widen_line(&l) } else { l })
             .collect()
@@ -683,12 +686,30 @@ pub(super) fn iov_loop_lines(files: bool, access: WasiAccess) -> Vec<String> {
 
 /// `wasi_span` / `wasi_usize`: guest `ptr + len` and byte-count arithmetic
 /// formed in `u64`, so a guest pointer near 0xFFFF_FFFF cannot wrap to low
-/// memory on a 32-bit `usize` host. A range past `usize::MAX` traps (panics),
-/// like any other out-of-range guest access.
-pub(super) fn guest_range_lines() -> Vec<String> {
+/// memory on a 32-bit `usize` host. A range past `usize::MAX` traps like any other
+/// out-of-range guest access: a `panic!`, or `trap_memory_oob` when `typed`.
+pub(super) fn guest_range_lines(typed: bool) -> Vec<String> {
+    let oob = if typed {
+        "trap_memory_oob()"
+    } else {
+        "panic!(\"out of bounds memory access\")"
+    };
     let mut lines = vec![String::new()];
-    lines.extend(source_lines(include_str!("rt_src/wasi_guest.tpl")));
+    lines.extend(
+        source_lines(include_str!("rt_src/wasi_guest.tpl"))
+            .into_iter()
+            .map(|l| l.replace("@OOB@", oob)),
+    );
     lines
+}
+
+/// Whether the native WASI bodies raise the typed memory trap (`typed_traps` and
+/// some body reaches guest memory), so the module must define `trap_memory_oob`.
+pub(super) fn raises_typed_memory_trap(imports: &[ImportInfo], typed_traps: bool) -> bool {
+    typed_traps
+        && imports
+            .iter()
+            .any(|im| im.wasi.is_some_and(WasiFn::needs_memory))
 }
 
 /// `wasi_resolve(rel, follow)` and the `*at` helpers behind every preview1 path
@@ -810,9 +831,22 @@ pub(super) struct WasiAccess {
     /// `--epoch`: a blocking sleep is cut into slices that re-check the deadline
     /// (`@SLEEP@`), so a bump interrupts it.
     pub(super) epoch: bool,
+    /// `typed_traps`: an out-of-range slice of guest memory calls
+    /// `trap_memory_oob` instead of panicking. A shared memory needs no rewrite,
+    /// its `SharedBytes` indexing already raises the typed trap.
+    pub(super) typed: bool,
 }
 
 impl WasiAccess {
+    /// `line` without its `@TYPED@` marker, or `None` for a marked line when the
+    /// output is not typed.
+    fn gate(self, line: String) -> Option<String> {
+        match line.split_once("@TYPED@") {
+            Some((indent, rest)) => self.typed.then(|| format!("{indent}{rest}")),
+            None => Some(line),
+        }
+    }
+
     fn fill(self, line: &str) -> String {
         let (mem, mem_mut) = if self.shared_memory {
             ("self.memory.bytes()", "self.memory.bytes()")
@@ -838,6 +872,14 @@ impl WasiAccess {
             "self.wasi_stdin_epoch(buf)"
         } else {
             "std::io::Read::read(&mut std::io::stdin(), buf)"
+        };
+        let checked;
+        let line = if self.typed && !self.shared_memory {
+            let line = rewrite_index(line, "@MEM_MUT@", mem_mut, "get_mut", false);
+            checked = rewrite_index(&line, "@MEM@", mem, "get", false);
+            &checked
+        } else {
+            line
         };
         line.replace("@SLEEP@", sleep)
             .replace("@STDIN_READ@", stdin)

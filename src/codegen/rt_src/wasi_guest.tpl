@@ -1,5 +1,5 @@
 fn wasi_span(start: u64, len: u64) -> std::ops::Range<usize> {
-    let Some(end) = start.checked_add(len) else { panic!("out of bounds memory access") };
+    let Some(end) = start.checked_add(len) else { @OOB@ };
     Self::wasi_usize(start)..Self::wasi_usize(end)
 }
 
@@ -52,6 +52,6 @@ fn wasi_errno(e: &std::io::Error) -> i32 {
 fn wasi_usize(n: u64) -> usize {
     match usize::try_from(n) {
         Ok(n) => n,
-        Err(_) => panic!("out of bounds memory access"),
+        Err(_) => @OOB@,
     }
 }

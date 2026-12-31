@@ -156,7 +156,7 @@ fn zero_edges_are_not_trimmed_in_a_host_owned_memory() {
         r#"(module (import "env" "memory" (memory 1)) (data (i32.const 8) "\00a\00")
              (func (export "f")))"#,
     );
-    assert!(src.contains("[8..11].copy_from_slice"), "{src}");
+    assert!(src.contains("get_mut(8..11)"), "{src}");
 }
 
 #[test]

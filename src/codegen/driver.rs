@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use wasmparser::{FunctionBody, Operator, ValType};
 
+use super::wasi::raises_typed_memory_trap;
 use crate::{OutputFile, TranspileError, TranspileOptions};
 
 /// The typed-continuations analysis for one module, grouped so the four tightly
@@ -916,6 +917,8 @@ fn generate_module_pieces_with(
     }
     add_call_depth_dispatch_rt(&mut deps, &ctx);
     add_shared_memory_traps(&mut deps, &ctx);
+    add_wasi_traps(&mut deps, &ctx);
+    add_segment_traps(&mut deps, &ctx, parts);
     add_gc_traps(&mut deps, &ctx);
     add_cont_traps(&mut deps, &ctx);
     add_epoch_wasi_traps(&mut deps, &ctx);
@@ -1036,6 +1039,35 @@ fn add_cont_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
             Rt::TrapContinuationTableExhausted,
             Rt::TrapNullReference,
         ]);
+    }
+}
+
+/// The constructor's active segment copies are checked outside any rendered function.
+fn add_segment_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>, parts: &ModuleParts<'_>) {
+    if !ctx.typed_traps {
+        return;
+    }
+    if parts
+        .data
+        .iter()
+        .any(|s| render::data_seg_may_trap(parts, s))
+    {
+        deps.rt.insert(Rt::TrapMemoryOob);
+    }
+    if parts
+        .elements
+        .iter()
+        .any(|s| render::elem_seg_may_trap(parts, s))
+    {
+        deps.rt.insert(Rt::TrapTableOob);
+    }
+}
+
+/// The native WASI bodies bounds-check guest memory themselves, outside any
+/// rendered function.
+fn add_wasi_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
+    if raises_typed_memory_trap(ctx.imports, ctx.typed_traps) {
+        deps.rt.insert(Rt::TrapMemoryOob);
     }
 }
 
@@ -1215,6 +1247,8 @@ pub(crate) fn generate_module_split(
     }
     add_call_depth_dispatch_rt(&mut deps, &ctx);
     add_shared_memory_traps(&mut deps, &ctx);
+    add_wasi_traps(&mut deps, &ctx);
+    add_segment_traps(&mut deps, &ctx, parts);
     add_gc_traps(&mut deps, &ctx);
     add_cont_traps(&mut deps, &ctx);
     add_epoch_wasi_traps(&mut deps, &ctx);
