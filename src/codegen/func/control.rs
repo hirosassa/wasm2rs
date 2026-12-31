@@ -666,7 +666,12 @@ impl<'a> super::FuncGen<'a> {
             Rt::TrapUnhandledSuspendTag,
             "resume: unhandled continuation suspend tag",
         );
-        self.line(format!("_ => {unhandled},"));
+        // The stepped continuation is parked, but no handler received a reference to it:
+        // free its slot before trapping.
+        let stepped = if has_switch { &cur_var } else { &handle_var };
+        self.line(format!(
+            "_ => {{ self.cont_discard({stepped}); {unhandled} }}"
+        ));
         self.line("}");
         if has_switch {
             self.line("}");
