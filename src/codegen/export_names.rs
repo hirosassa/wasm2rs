@@ -110,6 +110,12 @@ fn is_named_func_ident(name: &str) -> bool {
         .is_some_and(|(index, _)| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Whether `func_names` renames the `named_exports` wrapper of `export`, to keep it out of the
+/// identifiers of the functions.
+pub(crate) fn func_names_moves_export(export: &str) -> bool {
+    is_named_func_ident(&sanitize(export))
+}
+
 /// Whether `name` starts with a prefix the generated code reserves.
 fn has_reserved_prefix(name: &str) -> bool {
     ["wasi_", "cont_", "call_ref_t"]

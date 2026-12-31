@@ -291,6 +291,18 @@ where
             host_api.join(", ")
         )));
     }
+    // Nor does it know that `func_names` renames a wrapper shaped like a function identifier:
+    // it would call that function instead.
+    if options.transpile.func_names
+        && let Some(e) = exports
+            .iter()
+            .find(|e| crate::codegen::func_names_moves_export(&e.core_export))
+    {
+        return Err(TranspileError::unsupported(format!(
+            "func_names: the core export `{}` is shaped like a function identifier",
+            e.core_export
+        )));
+    }
     let transpile = TranspileOptions {
         named_imports: true,
         named_exports: true,

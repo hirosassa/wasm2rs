@@ -55,8 +55,8 @@ pub(crate) use self::const_expr::{
     const_int_value,
 };
 pub(crate) use self::export_names::{
-    assign as assign_export_names, assign_import_names, host_api_names, interface_ident,
-    plain_ident,
+    assign as assign_export_names, assign_import_names, func_names_moves_export, host_api_names,
+    interface_ident, plain_ident,
 };
 pub(crate) use self::info::{
     CompositeKind, DataSegment, ElemSegment, ExportInfo, FieldInfo, FuncInput, GlobalExportInfo,

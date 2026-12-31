@@ -99,8 +99,6 @@ fn awkward_wat() -> String {
     )
 }
 
-const AWKWARD_MAIN: &str = "fn main() { let mut m = Instance::new(); assert_eq!(m.run(100), 8); }";
-
 #[test]
 fn names_become_part_of_the_identifiers() {
     let out = transpile_wat(WAT, &func_names_opts());
@@ -163,7 +161,7 @@ fn awkward_names_compile_and_run_in_every_layout() {
         let main = if opts.fuel {
             "fn main() { let mut m = Instance::new(); m.set_fuel(1_000_000); assert_eq!(m.run(100), 8); }"
         } else {
-            AWKWARD_MAIN
+            "fn main() { let mut m = Instance::new(); assert_eq!(m.run(100), 8); }"
         };
         common::run_raw(&format!("func_names_{label}"), &out, main);
     }
@@ -220,4 +218,31 @@ fn a_named_export_wrapper_does_not_take_a_function_identifier() {
         &out,
         "fn main() { let mut m = Instance::new(); assert_eq!(m.export_func0__x(), 5); assert_eq!(m.func0__x(), 0); }",
     );
+}
+
+/// The component glue calls the wrapper of a core export by the name it has without
+/// `func_names`, so a core export the option would move aside is refused.
+#[test]
+fn a_component_refuses_a_core_export_shaped_like_a_function_identifier() {
+    let component = wat::parse_str(
+        r#"
+(component
+  (core module $program
+    (global $g (mut i32) (i32.const 0))
+    (func $x (result i32) (global.get $g))
+    (func (export "func0__x") (result i32) i32.const 7))
+  (core instance $p (instantiate $program))
+  (func $f (result u32) (canon lift (core func $p "func0__x")))
+  (export "marker" (func $f)))
+"#,
+    )
+    .expect("valid component wat");
+    let mut options = wasm2rs::ComponentOptions::default();
+    wasm2rs::transpile_component(&component, &options).expect("fine without func_names");
+
+    options.transpile = func_names_opts();
+    let err = wasm2rs::transpile_component(&component, &options)
+        .expect_err("refused")
+        .to_string();
+    assert!(err.contains("func0__x"), "{err}");
 }

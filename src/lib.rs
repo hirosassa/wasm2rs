@@ -478,7 +478,8 @@ pub struct TranspileOptions {
     /// start function and the entry points the generated code itself calls
     /// (`wasi_thread_start` and the emscripten thread start-up exports).
     /// Everything else is left out, which shortens the generated source and the
-    /// Rust build; surviving functions keep their wasm-index names (`func{N}`).
+    /// Rust build; surviving functions keep their wasm-index names (`func{N}`, followed by
+    /// their name under [`func_names`](TranspileOptions::func_names)).
     ///
     /// `None` (the default) emits every function. `Some(vec![])` keeps no export
     /// as a root. A name that is not an exported function is an error. Reading
@@ -521,7 +522,9 @@ pub struct TranspileOptions {
     /// identifier; a clash with a keyword or a generated member appends `_` (a name
     /// starting with a reserved prefix — `wasi_`, `cont_`, `call_ref_t` — gets
     /// `export_` prepended instead), and a
-    /// duplicate appends `_{function index}`. `func{N}` is kept either way. Off by
+    /// duplicate appends `_{function index}`. The function itself is kept either way (as
+    /// `func{N}`, or as `func{N}__{name}` under [`func_names`](TranspileOptions::func_names),
+    /// which also moves an export of that shape aside with `export_`). Off by
     /// default, so existing output is unchanged.
     pub named_exports: bool,
 
