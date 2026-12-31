@@ -557,7 +557,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             let ty = table_entry.ty;
             if !is_supported_table_element(ty.element_type, &self.types.kinds) {
                 return Err(TranspileError::unsupported(
-                    "table of a non-funcref/externref type".into(),
+                    "table of an unsupported element type".into(),
                 ));
             }
             if ty.shared {
@@ -909,16 +909,17 @@ struct ImportSink<'a> {
     tags: &'a mut Vec<codegen::TagInfo>,
 }
 
-/// Whether a table's element type is supported. A table holds `funcref`, `externref`, `exnref`, or a concrete function reference
-/// `(ref null $ft)`; the latter is stored exactly like a `funcref` (a `u32`
-/// function handle), while an `exnref` (or `noexn`) entry is a managed `GcRef`.
-/// An abstract `contref` or bottom type is a `u32` handle too; tables
-/// of GC struct/array or concrete continuation references are unsupported.
+/// Whether a table's element type is supported. A `funcref`, `externref`, bottom or
+/// concrete function reference `(ref null $ft)` entry is a `u32` handle; an `exnref`
+/// or GC `any` hierarchy entry (abstract, struct or array) is a managed `GcRef`.
+/// Concrete continuation references are unsupported.
 fn is_supported_table_element(
     element: wasmparser::RefType,
     type_kinds: &[codegen::CompositeKind],
 ) -> bool {
-    if codegen::is_abstract_u32_ref(element) || codegen::is_exn_hierarchy(element.heap_type()) {
+    if codegen::is_abstract_u32_ref(element)
+        || codegen::is_gc_table_element(ValType::Ref(element), type_kinds)
+    {
         return true;
     }
     let wasmparser::HeapType::Concrete(idx) = element.heap_type() else {
@@ -996,7 +997,7 @@ fn classify_import(
         TypeRef::Table(table_ty) => {
             if !is_supported_table_element(table_ty.element_type, type_kinds) {
                 return Err(TranspileError::unsupported(
-                    "table of a non-funcref/externref type".into(),
+                    "table of an unsupported element type".into(),
                 ));
             }
             if table_ty.shared {

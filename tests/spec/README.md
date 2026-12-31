@@ -135,13 +135,11 @@ A managed `(ref.i31)`, `(ref.struct)`, `(ref.array)`, `(ref.eq)` or `(ref.any)` 
 an abstract type of the `any` hierarchy is passed as the null managed reference. A `(ref.host N)` argument or result
 is `GcRef::Host(N)`, what `any.convert_extern` makes of the host `externref` `N`.
 
-No file runs in full: the harness reports every module the transpiler cannot build, and the assertions that
-depend on it are skipped with it (the counts are pinned in `tests/it/spec_wast/skips.rs`). The gaps are
-`Unsupported` features (#547), not harness limits:
-- a table whose element type is a GC reference (`anyref`, `eqref`, `(ref null $t)` of a struct/array)
-- a global initializer that is `ref.i31`, `struct.new*` or `array.new*`
+The harness reports every module the transpiler cannot build, and the assertions that depend on it are
+skipped with it (the counts are pinned in `tests/it/spec_wast/skips.rs`). The gaps are `Unsupported` features (#547),
+not harness limits:
+- a global or table initializer that is `ref.i31`, `struct.new*`, `array.new*` or `extern.convert_any`
 - an element segment item that is not `ref.func`/`ref.null`/`global.get`
 
-`i31`, `ref_test`, `ref_cast` and `extern` execute nothing today (`spec_known_gap` in `tests/it/spec_wast.rs` pins
-the reason), and `br_on_cast*` only run their `assert_invalid` modules. `type-canon` has no assertion: it checks that
-its recursive types transpile and compile.
+`i31` and `extern` execute nothing today (`spec_known_gap` in `tests/it/spec_wast.rs` pins the reason). `type-canon`
+has no assertion: it checks that its recursive types transpile and compile.

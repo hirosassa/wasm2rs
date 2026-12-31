@@ -107,7 +107,10 @@ pub(super) fn instance_field_lines(
         // A table entry is a function index; `u32::MAX` marks a null funcref. An
         // `exnref` table holds managed `GcRef`s instead.
         let (field, _) = table_accessor(index_u32(i)?);
-        lines.push(format!("    {field}: Vec<{}>,", table_elem_rust(t.element)));
+        lines.push(format!(
+            "    {field}: Vec<{}>,",
+            table_elem_rust(t.element, ctx.type_kinds)
+        ));
     }
     for (i, g) in globals.iter().enumerate() {
         lines.push(format!(

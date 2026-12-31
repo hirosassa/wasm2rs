@@ -466,20 +466,6 @@ fn call_indirect_without_a_table_is_rejected() {
 }
 
 #[test]
-fn a_table_of_a_non_funcref_element_type_is_rejected() {
-    // A `funcref`/`externref` table is wired to the dispatch machinery, but the
-    // GC proposal permits a table of any reference type. wasm2rs only supports
-    // the two function/host element types, so a table of a concrete struct
-    // reference is valid wasm that wasm2rs declines rather than mistranslates.
-    assert_unsupported(
-        r#"(module
-             (type $s (struct))
-             (table 1 (ref null $s)))"#,
-        "table of a non-funcref/externref type",
-    );
-}
-
-#[test]
 fn an_imported_shared_table_is_rejected() {
     assert_unsupported(
         r#"(module (import "env" "t" (table shared 1 1 (ref null (shared func)))))"#,
@@ -664,10 +650,11 @@ fn return_call_into_a_suspending_function_is_rejected() {
 }
 
 #[test]
-fn imported_table_of_a_gc_reference_type_is_rejected() {
+fn imported_table_of_a_continuation_reference_type_is_rejected() {
     assert_unsupported(
-        r#"(module (import "e" "t" (table 1 anyref)))"#,
-        "table of a non-funcref/externref type",
+        r#"(module (type $ft (func)) (type $ct (cont $ft))
+            (import "e" "t" (table 1 (ref null $ct))))"#,
+        "table of an unsupported element type",
     );
 }
 

@@ -324,7 +324,7 @@ impl<'a> CtorPlan<'a> {
             .table
             .elements
             .get(seg.table as usize)
-            .is_some_and(|e| is_gc_table_element(*e));
+            .is_some_and(|e| is_gc_table_element(*e, self.ctx.type_kinds));
         for (k, f) in seg.funcs.iter().enumerate() {
             let idx = if runtime.is_some() {
                 format!("off.saturating_add({k})")
@@ -336,7 +336,7 @@ impl<'a> CtorPlan<'a> {
                 .iter()
                 .find(|(item, _)| *item == k)
                 .map_or_else(
-                    // An `exnref` item can only be `ref.null exn`.
+                    // A managed table's item can only be `ref.null` so far.
                     || {
                         if gc_table {
                             "GcRef::Null".to_string()
@@ -390,7 +390,7 @@ impl<'a> CtorPlan<'a> {
                     format!("imports.get_global{global}()")
                 }
                 Some(TableFill::Func(f)) => format!("{f}u32"),
-                None => table_null(t.element).to_string(),
+                None => table_null(t.element, self.ctx.type_kinds).to_string(),
             };
             if self.post_init_elem || !self.active_elem.iter().any(|seg| seg.table == i) {
                 inner.push(format!("        {field}: vec![{fill}; {}],", t.min));
@@ -400,7 +400,7 @@ impl<'a> CtorPlan<'a> {
                 inner.push(format!("        {field}: {{"));
                 inner.push(format!(
                     "            let mut t: Vec<{}> = vec![{fill}; {}];",
-                    table_elem_rust(t.element),
+                    table_elem_rust(t.element, self.ctx.type_kinds),
                     t.min
                 ));
                 self.copy_active_elems(inner, i, "t", "imports", "            ");
