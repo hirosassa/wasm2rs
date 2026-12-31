@@ -209,10 +209,12 @@ impl ModuleCtx<'_> {
     /// identifier trips, and [`COLD_OPT_ATTRS`] when it is left out of
     /// `TranspileOptions::hot_funcs`.
     pub(crate) fn fn_attrs(&self, index: usize) -> Vec<&'static str> {
-        let mut attrs = Vec::new();
-        if self.func_idents.contains_key(&index) {
-            attrs.push(ALLOW_NAME);
-        }
+        let mut attrs: Vec<_> = self
+            .func_idents
+            .get(&index)
+            .and_then(|ident| name_lint_attr(ident))
+            .into_iter()
+            .collect();
         if self.is_cold(index) {
             attrs.extend(COLD_OPT_ATTRS);
         }

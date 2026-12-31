@@ -87,6 +87,10 @@ pub(crate) fn plain_ident(name: &str) -> String {
     }
 }
 
+fn all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The longest `name` section name kept in an identifier: a mangled Rust or C++ symbol can
 /// run to kilobytes.
 const MAX_FUNC_NAME_LEN: usize = 64;
@@ -107,7 +111,7 @@ pub(super) fn named_func_ident(index: u32, name: &str) -> Option<String> {
 fn is_named_func_ident(name: &str) -> bool {
     name.strip_prefix("func")
         .and_then(|rest| rest.split_once("__"))
-        .is_some_and(|(index, _)| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+        .is_some_and(|(index, _)| all_digits(index))
 }
 
 /// Whether `func_names` renames the `named_exports` wrapper of `export`, to keep it out of the
@@ -151,7 +155,6 @@ pub(super) fn is_reserved(name: &str) -> bool {
     }
     // `func{N}` (and its `func{N}_part{k}` dispatch parts), `import{N}`,
     // `mem{N}`/`mem{N}_mut`, `memory{N}`, `table{N}`/`table{N}_mut`.
-    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let numbered = |prefix: &str| {
         name.strip_prefix(prefix).is_some_and(|rest| {
             let rest = rest.strip_suffix("_mut").unwrap_or(rest);
@@ -180,7 +183,7 @@ pub(super) fn is_reserved(name: &str) -> bool {
     // `i > 0` (`r32_m1`), or a runtime helper.
     let base = name
         .rsplit_once("_m")
-        .filter(|(_, d)| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|(_, d)| all_digits(d))
         .map_or(name, |(b, _)| b);
     HELPER_ORDER.iter().any(|h| helper_name(*h) == base) || is_rt_name(name)
 }

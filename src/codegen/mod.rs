@@ -275,6 +275,10 @@ pub(crate) const COLD_OPT_ATTRS: [&str; 2] = [
 /// The attribute of a function named under `TranspileOptions::func_names`, whose `__`
 /// `rustc` does not take for snake case.
 pub(crate) const ALLOW_NAME: &str = "#[allow(non_snake_case)]";
+/// [`ALLOW_NAME`] when the function identifier `ident` needs it.
+pub(crate) fn name_lint_attr(ident: &str) -> Option<&'static str> {
+    ident.contains("__").then_some(ALLOW_NAME)
+}
 /// The lint-suppression attribute prefixed to generated functions/impls.
 pub(crate) const ALLOW: &str = "#[allow(dead_code, unused_variables, unused_assignments, unused_mut, unused_parens, unconditional_recursion, unconditional_panic)]";
 /// [`ALLOW`] as the inner attribute at the top of a chunk file.

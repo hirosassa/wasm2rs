@@ -597,18 +597,20 @@ fn crate_name(dir: &str) -> String {
 /// The function a `--hot-funcs` line names: `5836`, `func5836`, `func5836_part2`,
 /// `func5836_tc`, or a `--func-names` identifier such as `func5836__name_tc`.
 fn hot_func_index(line: &str) -> Option<u32> {
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    // a `--func-names` identifier: the name after `__` runs to the end, suffixes included
+    if let Some((digits, name)) = line
+        .strip_prefix("func")
+        .and_then(|rest| rest.split_once("__"))
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && is_number(digits)
+    {
+        return digits.parse().ok();
+    }
     let name = line.strip_prefix("func").unwrap_or(line);
     let (digits, suffix) = name.split_once('_').unwrap_or((name, ""));
-    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    // after `func{N}_`, another `_` starts a `--func-names` name, which runs to the end
-    let is_name = |s: &str| {
-        line.starts_with("func")
-            && s.starts_with('_')
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
-    let suffix_ok = matches!(suffix, "" | "tc")
-        || suffix.strip_prefix("part").is_some_and(is_number)
-        || is_name(suffix);
+    let suffix_ok =
+        matches!(suffix, "" | "tc") || suffix.strip_prefix("part").is_some_and(is_number);
     // `u32::parse` takes a leading `+`, which is not an index
     (suffix_ok && is_number(digits))
         .then(|| digits.parse().ok())

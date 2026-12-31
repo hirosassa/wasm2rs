@@ -143,9 +143,8 @@ impl<'a> Header<'a> {
             args.push_str(name);
         }
         let ret = self.after.trim_end().trim_end_matches('{').trim_end();
-        // a `--func-names` identifier, whose `__` trips the lint
-        if self.name.contains("__") {
-            out.push_str(crate::codegen::ALLOW_NAME);
+        if let Some(attr) = crate::codegen::name_lint_attr(self.name) {
+            out.push_str(attr);
             out.push('\n');
         }
         out.push_str(&format!(
@@ -270,20 +269,10 @@ fn direct_call(rest: &str) -> Option<(&str, usize, bool)> {
     if n_digits == 0 {
         return None;
     }
-    let mut end = "func".len() + n_digits;
+    let end = "func".len() + n_digits;
+    // the rest of the identifier: `_tc`, `_part{K}`, a `--func-names` `__name`
     let tail = name_and_more.get(end..)?;
-    if tail.starts_with("__") {
-        // the name and any `_tc` / `_part{K}` after it are one identifier
-        end += tail.bytes().take_while(|&b| is_ident_byte(b)).count();
-    } else if tail.starts_with("_tc") {
-        end += "_tc".len();
-    } else if let Some(part) = tail.strip_prefix("_part") {
-        let n = part.bytes().take_while(u8::is_ascii_digit).count();
-        if n == 0 {
-            return None;
-        }
-        end += "_part".len() + n;
-    }
+    let end = end + tail.bytes().take_while(|&b| is_ident_byte(b)).count();
     let after = name_and_more.get(end..)?;
     let args = after.strip_prefix('(')?;
     Some((
