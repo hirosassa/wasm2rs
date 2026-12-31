@@ -182,13 +182,14 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
     let items = impl_items(slice(impl_line + 1, impl_end))?;
     let funcs = functions(slice(first_cgu, tail_start), generics)?;
 
-    // `new`, the dispatchers and what calls a function go to the top crate, and so does what
-    // calls one of those
+    // `new`, the methods of `Funcs` (the parts call them through it, even a `cont_step` that has
+    // no body to step) and what calls a function go to the top crate, and so does what calls one
+    // of those
     let mut in_top: Vec<bool> = items
         .iter()
         .map(|item| {
             item.name == "new"
-                || item.name.starts_with("call_ref_t")
+                || is_in_funcs(item.name)
                 || item.lines.iter().any(|l| calls_function(l))
         })
         .collect();
