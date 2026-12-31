@@ -1194,7 +1194,10 @@ fn path_filestat_set_times_sets_times_and_guards_paths() {
                         (i64.const 0) (i64.const 0) (i32.const 5)))
            (func (export "missing") (result i32)
              (call $pst (i32.const 3) (i32.const 1) (i32.const 110) (i32.const 5)
-                        (i64.const 0) (i64.const 0) (i32.const 5)))"#,
+                        (i64.const 0) (i64.const 0) (i32.const 5)))
+           (func (export "missing_unchanged") (result i32)
+             (call $pst (i32.const 3) (i32.const 1) (i32.const 110) (i32.const 5)
+                        (i64.const 0) (i64.const 0) (i32.const 0)))"#,
     );
     let extra = r#"
 fn main() {
@@ -1203,6 +1206,7 @@ fn main() {
     assert_eq!(i.func3(), 58, "NOFOLLOW on a symlink cannot be honoured (ENOTSUP)");
     assert_eq!(i.func4(), 76, "escaping the preopen is ENOTCAPABLE");
     assert_eq!(i.func5(), 44, "a missing path is ENOENT");
+    assert_eq!(i.func6(), 44, "a missing path is ENOENT even with no time to set");
 }
 "#;
     let dir = exec("path_set_times", &wat, extra, |d| {
@@ -1215,6 +1219,117 @@ fn main() {
     let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
     assert_eq!(meta.accessed().unwrap(), at(1000));
     assert_eq!(meta.modified().unwrap(), at(1_700_000_000));
+}
+
+/// Like [`exec`], but kills the binary after a minute, so a guest call that blocks the
+/// host fails the test instead of hanging it.
+fn exec_bounded(
+    test: &str,
+    wat: &str,
+    extra: &str,
+    seed: impl FnOnce(&std::path::Path),
+) -> std::path::PathBuf {
+    let (bin, dir) = compile(test, wat, extra);
+    seed(&dir);
+    let mut child = Command::new(&bin)
+        .current_dir(&dir)
+        .spawn()
+        .expect("run generated binary");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll generated binary") {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            child.kill().expect("kill hung binary");
+            child.wait().expect("reap hung binary");
+            panic!("{test}: the generated binary blocked");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(status.success(), "{test}: generated main assertions failed");
+    dir
+}
+
+// Setting times must not open the file: opening a FIFO with no writer for reading blocks,
+// and a file without read permission cannot be opened although its owner may set its times.
+const PATH_SET_TIMES: &str = r#"(import "wasi_snapshot_preview1" "path_filestat_set_times"
+     (func $pst (param i32 i32 i32 i32 i64 i64 i32) (result i32)))"#;
+const SET_TIMES_FUNCS: &str = r#"
+    (func (export "follow") (result i32)
+      (call $pst (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5)
+                 (i64.const 1000000000000) (i64.const 1700000000000000000) (i32.const 5)))
+    (func (export "nofollow") (result i32)
+      (call $pst (i32.const 3) (i32.const 0) (i32.const 100) (i32.const 5)
+                 (i64.const 2000000000000) (i64.const 0) (i32.const 1)))"#;
+const SET_TIMES_MAIN: &str = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func2(), 0, "setting both times");
+    assert_eq!(i.func3(), 0, "setting only atim");
+}
+"#;
+
+fn seed_fifo(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    let made = Command::new("mkfifo").arg(path).status();
+    assert!(made.expect("run mkfifo").success(), "mkfifo failed");
+}
+
+fn assert_set_times(path: &std::path::Path) {
+    let meta = std::fs::metadata(path).unwrap();
+    let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    assert_eq!(meta.accessed().unwrap(), at(2000));
+    assert_eq!(
+        meta.modified().unwrap(),
+        at(1_700_000_000),
+        "an unset time is kept"
+    );
+}
+
+#[test]
+fn path_filestat_set_times_does_not_block_on_a_fifo() {
+    let wat = fs_module(PATH_SET_TIMES, SET_TIMES_FUNCS);
+    let dir = exec_bounded("set_times_fifo", &wat, SET_TIMES_MAIN, |d| {
+        seed_fifo(&d.join("f.txt"));
+    });
+    assert_set_times(&dir.join("f.txt"));
+}
+
+// The other path functions that open a handle on the way or on the final name: a stat
+// (`O_PATH` / `O_NONBLOCK`) and a FIFO met as a directory (`O_DIRECTORY`) return at once.
+#[test]
+fn path_lookups_do_not_block_on_a_fifo() {
+    let wat = fs_module(
+        r#"(import "wasi_snapshot_preview1" "path_filestat_get"
+             (func $stat (param i32 i32 i32 i32 i32) (result i32)))"#,
+        r#"(data (i32.const 160) "f.txt/x")
+           (func (export "stat") (result i32)
+             (call $stat (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5) (i32.const 400)))
+           (func (export "through") (result i32)
+             (call $stat (i32.const 3) (i32.const 1) (i32.const 160) (i32.const 7) (i32.const 400)))"#,
+    );
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func2(), 0);
+    assert_eq!(i.func3(), 54, "a FIFO is not a directory (ENOTDIR)");
+}
+"#;
+    exec_bounded("stat_fifo", &wat, extra, |d| seed_fifo(&d.join("f.txt")));
+}
+
+#[test]
+fn path_filestat_set_times_needs_no_read_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let wat = fs_module(PATH_SET_TIMES, SET_TIMES_FUNCS);
+    let dir = exec_bounded("set_times_unreadable", &wat, SET_TIMES_MAIN, |d| {
+        let _ = std::fs::remove_file(d.join("f.txt"));
+        std::fs::write(d.join("f.txt"), b"x").expect("seed");
+        std::fs::set_permissions(d.join("f.txt"), std::fs::Permissions::from_mode(0o000))
+            .expect("chmod");
+    });
+    assert_set_times(&dir.join("f.txt"));
 }
 
 #[test]

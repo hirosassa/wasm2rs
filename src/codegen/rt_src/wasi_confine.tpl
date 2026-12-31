@@ -7,19 +7,20 @@
 // ENOTSUP instead of falling back to a racy check.
 // The open-flag values of a target, in the order: O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC, O_CREAT,
 // O_EXCL, O_TRUNC, the flag that lets `fstat` work on an unreadable file (Linux `O_PATH`,
-// `O_NONBLOCK` on macOS), AT_REMOVEDIR. Only the targets whose values and `dirent` layout were
+// `O_NONBLOCK` on macOS), AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW; then the `utimensat` `tv_nsec` markers
+// UTIME_NOW and UTIME_OMIT. Only the targets whose values and `dirent` layout were
 // checked are listed (64-bit Linux and arm64 macOS).
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "riscv64")))]
-const WASI_FLAGS: [i32; 8] = [0o200000, 0o400000, 0o2000000, 0o100, 0o200, 0o1000, 0o10000000, 0x200];
+const WASI_FLAGS: [i32; 11] = [0o200000, 0o400000, 0o2000000, 0o100, 0o200, 0o1000, 0o10000000, 0x200, 0x100, 0x3fff_ffff, 0x3fff_fffe];
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const WASI_FLAGS: [i32; 8] = [0o40000, 0o100000, 0o2000000, 0o100, 0o200, 0o1000, 0o10000000, 0x200];
+const WASI_FLAGS: [i32; 11] = [0o40000, 0o100000, 0o2000000, 0o100, 0o200, 0o1000, 0o10000000, 0x200, 0x100, 0x3fff_ffff, 0x3fff_fffe];
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const WASI_FLAGS: [i32; 8] = [0x100000, 0x100, 0x1000000, 0x200, 0x800, 0x400, 0x4, 0x80];
+const WASI_FLAGS: [i32; 11] = [0x100000, 0x100, 0x1000000, 0x200, 0x800, 0x400, 0x4, 0x80, 0x20, -1, -2];
 #[cfg(not(any(
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "riscv64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 )))]
-const WASI_FLAGS: [i32; 8] = [0; 8];
+const WASI_FLAGS: [i32; 11] = [0; 11];
 const WASI_AT: bool = Self::WASI_FLAGS[0] != 0;
 const WASI_O_DIRECTORY: i32 = Self::WASI_FLAGS[0];
 const WASI_O_NOFOLLOW: i32 = Self::WASI_FLAGS[1];
@@ -29,6 +30,9 @@ const WASI_O_EXCL: i32 = Self::WASI_FLAGS[4];
 const WASI_O_TRUNC: i32 = Self::WASI_FLAGS[5];
 const WASI_O_STAT: i32 = Self::WASI_FLAGS[6];
 const WASI_AT_REMOVEDIR: i32 = Self::WASI_FLAGS[7];
+const WASI_AT_SYMLINK_NOFOLLOW: i32 = Self::WASI_FLAGS[8];
+const WASI_UTIME_NOW: i32 = Self::WASI_FLAGS[9];
+const WASI_UTIME_OMIT: i32 = Self::WASI_FLAGS[10];
 
 /// `rel` (already lexically contained: normal components only) below the preopen, as the
 /// directory that holds its final name and that name. A symlink met on the way is read
@@ -198,10 +202,33 @@ fn wasi_readlinkat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Resul
     Ok(buf)
 }
 
-/// A file opened only to `fstat` it or set its times: an unreadable file is fine on Linux.
+/// A file opened only to `fstat` it: an unreadable file is fine on Linux.
 #[cfg(unix)]
 fn wasi_open_stat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<std::fs::File> {
     Self::wasi_openat(dir, leaf, Self::WASI_O_STAT, 0)
+}
+
+/// Sets the times of `leaf` itself (a symlink is not followed) without opening it: an open
+/// blocks on a FIFO with no writer and needs read permission. `fl` is a validated preview1
+/// `fst_flags`; `atim` and `mtim` are nanoseconds since the epoch.
+#[cfg(unix)]
+fn wasi_utimensat(dir: &std::fs::File, leaf: &std::ffi::CStr, fl: u32, atim: u64, mtim: u64) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn utimensat(dirfd: i32, path: *const std::ffi::c_char, times: *const [i64; 2], flags: i32) -> i32;
+    }
+    // A `timespec` is (tv_sec, tv_nsec), both 64 bits wide on every target in `WASI_FLAGS`.
+    let spec = |set: u32, set_now: u32, ns: u64| {
+        if fl & set != 0 {
+            [(ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as i64]
+        } else if fl & set_now != 0 {
+            [0, i64::from(Self::WASI_UTIME_NOW)]
+        } else {
+            [0, i64::from(Self::WASI_UTIME_OMIT)]
+        }
+    };
+    let times = [spec(1, 2, atim), spec(4, 8, mtim)];
+    Self::wasi_check(unsafe { utimensat(dir.as_raw_fd(), leaf.as_ptr(), times.as_ptr(), Self::WASI_AT_SYMLINK_NOFOLLOW) })
 }
 
 /// The entries of an open directory as (inode, name, WASI filetype), without `.` and `..`.
@@ -292,6 +319,10 @@ fn wasi_readlinkat(_dir: &std::fs::File, _leaf: &std::ffi::CStr) -> std::io::Res
 }
 #[cfg(not(unix))]
 fn wasi_open_stat(_dir: &std::fs::File, _leaf: &std::ffi::CStr) -> std::io::Result<std::fs::File> {
+    Self::wasi_unsupported()
+}
+#[cfg(not(unix))]
+fn wasi_utimensat(_dir: &std::fs::File, _leaf: &std::ffi::CStr, _fl: u32, _atim: u64, _mtim: u64) -> std::io::Result<()> {
     Self::wasi_unsupported()
 }
 #[cfg(not(unix))]
