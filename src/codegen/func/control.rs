@@ -650,7 +650,7 @@ impl<'a> super::FuncGen<'a> {
                     self.emit_resume_on_label(tag, label, &handle_var)?;
                 }
                 wasmparser::Handle::OnSwitch { tag } => {
-                    // Follow the switch: `cont_step` has already reified the parked
+                    // Follow the switch: `cont_step_from` has already reified the parked
                     // switcher (`cur_var`), so append its handle as the target's
                     // trailing self-reference and drive the target with the switch
                     // payload as its injected args.

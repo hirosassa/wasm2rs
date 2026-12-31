@@ -6,7 +6,7 @@
 //! per-function `cont_step_func{N}` state machines that these types feed are
 //! lowered separately (in the `func` submodule).
 
-use super::func::{EPOCH_CHECK, EPOCH_REACHED, FUEL_CHARGE, FUEL_EXHAUSTED};
+use super::func::{EPOCH_CHECK, FUEL_CHARGE};
 use super::runtime::rt_name;
 use super::{ModuleCtx, Rt, default_value, rust_type};
 use crate::TranspileError;
@@ -293,17 +293,19 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         "#[doc(hidden)]".to_string(),
         "pub fn cont_step_from(&mut self, __h: u32, __args: &[i64], __parked: u32) -> StepResult {"
             .to_string(),
-        "    if !self.cont_live(__h) { self.cont_abandon(__parked); }".to_string(),
+        "    if __parked != u32::MAX && !self.cont_live(__h) { self.cont_abandon(__parked); }"
+            .to_string(),
         format!("    let __i = {};", cont_slot_call(ctx, "resume")),
     ]);
     // One checkpoint per step, before the object is taken out of its slot: a trap
     // here leaves the continuation parked, so it can be resumed after a refuel.
-    let checkpoints = [
-        (ctx.fuel, FUEL_EXHAUSTED, FUEL_CHARGE),
-        (ctx.epoch, EPOCH_REACHED, EPOCH_CHECK),
-    ];
-    for (_, traps, check) in checkpoints.iter().filter(|c| c.0) {
-        lines.push(format!("    if {traps} {{ self.cont_abandon(__parked); }}"));
+    // The switcher is freed inside the trapping branch: testing the condition a second
+    // time could disagree with the first, as another thread moves the epoch.
+    for (_, check) in [(ctx.fuel, FUEL_CHARGE), (ctx.epoch, EPOCH_CHECK)]
+        .iter()
+        .filter(|c| c.0)
+    {
+        let check = check.replacen("trap_", "self.cont_abandon(__parked); trap_", 1);
         lines.push(format!("    {check}"));
     }
     lines.push(
