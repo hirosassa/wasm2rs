@@ -731,6 +731,14 @@ impl super::FuncGen<'_> {
                 format!("(({ref_expr}) == u32::MAX && false)")
             });
         }
+        // A host reference is an `any` and nothing narrower.
+        let host_arm = matches!(
+            hty,
+            HeapType::Abstract {
+                ty: AbstractHeapType::Any,
+                ..
+            }
+        );
         // `(i31_arm, obj_arm)`: how a `GcRef::I31` payload and a `GcRef::Obj`
         // (whose runtime type id is bound as `ty`) each answer the test.
         let (i31_arm, obj_arm) = match hty {
@@ -777,7 +785,8 @@ impl super::FuncGen<'_> {
         };
         Ok(format!(
             "match &({ref_expr}) {{ GcRef::Null => {null_matches}, \
-             GcRef::I31(_) => {i31_arm}, GcRef::Exn(_) => false, GcRef::Obj {{ ty, .. }} => {obj_arm} }}"
+             GcRef::I31(_) => {i31_arm}, GcRef::Exn(_) => false, GcRef::Host(_) => {host_arm}, \
+             GcRef::Obj {{ ty, .. }} => {obj_arm} }}"
         ))
     }
 
@@ -947,26 +956,29 @@ impl super::FuncGen<'_> {
     }
 
     /// `extern.convert_any`: internalise an `anyref` into an `externref`. Null
-    /// maps to the null externref (`u32::MAX`); a managed handle is pushed onto
-    /// the per-instance `extern_box` and its index returned as the `u32`
-    /// externref, so `any.convert_extern` can recover the same handle.
+    /// maps to the null externref (`u32::MAX`) and a host reference to the handle
+    /// it came from. Any other handle is pushed onto the per-instance
+    /// `extern_box`; its index, tagged with [`EXTERN_BOX_TAG`], is the externref,
+    /// so `any.convert_extern` can recover the same handle.
     pub(super) fn extern_convert_any(&mut self) -> Result<(), TranspileError> {
         let a = self.pop()?;
         // Borrow (not move) the operand: it may be a local reused afterwards.
+        // The assert keeps a tagged index below the null externref.
         let code = format!(
-            "{{ match &({}) {{ GcRef::Null => u32::MAX, \
+            "{{ match &({}) {{ GcRef::Null => u32::MAX, GcRef::Host(__h) => *__h, \
              __x => {{ let __i = self.extern_box.len() as u32; \
-             self.extern_box.push(__x.clone()); __i }} }} }}",
+             assert!(__i < !{EXTERN_BOX_TAG:#x}u32, \"too many externref conversions\"); \
+             self.extern_box.push(__x.clone()); {EXTERN_BOX_TAG:#x}u32 | __i }} }} }}",
             a.code
         );
         self.materialize(code, ValType::EXTERNREF)
     }
 
     /// `any.convert_extern`: externalise an `externref` back into an `anyref`.
-    /// The null externref (`u32::MAX`) maps to `GcRef::Null`; any other value is
-    /// an index into `extern_box` (produced by `extern.convert_any`) whose handle
-    /// is cloned back out. A host-provided externref is out of scope: an index
-    /// outside the box is an explicit `invalid externref` trap.
+    /// The null externref (`u32::MAX`) maps to `GcRef::Null`, a tagged index of
+    /// `extern_box` to the boxed handle, and every other value is a host
+    /// reference (`GcRef::Host`). A host handle equal to a tagged index in use
+    /// is taken for the boxed reference: both share the `u32`.
     pub(super) fn any_convert_extern(&mut self) -> Result<(), TranspileError> {
         let e = self.pop()?;
         let rt = RefType::new(
@@ -977,11 +989,11 @@ impl super::FuncGen<'_> {
             },
         )
         .ok_or_else(|| TranspileError::unsupported("cannot form anyref type".into()))?;
-        let fail = self.trap_or_panic(Rt::TrapInvalidExternRef, "invalid externref");
         let code = format!(
             "{{ let __e = ({}); if __e == u32::MAX {{ GcRef::Null }} \
-             else {{ match self.extern_box.get(__e as usize) {{ \
-             Some(__x) => __x.clone(), None => {fail} }} }} }}",
+             else {{ match __e.checked_sub({EXTERN_BOX_TAG:#x}u32)\
+             .and_then(|__i| self.extern_box.get(__i as usize)) {{ \
+             Some(__x) => __x.clone(), None => GcRef::Host(__e) }} }} }}",
             e.code
         );
         self.materialize(code, ValType::Ref(rt))
@@ -1080,6 +1092,9 @@ impl super::FuncGen<'_> {
         Ok(())
     }
 }
+
+/// Marks an `externref` that indexes `extern_box`, apart from the host's handles.
+const EXTERN_BOX_TAG: u32 = 0x8000_0000;
 
 /// Apply a packed field's sign/zero extension to a plain `i32` read, when the
 /// operator requested it (`*.get_s`/`*.get_u`). A full-width read passes through

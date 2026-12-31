@@ -132,9 +132,8 @@ Vendored: `i31`, `ref_test`, `ref_cast`, `extern`, `br_on_cast`, `br_on_cast_fai
 
 A managed `(ref.i31)`, `(ref.struct)`, `(ref.array)`, `(ref.eq)` or `(ref.any)` result is checked by the object's kind
 (a struct and an array are told apart by their type index in the module's type section). A `(ref.null ..)` argument of
-an abstract type of the `any` hierarchy is passed as the null managed reference. A `(ref.host N)` argument or result is
-skipped: the transpiler has no representation for a host `externref` converted to `anyref` (`any.convert_extern` only
-takes back what `extern.convert_any` produced, #615).
+an abstract type of the `any` hierarchy is passed as the null managed reference. A `(ref.host N)` argument or result
+is `GcRef::Host(N)`, what `any.convert_extern` makes of the host `externref` `N`.
 
 No file runs in full: the harness reports every module the transpiler cannot build, and the assertions that
 depend on it are skipped with it (the counts are pinned in `tests/it/spec_wast/skips.rs`). The gaps are

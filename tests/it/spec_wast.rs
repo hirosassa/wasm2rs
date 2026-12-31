@@ -184,7 +184,7 @@ impl GcKind {{
     fn is_struct(r: &GcRef) -> bool {{ matches!(r, GcRef::Obj {{ ty, .. }} if Self::STRUCTS.contains(&(*ty as usize))) }}
     fn is_array(r: &GcRef) -> bool {{ matches!(r, GcRef::Obj {{ ty, .. }} if Self::ARRAYS.contains(&(*ty as usize))) }}
     fn is_eq(r: &GcRef) -> bool {{ Self::is_i31(r) || Self::is_struct(r) || Self::is_array(r) }}
-    fn is_any(r: &GcRef) -> bool {{ Self::is_eq(r) }}
+    fn is_any(r: &GcRef) -> bool {{ Self::is_eq(r) || matches!(r, GcRef::Host(_)) }}
 }}
 "
     )
@@ -282,6 +282,8 @@ fn arg_expr(arg: &WastArg<'_>) -> Result<String, String> {
             Ok("GcRef::Null".to_string())
         }
         WastArg::Core(WastArgCore::RefExtern(n)) => Ok(format!("{n}u32")),
+        // A host reference seen as an `anyref`.
+        WastArg::Core(WastArgCore::RefHost(n)) => Ok(format!("GcRef::Host({n}u32)")),
         // A `v128` is a `u128` of the vector's little-endian bytes.
         WastArg::Core(WastArgCore::V128(v)) => {
             Ok(format!("{}u128", u128::from_le_bytes(v.to_le_bytes())))
@@ -313,6 +315,9 @@ fn return_assertion(call: &str, ret: &WastRet<'_>, ctx: &str) -> Result<String, 
             Ok(format!("assert_eq!({call}, {n}u32, \"{ctx}\");"))
         }
         WastRet::Core(WastRetCore::V128(pattern)) => Ok(v128_assertion(call, pattern, ctx)),
+        WastRet::Core(WastRetCore::RefHost(n)) => Ok(format!(
+            "assert!(matches!({call}, GcRef::Host({n}u32)), \"{ctx}: expected host {n}\");"
+        )),
         // A managed reference is checked by its kind through the `GcKind` helper, which
         // only exists when the generated module defines `GcRef`.
         WastRet::Core(
@@ -1980,6 +1985,35 @@ fn gc_null_arguments_are_replayed_as_the_null_managed_reference() {
 }
 
 #[test]
+fn host_references_are_replayed_as_arguments_and_results() {
+    let report = run_wast(
+        "spec_gc_host_refs",
+        r#"
+(module
+  (func (export "in") (param externref) (result anyref) (any.convert_extern (local.get 0)))
+  (func (export "out") (param anyref) (result externref) (extern.convert_any (local.get 0))))
+(assert_return (invoke "in" (ref.extern 1)) (ref.host 1))
+(assert_return (invoke "in" (ref.extern 1)) (ref.any))
+(assert_return (invoke "out" (ref.host 2)) (ref.extern 2))
+"#,
+    );
+    assert_eq!(report.executed, 3, "{:?}", report.skipped);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
+#[should_panic(expected = "generated program assertions failed")]
+fn a_host_expectation_fails_for_another_host_reference() {
+    run_wast(
+        "spec_gc_host_mismatch",
+        r#"
+(module (func (export "in") (param externref) (result anyref) (any.convert_extern (local.get 0))))
+(assert_return (invoke "in" (ref.extern 1)) (ref.host 2))
+"#,
+    );
+}
+
+#[test]
 #[should_panic(expected = "generated program assertions failed")]
 fn a_struct_expectation_fails_for_an_array() {
     let src = format!("{GC_KINDS_MODULE}\n(assert_return (invoke \"array\") (ref.struct))\n");
@@ -2419,10 +2453,10 @@ fn unsupported_directives_are_skipped_with_a_reason() {
         r#"
 (module (func (export "id") (param i32) (result i32) local.get 0)
         (func (export "pair") (result i32 i32) i32.const 1 i32.const 2)
-        (func (export "v") (param anyref) (result anyref) local.get 0))
+        (func (export "v") (param exnref) (result exnref) local.get 0))
 (assert_return (invoke "id" (i32.const 5)) (i32.const 5))
 (assert_return (invoke "pair") (i32.const 1) (i32.const 2))
-(assert_return (invoke "v" (ref.host 0)) (ref.null any))
+(assert_return (invoke "v" (ref.null exn)) (ref.null exn))
 (assert_invalid (module (func (result i32))) "type mismatch")
 (module $imp (import "env" "g" (func (param i32)))
   (func (export "f") (result i32) i32.const 1))
@@ -2434,7 +2468,7 @@ fn unsupported_directives_are_skipped_with_a_reason() {
     // `assert_invalid` (checked by validation) run.
     assert_eq!(report.executed, 3);
     let reasons = report.skipped.join("\n");
-    for needle in ["refhost", "imports", "register"] {
+    for needle in ["refnull", "imports", "register"] {
         assert!(
             reasons.contains(needle),
             "no skip reason {needle:?} in:\n{reasons}"
@@ -2950,16 +2984,16 @@ fn an_unmapped_trap_message_only_requires_a_trap() {
 
 #[test]
 fn assertions_after_a_skipped_state_change_are_skipped_not_replayed() {
-    // `set` is called with a host reference, which the harness cannot express, so the call that
+    // `set` is called with a null `exnref`, which the harness cannot express, so the call that
     // would set the global is skipped. Replaying the later assertions against the
     // stale state would fail for a reason that is no bug in the transpiler.
     let report = run_wast(
         "spec_taint",
         r#"
 (module (global $g (mut i32) (i32.const 0))
-  (func (export "set") (param anyref) (global.set $g (i32.const 9)))
+  (func (export "set") (param exnref) (global.set $g (i32.const 9)))
   (func (export "get") (result i32) global.get $g))
-(invoke "set" (ref.host 0))
+(invoke "set" (ref.null exn))
 (assert_return (invoke "get") (i32.const 9))
 "#,
     );
@@ -2979,8 +3013,8 @@ fn a_skipped_call_does_not_taint_the_next_module() {
     let report = run_wast(
         "spec_taint_next_module",
         r#"
-(module (func (export "set") (param anyref)))
-(invoke "set" (ref.host 0))
+(module (func (export "set") (param exnref)))
+(invoke "set" (ref.null exn))
 (module (func (export "one") (result i32) i32.const 1))
 (assert_return (invoke "one") (i32.const 1))
 "#,
