@@ -102,6 +102,13 @@ suspend or switch consume a handle, and using a consumed one traps
   `cont.new` can trap with `ContinuationTableExhausted`. A single continuation may
   suspend any number of times.
 
+**Known limitation: a trap after a `switch` can keep table slots.** If a `switch` traps
+before its target runs, the switcher's slot is freed. Once the target runs, it holds a
+reference to the switcher and may have stored it in a global or a table. A trap inside
+the target, or later in a chain of switches, therefore keeps the earlier switchers
+parked: their slots are not reused unless the guest resumes those references. A host that
+catches such traps repeatedly on one instance uses up the table faster.
+
 ## Using from `build.rs`
 
 Add `wasm2rs` as a build-dependency (`default-features = false`), transpile in `build.rs`, and `include!` the result:

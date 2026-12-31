@@ -270,6 +270,58 @@ fn a_module_with_continuations_is_interruptible() {
     );
 }
 
+#[test]
+fn a_trap_at_the_entry_of_a_switch_target_frees_the_switcher() {
+    // `$a` has the host advance the epoch, so the deadline is reached as `$b` is
+    // entered and `$b` never runs: nothing else holds a reference to `$a`.
+    run(
+        "epoch_switch_entry",
+        r#"(module
+    (import "env" "bump" (func $bump))
+    (elem declare func $b $a)
+    (type $ht (func (result i32)))
+    (tag $t (type $ht))
+    (type $fa (func (result i32)))
+    (type $ca (cont $fa))
+    (rec
+      (type $fb (func (param i32) (param (ref $ca2)) (result i32)))
+      (type $cb (cont $fb))
+      (type $fa2 (func (param i32) (param (ref $cb)) (result i32)))
+      (type $ca2 (cont $fa2)))
+    (global $target (mut (ref null $cb)) (ref.null $cb))
+    (func $a (type $fa)
+      call $bump
+      i32.const 10
+      global.get $target
+      switch $cb $t
+      drop)
+    (func $b (type $fb)
+      local.get 0)
+    (func (export "init")
+      ref.func $b cont.new $cb
+      global.set $target)
+    (func (export "run") (type $fa)
+      ref.func $a cont.new $ca
+      resume $ca (on $t switch)))"#,
+        "use std::sync::atomic::Ordering::Relaxed;
+         struct Host(Option<std::sync::Arc<std::sync::atomic::AtomicU64>>);
+         impl Imports for Host {
+             fn import0(&mut self) { if let Some(e) = &self.0 { e.fetch_add(1, Relaxed); } }
+         }
+         let mut m = Instance::new(Host(None));
+         m.imports.0 = Some(m.epoch());
+         m.init();
+         for _ in 0..1_000 {
+             m.set_epoch_deadline(m.epoch().load(Relaxed) + 1);
+             expect_epoch_trap(|| m.run());
+         }
+         assert!(m.conts.len() <= 64, \"table grew to {}\", m.conts.len());
+         m.imports.0 = None;
+         m.set_epoch_deadline(u64::MAX);
+         assert_eq!(m.run(), 10);",
+    );
+}
+
 /// A module whose `run` blocks in `poll_oneoff` on a 60 s relative monotonic clock.
 fn blocked_poll_module() -> String {
     let mut sub = [0u8; 48];

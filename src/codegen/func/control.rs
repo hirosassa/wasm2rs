@@ -657,6 +657,7 @@ impl<'a> super::FuncGen<'a> {
                     self.line(format!("let __self = self.cont_next({cur_var});"));
                     self.line("let mut __next = __sa; __next.push(__self as i64);");
                     self.line(format!("{cur_var} = __tgt; {args_var} = __next;"));
+                    self.line("self.cont_parked = __self;");
                     self.line("continue 'drive;");
                     self.line("}");
                 }

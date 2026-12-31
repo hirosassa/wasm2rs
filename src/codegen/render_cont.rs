@@ -225,8 +225,17 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         "    (__epoch << CONT_IDX_BITS) | __i".to_string(),
         "}".to_string(),
         String::new(),
-        // The live slot behind `__h`: it must still hold its continuation and carry
+        // Whether `__h` names a live continuation: its slot must still hold one and carry
         // the handle's generation (a recycled slot has moved on).
+        "fn cont_live(&self, __h: u32) -> bool {".to_string(),
+        "    match self.conts.get((__h & CONT_IDX_MASK) as usize) {".to_string(),
+        "        Some(__s) => __s.obj.is_some() && (__s.epoch & CONT_GEN_MASK) == ((__h >> CONT_IDX_BITS) & CONT_GEN_MASK),"
+            .to_string(),
+        "        None => false,".to_string(),
+        "    }".to_string(),
+        "}".to_string(),
+        String::new(),
+        // The slot behind `__h`, trapping unless it is live.
         cont_slot_sig.to_string(),
     ]);
     // A null handle is a null reference when typed (untyped keeps its message).
@@ -237,12 +246,8 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         ));
     }
     lines.extend([
-        "    let __i = (__h & CONT_IDX_MASK) as usize;".to_string(),
-        "    match self.conts.get(__i) {".to_string(),
-        "        Some(__s) if __s.obj.is_some() && (__s.epoch & CONT_GEN_MASK) == ((__h >> CONT_IDX_BITS) & CONT_GEN_MASK) => __i,"
-            .to_string(),
-        format!("        _ => {cont_slot_miss},"),
-        "    }".to_string(),
+        format!("    if !self.cont_live(__h) {{ {cont_slot_miss}; }}"),
+        "    (__h & CONT_IDX_MASK) as usize".to_string(),
         "}".to_string(),
         String::new(),
         // A returned (or discarded) continuation frees its slot for reuse; the
@@ -275,15 +280,27 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         // continuation's first step they are the body's parameters; a
         // parameter-less body simply ignores the (empty) slice.
         "pub fn cont_step(&mut self, __h: u32, __args: &[i64]) -> StepResult {".to_string(),
+        // A `switch` leaves the handle of the parked switcher in `cont_parked`, which only
+        // the target is about to receive. A trap before the target runs frees its slot.
+        "    let __parked = std::mem::replace(&mut self.cont_parked, u32::MAX);".to_string(),
+        "    if __parked != u32::MAX && !self.cont_live(__h) { self.cont_discard(__parked); }"
+            .to_string(),
         format!("    let __i = {};", cont_slot_call(ctx, "resume")),
     ]);
     // One checkpoint per step, before the object is taken out of its slot: a trap
     // here leaves the continuation parked, so it can be resumed after a refuel.
-    if ctx.fuel {
-        lines.push(format!("    {FUEL_CHARGE}"));
-    }
-    if ctx.epoch {
-        lines.push(format!("    {EPOCH_CHECK}"));
+    // The switcher is freed inside the trapping branch: testing the condition a second
+    // time could disagree with the first, as another thread moves the epoch.
+    for (_, check) in [(ctx.fuel, FUEL_CHARGE), (ctx.epoch, EPOCH_CHECK)]
+        .iter()
+        .filter(|c| c.0)
+    {
+        let check = check.replacen(
+            "trap_",
+            "if __parked != u32::MAX { self.cont_discard(__parked); } trap_",
+            1,
+        );
+        lines.push(format!("    {check}"));
     }
     lines.push(
         "    let mut __obj = self.conts[__i].obj.take().expect(\"resume of a consumed continuation\");"

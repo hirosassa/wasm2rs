@@ -182,6 +182,8 @@ pub(super) fn instance_field_lines(
         lines.push("    conts: Vec<ContSlot>,".to_string());
         // Indices of slots whose continuation has returned, ready for reuse.
         lines.push("    cont_free: Vec<u32>,".to_string());
+        // The switcher parked by a `switch` hop, for the `cont_step` of its target.
+        lines.push("    cont_parked: u32,".to_string());
     }
     lines.push("}".to_string());
     Ok(lines)

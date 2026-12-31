@@ -526,6 +526,7 @@ impl<'a> CtorPlan<'a> {
         if !self.ctx.cont.bodies.is_empty() {
             inner.push("        conts: Vec::new(),".to_string());
             inner.push("        cont_free: Vec::new(),".to_string());
+            inner.push("        cont_parked: u32::MAX,".to_string());
         }
         // Last, so a global initializer above can still read the host.
         if self.layout.has_imports {
