@@ -6,10 +6,10 @@
 // open-flag values are not listed, `WASI_AT` is false and every path function fails with
 // ENOTSUP instead of falling back to a racy check.
 // The open-flag values of a target, in the order: O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC, O_CREAT,
-// O_EXCL, O_TRUNC, the flag that lets `fstat` work on an unreadable file (Linux `O_PATH`,
-// `O_NONBLOCK` on macOS), AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW; then the `utimensat` `tv_nsec` markers
-// UTIME_NOW and UTIME_OMIT. Only the targets whose values and `dirent` layout were
-// checked are listed (64-bit Linux and arm64 macOS).
+// O_EXCL, O_TRUNC, the flag that lets `fstat` work on an unreadable file (Linux `O_PATH`;
+// unused on macOS, which stats by name), AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW; then the
+// `utimensat` `tv_nsec` markers UTIME_NOW and UTIME_OMIT. Only the targets whose values and
+// `dirent` layout were checked are listed (64-bit Linux and arm64 macOS).
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "riscv64")))]
 const WASI_FLAGS: [i32; 11] = [0o200000, 0o400000, 0o2000000, 0o100, 0o200, 0o1000, 0o10000000, 0x200, 0x100, 0x3fff_ffff, 0x3fff_fffe];
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -28,6 +28,7 @@ const WASI_O_CLOEXEC: i32 = Self::WASI_FLAGS[2];
 const WASI_O_CREAT: i32 = Self::WASI_FLAGS[3];
 const WASI_O_EXCL: i32 = Self::WASI_FLAGS[4];
 const WASI_O_TRUNC: i32 = Self::WASI_FLAGS[5];
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 const WASI_O_STAT: i32 = Self::WASI_FLAGS[6];
 const WASI_AT_REMOVEDIR: i32 = Self::WASI_FLAGS[7];
 const WASI_AT_SYMLINK_NOFOLLOW: i32 = Self::WASI_FLAGS[8];
@@ -202,10 +203,37 @@ fn wasi_readlinkat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Resul
     Ok(buf)
 }
 
-/// A file opened only to `fstat` it: an unreadable file is fine on Linux.
-#[cfg(unix)]
-fn wasi_open_stat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<std::fs::File> {
-    Self::wasi_openat(dir, leaf, Self::WASI_O_STAT, 0)
+/// The WASI filetype and size of `leaf` itself. Like stat(2), it needs no permission on the
+/// file: Linux opens it with `O_PATH`.
+#[cfg(all(unix, not(all(target_os = "macos", target_arch = "aarch64"))))]
+fn wasi_statat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<(u8, u64)> {
+    let meta = Self::wasi_openat(dir, leaf, Self::WASI_O_STAT, 0)?.metadata()?;
+    let filetype = if meta.is_dir() { 3u8 } else if meta.is_file() { 4u8 } else { 0u8 };
+    Ok((filetype, meta.len()))
+}
+
+/// The WASI filetype and size of `leaf` itself. macOS has no `O_PATH`, and any other open
+/// needs read permission, so this is `fstatat`; a symlink (swapped in after the walk) is
+/// ELOOP, as an `O_NOFOLLOW` open would be.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn wasi_statat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<(u8, u64)> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn fstatat(dirfd: i32, path: *const std::ffi::c_char, buf: *mut u8, flags: i32) -> i32;
+    }
+    // `struct stat` of arm64 macOS: 144 bytes, `st_mode` (u16) at 4, `st_size` (i64) at 96.
+    let mut st = [0u8; 144];
+    Self::wasi_check(unsafe { fstatat(dir.as_raw_fd(), leaf.as_ptr(), st.as_mut_ptr(), Self::WASI_AT_SYMLINK_NOFOLLOW) })?;
+    let filetype = match u16::from_ne_bytes([st[4], st[5]]) & 0o170000 {
+        0o040000 => 3u8,
+        0o100000 => 4u8,
+        // ELOOP
+        0o120000 => return Err(std::io::Error::from_raw_os_error(62)),
+        _ => 0u8,
+    };
+    let mut size = [0u8; 8];
+    size.copy_from_slice(&st[96..104]);
+    Ok((filetype, u64::from_ne_bytes(size)))
 }
 
 /// Sets the times of `leaf` itself (a symlink is not followed) without opening it: an open
@@ -318,7 +346,7 @@ fn wasi_readlinkat(_dir: &std::fs::File, _leaf: &std::ffi::CStr) -> std::io::Res
     Self::wasi_unsupported()
 }
 #[cfg(not(unix))]
-fn wasi_open_stat(_dir: &std::fs::File, _leaf: &std::ffi::CStr) -> std::io::Result<std::fs::File> {
+fn wasi_statat(_dir: &std::fs::File, _leaf: &std::ffi::CStr) -> std::io::Result<(u8, u64)> {
     Self::wasi_unsupported()
 }
 #[cfg(not(unix))]

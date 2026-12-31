@@ -775,15 +775,14 @@ fn wasi_path_filestat_get(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32
         return 8;
     }
 @contain(rel, a2, a3, true)@
-    let meta = match Self::wasi_open_stat(&rel.0, &rel.1).and_then(|f| f.metadata()) {
-        Ok(m) => m,
+    let (filetype, size) = match Self::wasi_statat(&rel.0, &rel.1) {
+        Ok(s) => s,
         Err(e) => return Self::wasi_errno(&e),
     };
-    let filetype = if meta.is_dir() { 3u8 } else if meta.is_file() { 4u8 } else { 0u8 };
     let mut st = [0u8; 64];
     st[16] = filetype;
     st[24..32].copy_from_slice(&1u64.to_le_bytes());
-    st[32..40].copy_from_slice(&meta.len().to_le_bytes());
+    st[32..40].copy_from_slice(&size.to_le_bytes());
     let b = a4 as u32 as usize;
     @MEM_MUT@[Self::wasi_span(b as u64, 64)].copy_from_slice(&st);
     0
