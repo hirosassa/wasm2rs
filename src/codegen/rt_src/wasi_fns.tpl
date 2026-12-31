@@ -62,7 +62,7 @@ fn wasi_fd_seek(&mut self, a0: i32, a1: i64, a2: i32, a3: i32) -> i32 {
 // this right after `path_open`, so the file cases are required.
 //# FdFdstatGet files
 fn wasi_fd_fdstat_get(&mut self, a0: i32, a1: i32) -> i32 {
-    // The one descriptor flag reported: NONBLOCK, read back from the descriptor.
+    // The descriptor flags reported: APPEND and NONBLOCK, read back from the descriptor.
     let mut fdflags = 0u8;
     let filetype = if (0..=2).contains(&a0) {
         2u8
@@ -80,8 +80,12 @@ fn wasi_fd_fdstat_get(&mut self, a0: i32, a1: i32) -> i32 {
                     }
                     // F_GETFL = 3
                     let fl = unsafe { fcntl(f.as_raw_fd(), 3) };
-                    if fl >= 0 && fl & if cfg!(target_os = "macos") { 0x4 } else { 0o4000 } != 0 {
-                        fdflags = 4;
+                    let macos = cfg!(target_os = "macos");
+                    if fl >= 0 && fl & if macos { 0x8 } else { 0o2000 } != 0 {
+                        fdflags |= 1;
+                    }
+                    if fl >= 0 && fl & if macos { 0x4 } else { 0o4000 } != 0 {
+                        fdflags |= 4;
                     }
                 }
                 #[cfg(not(unix))]
@@ -327,7 +331,8 @@ fn wasi_fd_pread(&mut self, a0: i32, a1: i32, a2: i32, a3: i64, a4: i32) -> i32 
 // `fd_pwrite(fd, iovs, iovs_len, offset, nwritten)` gathers the iovec
 // buffers and writes them at an explicit offset without moving the
 // file position (`write_at`), storing the count at `nwritten` (0 on an
-// error). Stdio is not seekable (ESPIPE, 70).
+// error). Stdio is not seekable (ESPIPE, 70). On an APPEND descriptor the offset
+// is the host's call: Linux appends, macOS writes there.
 //# FdPwrite files
 fn wasi_fd_pwrite(&mut self, a0: i32, a1: i32, a2: i32, a3: i64, a4: i32) -> i32 {
     let r = self.wasi_write_iov(a0, a1, a2, Some(a3 as u64));
@@ -770,6 +775,10 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
     if trunc {
         flags |= Self::WASI_O_TRUNC;
     }
+    // fdflags APPEND: the OS moves to the end of the file before every write.
+    if a7 & 0x1 != 0 {
+        flags |= Self::WASI_O_APPEND;
+    }
     // fdflags NONBLOCK: an open of a FIFO must not wait for the other end.
     if a7 & 0x4 != 0 {
         flags |= Self::WASI_O_NONBLOCK;
@@ -1127,7 +1136,7 @@ fn wasi_path_readlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5
     0
 }
 
-// `fd_fdstat_set_flags(fd, flags)`: NONBLOCK is set or cleared on an
+// `fd_fdstat_set_flags(fd, flags)`: APPEND and NONBLOCK are set or cleared on an
 // opened file with `fcntl`. The other flags cannot be changed, so asking
 // for one is ENOTSUP rather than being silently ignored.
 //# FdFdstatSetFlags files
@@ -1141,7 +1150,7 @@ fn wasi_fd_fdstat_set_flags(&mut self, a0: i32, a1: i32) -> i32 {
     let idx = a0 as u32 as usize;
     match @FDS@.get(idx.wrapping_sub(4)).and_then(|s| s.as_ref()).map(|t| &t.0) {
         Some(f) => {
-            if a1 & !0x4 != 0 {
+            if a1 & !0x5 != 0 {
                 return 58;
             }
             #[cfg(unix)]
@@ -1150,10 +1159,18 @@ fn wasi_fd_fdstat_set_flags(&mut self, a0: i32, a1: i32) -> i32 {
                 unsafe extern "C" {
                     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
                 }
-                let nonblock: i32 = if cfg!(target_os = "macos") { 0x4 } else { 0o4000 };
+                let macos = cfg!(target_os = "macos");
+                let append: i32 = if macos { 0x8 } else { 0o2000 };
+                let nonblock: i32 = if macos { 0x4 } else { 0o4000 };
                 // F_GETFL = 3, F_SETFL = 4
                 let fl = unsafe { fcntl(f.as_raw_fd(), 3) };
-                let new = if a1 & 0x4 != 0 { fl | nonblock } else { fl & !nonblock };
+                let mut new = fl & !(append | nonblock);
+                if a1 & 0x1 != 0 {
+                    new |= append;
+                }
+                if a1 & 0x4 != 0 {
+                    new |= nonblock;
+                }
                 if fl < 0 || unsafe { fcntl(f.as_raw_fd(), 4, new) } < 0 {
                     return Self::wasi_errno(&std::io::Error::last_os_error());
                 }

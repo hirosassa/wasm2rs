@@ -1415,7 +1415,7 @@ fn main() {
     assert_eq!(i.func7(), 6, "a read that would block is EAGAIN");
     assert_eq!(i.func8(), 0);
     assert_eq!(i.mem()[402], 4, "fdstat reports NONBLOCK");
-    assert_eq!(i.func9(1), 58, "APPEND still cannot be set");
+    assert_eq!(i.func9(2), 58, "DSYNC still cannot be set");
     assert_eq!(i.func9(0), 0, "NONBLOCK can be cleared");
     assert_eq!(i.func8(), 0);
     assert_eq!(i.mem()[402], 0);
@@ -1427,6 +1427,70 @@ fn main() {
 "#;
     exec_bounded("open_nonblock_fifo", &wat, extra, |d| {
         seed_fifo(&d.join("f.txt"))
+    });
+}
+
+// path_open with fdflags APPEND: every write goes to the end of the file, wherever the
+// cursor is. The flag is reported, and can be cleared and set again.
+#[test]
+fn path_open_append_writes_at_the_end_of_the_file() {
+    let wat = fs_module(
+        r#"(import "wasi_snapshot_preview1" "fd_write" (func $wr (param i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_seek"
+             (func $seek (param i32 i64 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $get (param i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_fdstat_set_flags"
+             (func $set (param i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_pwrite"
+             (func $pwr (param i32 i32 i32 i64 i32) (result i32)))"#,
+        r#"(data (i32.const 0) "\c8\00\00\00\02\00\00\00")
+           (data (i32.const 200) "XY")
+           (func (export "open") (result i32)
+             (call $po (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5)
+                       (i32.const 0) (i64.const 64) (i64.const 0) (i32.const 1) (i32.const 300)))
+           (func (export "write") (result i32)
+             (call $wr (i32.load (i32.const 300)) (i32.const 0) (i32.const 1) (i32.const 8)))
+           (func (export "rewind") (result i32)
+             (call $seek (i32.load (i32.const 300)) (i64.const 0) (i32.const 0) (i32.const 320)))
+           (func (export "get") (result i32)
+             (call $get (i32.load (i32.const 300)) (i32.const 400)))
+           (func (export "set") (param i32) (result i32)
+             (call $set (i32.load (i32.const 300)) (local.get 0)))
+           (func (export "pwrite") (result i32)
+             (call $pwr (i32.load (i32.const 300)) (i32.const 0) (i32.const 1) (i64.const 2)
+                        (i32.const 8)))"#,
+    );
+    let extra = r#"
+fn main() {
+    let read = || std::fs::read_to_string("f.txt").unwrap();
+    let mut i = Instance::new();
+    assert_eq!(i.func6(), 0, "open");
+    assert_eq!(i.func7(), 0);
+    assert_eq!(read(), "helloXY", "the first write appends");
+    assert_eq!(i.func8(), 0);
+    assert_eq!(i.func7(), 0);
+    assert_eq!(read(), "helloXYXY", "and so does a write after a seek");
+    assert_eq!(i.func9(), 0);
+    assert_eq!(i.mem()[402], 1, "fdstat reports APPEND");
+    assert_eq!(i.func10(0), 0, "APPEND can be cleared");
+    assert_eq!(i.func9(), 0);
+    assert_eq!(i.mem()[402], 0);
+    assert_eq!(i.func8(), 0);
+    assert_eq!(i.func7(), 0);
+    assert_eq!(read(), "XYlloXYXY", "a write then goes to the cursor");
+    assert_eq!(i.func10(5), 0, "APPEND and NONBLOCK together");
+    assert_eq!(i.func9(), 0);
+    assert_eq!(i.mem()[402], 5);
+    assert_eq!(i.func7(), 0);
+    assert_eq!(read(), "XYlloXYXYXY");
+    // pwrite on an APPEND descriptor is left to the host: Linux appends, macOS does not.
+    assert_eq!(i.func11(), 0);
+    let expected = if cfg!(target_os = "linux") { "XYlloXYXYXYXY" } else { "XYXYoXYXYXY" };
+    assert_eq!(read(), expected);
+}
+"#;
+    exec_bounded("open_append", &wat, extra, |d| {
+        std::fs::write(d.join("f.txt"), b"hello").expect("seed");
     });
 }
 
@@ -1557,8 +1621,8 @@ fn fd_fdstat_set_flags_and_rights() {
             r#"(func (export "clear_flags") (result i32)
                  {OPEN_F}
                  (call $flags {FD_F} (i32.const 0)))
-               (func (export "append") (result i32)
-                 (call $flags {FD_F} (i32.const 1)))
+               (func (export "dsync") (result i32)
+                 (call $flags {FD_F} (i32.const 2)))
                (func (export "bad_fd") (result i32)
                  (call $flags (i32.const 99) (i32.const 0)))
                (func (export "rights") (result i32)
@@ -1571,7 +1635,7 @@ fn fd_fdstat_set_flags_and_rights() {
 fn main() {
     let mut i = Instance::new();
     assert_eq!(i.func3(), 0, "clearing flags is a no-op success");
-    assert_eq!(i.func4(), 58, "changing flags cannot be honoured (ENOTSUP)");
+    assert_eq!(i.func4(), 58, "DSYNC cannot be honoured (ENOTSUP)");
     assert_eq!(i.func5(), 8, "unknown fd is EBADF");
     assert_eq!(i.func6(), 0, "rights are not tracked, so narrowing succeeds");
     assert_eq!(i.func7(), 8, "unknown fd is EBADF");
