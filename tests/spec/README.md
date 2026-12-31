@@ -138,8 +138,7 @@ is `GcRef::Host(N)`, what `any.convert_extern` makes of the host `externref` `N`
 The harness reports every module the transpiler cannot build, and the assertions that depend on it are
 skipped with it (the counts are pinned in `tests/it/spec_wast/skips.rs`). The gaps are `Unsupported` features (#547),
 not harness limits:
-- a global or table initializer that is `ref.i31`, `struct.new*`, `array.new*` or `extern.convert_any`
 - an element segment item that is not `ref.func`/`ref.null`/`global.get`
 
-`i31` and `extern` execute nothing today (`spec_known_gap` in `tests/it/spec_wast.rs` pins the reason). `type-canon`
+`type-canon`
 has no assertion: it checks that its recursive types transpile and compile.

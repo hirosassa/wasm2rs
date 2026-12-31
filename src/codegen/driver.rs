@@ -602,7 +602,8 @@ pub(crate) fn build_ctx<'a>(
     let scan = crate::timing::time("  build_ctx: scan_bodies", || {
         scan_bodies(funcs, parts.opts.jobs)
     })?;
-    let uses_extern_box = scan.uses_extern_box;
+    // A global initializer may convert between `extern` and `any` too.
+    let uses_extern_box = scan.uses_extern_box || globals.iter().any(|g| g.bridges_extern);
     // Continuations carry per-instance state (the `conts` handle table), so any
     // module that creates one is stateful even without other mutable state.
     let cont_bodies = scan.cont_bodies;
@@ -754,7 +755,7 @@ pub(crate) fn build_ctx<'a>(
             &guest_referenced,
         )
     });
-    let needs_gc_types = needs_gc_types(parts, scan.uses_abstract_gc);
+    let needs_gc_types = needs_gc_types(parts, scan.uses_abstract_gc || uses_extern_box);
     // The first table, then the extra tables: table-index order.
     let tables = || table.into_iter().chain(extra_tables);
     let ctx = ModuleCtx {

@@ -97,6 +97,7 @@ mod funcref_dispatch;
 mod gc_aggregate;
 mod gc_array_seg;
 mod gc_cast;
+mod gc_const_init;
 mod gc_convert;
 mod gc_fields_funcref;
 mod gc_heap;

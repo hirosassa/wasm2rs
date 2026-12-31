@@ -2,7 +2,7 @@ use wasmparser::{AbstractHeapType, HeapType, PackedIndex, RefType, ValType};
 
 use super::super::helpers::{checked_place, index_expr64, mem_accessor, table_accessor};
 use super::super::{
-    CompositeKind, Helper, Rt, Val, is_bottom_u32_heap, is_cont_heap, is_gc_table_element,
+    CompositeKind, Helper, Rt, Val, gc_i31, is_bottom_u32_heap, is_cont_heap, is_gc_table_element,
     table_elem_rust,
 };
 use crate::TranspileError;
@@ -673,11 +673,7 @@ impl<'a> super::FuncGen<'a> {
     /// Pure in its operand, so it keeps the operand's stability.
     pub(super) fn ref_i31(&mut self) -> Result<(), TranspileError> {
         let v = self.pop()?;
-        self.push_combined(
-            format!("GcRef::I31(({}) & 0x7FFF_FFFFi32)", v.code),
-            Self::i31_ref_ty()?,
-            &[&v],
-        )
+        self.push_combined(gc_i31(&v.code), Self::i31_ref_ty()?, &[&v])
     }
 
     /// Emit an `i31.get_{s,u}`: read the `GcRef::I31` payload through

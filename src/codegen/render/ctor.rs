@@ -6,7 +6,8 @@ use crate::TranspileError;
 use crate::codegen::helpers::{checked_place, table_accessor};
 use crate::codegen::{
     DataSegment, ElemSegment, MemInfo, ModuleCtx, ModuleParts, SegOffset, TableFill,
-    WASM_PAGE_SIZE, index_u32, is_gc_table_element, table_elem_rust, table_null,
+    WASM_PAGE_SIZE, bound_local, index_u32, is_gc_table_element, rust_type, table_elem_rust,
+    table_null,
 };
 
 /// Open a block that reads a runtime segment offset once, as `off`. `host` names
@@ -385,11 +386,12 @@ impl<'a> CtorPlan<'a> {
             }
             let i = index_u32(i)?;
             let (field, _) = table_accessor(i);
-            let fill = match t.init {
+            let fill = match &t.init {
                 Some(TableFill::ImportedGlobal(global)) => {
                     format!("imports.get_global{global}()")
                 }
                 Some(TableFill::Func(f)) => format!("{f}u32"),
+                Some(TableFill::Expr(expr)) => expr.clone(),
                 None => table_null(t.element, self.ctx.type_kinds).to_string(),
             };
             if self.post_init_elem || !self.active_elem.iter().any(|seg| seg.table == i) {
@@ -411,13 +413,40 @@ impl<'a> CtorPlan<'a> {
         Ok(())
     }
 
+    /// Whether some global initializer boxes into `extern_box`, which then has to
+    /// exist before the struct literal.
+    fn binds_extern_box(&self) -> bool {
+        self.parts.globals.iter().any(|g| g.bridges_extern)
+    }
+
+    /// The locals constant expressions read (see [`GlobalInfo::is_bound`]),
+    /// evaluated in global order before the struct literal.
+    fn const_binding_lines(&self, lines: &mut Vec<String>) -> Result<(), TranspileError> {
+        if self.binds_extern_box() {
+            lines.push("    let mut extern_box: Vec<GcRef> = Vec::new();".to_string());
+        }
+        let imported = self.layout.global_base;
+        for (i, g) in self.parts.globals.iter().enumerate() {
+            if g.is_bound(self.ctx.type_kinds) {
+                let index = imported + i;
+                let ty = rust_type(g.ty, self.ctx.type_kinds)?;
+                lines.push(format!(
+                    "    let {}: {ty} = {};",
+                    bound_local(index),
+                    g.init
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn global_init_lines(&self, inner: &mut Vec<String>) {
         for (i, g) in self.parts.globals.iter().enumerate() {
-            inner.push(format!(
-                "        g{}: {},",
-                self.layout.global_base + i,
-                g.init
-            ));
+            let index = self.layout.global_base + i;
+            let value = g
+                .bound_read(index, self.ctx.type_kinds)
+                .unwrap_or_else(|| g.init.clone());
+            inner.push(format!("        g{index}: {value},"));
         }
     }
 
@@ -469,7 +498,11 @@ impl<'a> CtorPlan<'a> {
         self.wasi_init_lines(inner);
         self.passive_init_lines(inner);
         if self.ctx.uses_extern_box {
-            inner.push("        extern_box: Vec::new(),".to_string());
+            inner.push(if self.binds_extern_box() {
+                "        extern_box,".to_string()
+            } else {
+                "        extern_box: Vec::new(),".to_string()
+            });
         }
         if self.ctx.fuel {
             inner.push("        fuel: u64::MAX,".to_string());
@@ -560,6 +593,7 @@ impl<'a> CtorPlan<'a> {
             self.copy_active_data(inner, 0, "__m", "imports", "        ");
             inner.push("    }".to_string());
         }
+        self.const_binding_lines(inner)?;
         inner.push(shared_open.to_string());
         inner.push("        memory,".to_string());
         self.push_common_fields(inner)?;
@@ -583,6 +617,7 @@ impl<'a> CtorPlan<'a> {
         };
         inner.push(String::new());
         inner.push(format!("pub fn with_memory({with_param}) -> Self {{"));
+        self.const_binding_lines(inner)?;
         inner.push(shared_open.to_string());
         inner.push("        memory: mem,".to_string());
         self.push_common_fields(inner)?;
@@ -641,6 +676,7 @@ impl<'a> CtorPlan<'a> {
         let post_init = self.post_init();
         let (open, close) = struct_literal_delims(post_init);
         inner.push(format!("pub fn new({new_param}) -> Self {{"));
+        self.const_binding_lines(inner)?;
         inner.push(open.to_string());
         self.memory_init_lines(inner)?;
         self.push_common_fields(inner)?;
