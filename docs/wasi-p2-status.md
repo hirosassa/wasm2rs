@@ -70,10 +70,12 @@ Host behavior:
   tells a failed lookup and a TLS failure from other I/O errors by the text of the `io::Error` (the lookup text is Unix's; on Windows it stays `Other`).
 - File access is confined with `cap-std` (`openat` with `O_NOFOLLOW`). CI runs it on Unix and
   Windows (#205, see [windows.md](windows.md)); only the Unix runs check the symlink escape cases.
-- The confinement above is for `wasm2rs-wasi` only. The native WASI preview1 shim of the generated code uses
-  `std::fs` after a canonicalize check, which a sibling wasi-threads guest thread or another host
-  process can race with a symlink swap (#225, see the notes in
-  [cli-reference.md](cli-reference.md)).
+- The bullet above is about `wasm2rs-wasi`. The native WASI preview1 shim of the generated code does not use
+  `cap-std`: it walks the path itself below the preopen with per-component `openat(O_NOFOLLOW)`, so a
+  sibling wasi-threads guest thread or another host process cannot race it with a symlink swap. Unlike
+  `cap-std`, it reads an absolute symlink target against the preopen root. It supports 64-bit Linux
+  (x86_64, aarch64, riscv64) and arm64 macOS; on other targets (including Windows and x86_64 macOS) its
+  path functions and `fd_readdir` fail (see [cli-reference.md](cli-reference.md)).
 
 Transpilation of a component (errors that say why):
 
