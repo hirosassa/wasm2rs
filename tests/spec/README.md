@@ -134,7 +134,7 @@ A managed `(ref.i31)`, `(ref.struct)`, `(ref.array)`, `(ref.eq)` or `(ref.any)` 
 (a struct and an array are told apart by their type index in the module's type section). A `(ref.null ..)` argument of
 an abstract type of the `any` hierarchy is passed as the null managed reference. A `(ref.host N)` argument or result is
 skipped: the transpiler has no representation for a host `externref` converted to `anyref` (`any.convert_extern` only
-takes back what `extern.convert_any` produced).
+takes back what `extern.convert_any` produced, #615).
 
 Each file only partly runs: the harness reports every module the transpiler cannot build, and the assertions that
 depend on it are skipped with it (the counts are pinned in `tests/it/spec_wast/skips.rs`). The gaps are
