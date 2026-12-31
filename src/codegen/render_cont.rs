@@ -90,9 +90,16 @@ pub(super) fn continuation_runtime_lines(
         format!("const CONT_GEN_BITS: u32 = {CONT_GEN_BITS};"),
         format!("const CONT_IDX_MASK: u32 = (1u32 << {CONT_IDX_BITS}) - 1;"),
         "const CONT_GEN_MASK: u32 = (1u32 << CONT_GEN_BITS) - 1;".to_string(),
+        // Set in a slot's `epoch` once its generation has wrapped.
+        "const CONT_WRAPPED: u32 = 1u32 << CONT_GEN_BITS;".to_string(),
+        // The last generation a new occupant may start at, so that it has at least
+        // this many to cycle through.
+        "const CONT_REUSE_LIMIT: u32 = 1u32 << (CONT_GEN_BITS - 1);".to_string(),
     ]);
     lines.push("#[allow(dead_code)]".to_string());
-    lines.push("pub struct ContSlot { epoch: u32, obj: Option<Box<ContObj>> }".to_string());
+    lines.push(
+        "pub struct ContSlot { epoch: u32, base: u32, obj: Option<Box<ContObj>> }".to_string(),
+    );
     Ok(lines)
 }
 
@@ -144,9 +151,9 @@ fn cont_slot_call(ctx: &ModuleCtx<'_>, what: &str) -> String {
 /// fresh resumable frame for the referenced function and returns its handle
 /// (`[generation | slot index]`, see [`CONT_IDX_BITS`]); `cont_step`
 /// resumes the handle once, dispatching to the right step function and — since a
-/// continuation is one-shot — keeping the (advanced) object only while it is still
-/// suspended; on return the slot is recycled and its generation advanced, so any
-/// handle still naming the old occupant traps as consumed.
+/// continuation is one-shot — consuming the handle: a still-suspended object stays in
+/// its slot under the next generation; on return the slot is recycled and its
+/// generation advanced, so any handle still naming the old occupant traps as consumed.
 pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
     // The typed `cont_slot` raises one `ConsumedContinuation` for every caller; the
     // untyped one panics with the caller's operation-specific message.
@@ -193,6 +200,7 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         "        Some(__i) => {".to_string(),
         "            let __s = &mut self.conts[__i as usize];".to_string(),
         "            __s.obj = __obj;".to_string(),
+        "            __s.base = __s.epoch;".to_string(),
         "            (__i, __s.epoch)".to_string(),
         "        }".to_string(),
         "        None => {".to_string(),
@@ -205,7 +213,7 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
                 "cont.new: continuation table exhausted"
             )
         ),
-        "            self.conts.push(ContSlot { epoch: 0, obj: __obj });".to_string(),
+        "            self.conts.push(ContSlot { epoch: 0, base: 0, obj: __obj });".to_string(),
         "            (__i, 0)".to_string(),
         "        }".to_string(),
         "    };".to_string(),
@@ -231,21 +239,30 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
     lines.extend([
         "    let __i = (__h & CONT_IDX_MASK) as usize;".to_string(),
         "    match self.conts.get(__i) {".to_string(),
-        "        Some(__s) if __s.obj.is_some() && __s.epoch == ((__h >> CONT_IDX_BITS) & CONT_GEN_MASK) => __i,"
+        "        Some(__s) if __s.obj.is_some() && (__s.epoch & CONT_GEN_MASK) == ((__h >> CONT_IDX_BITS) & CONT_GEN_MASK) => __i,"
             .to_string(),
         format!("        _ => {cont_slot_miss},"),
         "    }".to_string(),
         "}".to_string(),
         String::new(),
         // A returned (or discarded) continuation frees its slot for reuse; the
-        // generation advance invalidates every outstanding handle to it. A slot whose
-        // generation wraps is retired instead: reusing it would let a very old stale
-        // handle match a live one again.
+        // generation advance invalidates every outstanding handle to it. A later
+        // occupant only ever carries generations from its own `base` up (see
+        // `cont_step`), so it never matches a handle of an earlier one. A slot that
+        // wrapped, or has too few generations left, is retired.
         "fn cont_release(&mut self, __i: usize) {".to_string(),
         "    let __s = &mut self.conts[__i];".to_string(),
         "    __s.obj = None;".to_string(),
-        "    __s.epoch = (__s.epoch + 1) & CONT_GEN_MASK;".to_string(),
-        "    if __s.epoch != 0 { self.cont_free.push(__i as u32); }".to_string(),
+        "    __s.epoch += 1;".to_string(),
+        "    if __s.epoch <= CONT_REUSE_LIMIT { self.cont_free.push(__i as u32); }".to_string(),
+        "}".to_string(),
+        String::new(),
+        // The handle of the continuation that resuming `__h` just parked: the same
+        // slot at the generation parking left it at.
+        "#[allow(dead_code)]".to_string(),
+        "pub fn cont_next(&self, __h: u32) -> u32 {".to_string(),
+        "    let __i = __h & CONT_IDX_MASK;".to_string(),
+        "    Self::cont_handle(__i, self.conts[__i as usize].epoch & CONT_GEN_MASK)".to_string(),
         "}".to_string(),
         String::new(),
         "#[allow(dead_code)]".to_string(),
@@ -302,11 +319,21 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
             .to_string(),
     );
     lines.extend([
-        // A one-shot continuation is kept only while still live: both a suspend
-        // and a switch park it (it may be resumed/switched-to again), while a
-        // return consumes it and recycles the slot.
+        // Both a suspend and a switch park the continuation, a return consumes it and
+        // recycles the slot. Parking advances the generation: the handle just resumed is
+        // consumed, and the caller reads the new one with `cont_next`. Retiring the slot
+        // at the end of the range would exhaust the table in a long-running generator, so
+        // it wraps, but only back to `base`: generations below that belong to earlier
+        // occupants. A stale handle of this continuation is accepted again after a whole
+        // cycle, at least `CONT_REUSE_LIMIT` parks.
         "    if let StepResult::Suspend { .. } | StepResult::Switch { .. } = __r {".to_string(),
-        "        self.conts[__i].obj = Some(__obj);".to_string(),
+        "        let __s = &mut self.conts[__i];".to_string(),
+        "        __s.obj = Some(__obj);".to_string(),
+        "        __s.epoch = if __s.epoch & CONT_GEN_MASK == CONT_GEN_MASK {".to_string(),
+        "            CONT_WRAPPED | __s.base".to_string(),
+        "        } else {".to_string(),
+        "            __s.epoch + 1".to_string(),
+        "        };".to_string(),
         "    } else {".to_string(),
         "        self.cont_release(__i);".to_string(),
         "    }".to_string(),

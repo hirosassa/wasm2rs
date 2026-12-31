@@ -524,7 +524,7 @@ impl<'a> super::FuncGen<'a> {
     /// `resume $ct (on $tag $lbl)...`: step the continuation handle on top of the
     /// stack once. On a normal return the decoded results are left on the stack
     /// (control falls through). On a suspension whose tag matches an on-clause,
-    /// the tag payload plus the (reused, one-shot) continuation handle are
+    /// the tag payload plus a new handle to the (one-shot) continuation are
     /// carried into that clause's block and control branches there. An
     /// unmatched tag panics — propagating an unhandled suspension to a resuming
     /// caller is a later phase.
@@ -559,7 +559,7 @@ impl<'a> super::FuncGen<'a> {
         }
 
         // The handle is referenced twice (the step call and, on suspension, the
-        // reused continuation), so materialise it into a stable temporary. Below
+        // derivation of its successor), so materialise it into a stable temporary. Below
         // it on the stack sit the continuation's parameters, which this resume
         // injects: the body's parameters at its first step (empty for a
         // parameter-less continuation). Pop them (deepest-first order restored)
@@ -654,7 +654,7 @@ impl<'a> super::FuncGen<'a> {
                          if __t == {tag}u32 => {{"
                     ));
                     // The switcher becomes the target's self-reference.
-                    self.line(format!("let __self = {cur_var};"));
+                    self.line(format!("let __self = self.cont_next({cur_var});"));
                     self.line("let mut __next = __sa; __next.push(__self as i64);");
                     self.line(format!("{cur_var} = __tgt; {args_var} = __next;"));
                     self.line("continue 'drive;");
@@ -670,7 +670,7 @@ impl<'a> super::FuncGen<'a> {
         // free its slot before trapping.
         let stepped = if has_switch { &cur_var } else { &handle_var };
         self.line(format!(
-            "_ => {{ self.cont_discard({stepped}); {unhandled} }}"
+            "_ => {{ self.cont_discard(self.cont_next({stepped})); {unhandled} }}"
         ));
         self.line("}");
         if has_switch {
@@ -690,7 +690,7 @@ impl<'a> super::FuncGen<'a> {
 
     /// Emit one `(on $tag $label)` resume handler arm: on a matching suspend,
     /// decode the tag payload into the target block's leading result variables,
-    /// hand it the reused (one-shot) continuation handle in the trailing variable,
+    /// hand it the next handle of the (one-shot) continuation in the trailing variable,
     /// and branch there. Only reached from the plain (non-trampoline) form of
     /// `resume`: a switch handler and a label handler cannot be mixed, so
     /// `handle_var` is always the stepped handle.
@@ -732,7 +732,7 @@ impl<'a> super::FuncGen<'a> {
         ));
         self.assign_decoded(&vars, &payload_tys, "__pl")?;
         let cont_var = vars.last().ok_or(TranspileError::StackUnderflow)?;
-        self.line(format!("{cont_var} = {handle_var};"));
+        self.line(format!("{cont_var} = self.cont_next({handle_var});"));
         let keyword = if is_loop { "continue" } else { "break" };
         self.line(format!("{keyword} 'l{label};"));
         self.line("}");

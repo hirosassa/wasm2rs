@@ -301,6 +301,9 @@ that `cont_step` had taken out of its slot, so a later resume of that handle tra
 consumed continuation. `cont_step` catches the unwind (in every build, metered or not),
 frees the slot (so repeated traps cannot exhaust the continuation table) and re-raises it.
 Only a trap at the `cont_step` entry charge leaves the continuation intact and resumable.
+The exception is a later hop of a `switch` trampoline: a trap there leaves the switching
+continuation parked, but its new reference was never delivered, so it cannot be resumed and
+its slot stays taken.
 
 The argument above depends on two restrictions the transpiler enforces today: a step
 function never contains `resume` (or `try`/`return_call` across a continuation), and the
