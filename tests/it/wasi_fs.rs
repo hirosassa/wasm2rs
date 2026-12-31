@@ -1332,6 +1332,55 @@ fn path_filestat_set_times_needs_no_read_permission() {
     assert_set_times(&dir.join("f.txt"));
 }
 
+// stat(2) needs search permission on the parent only, so neither may the guest's stat.
+#[test]
+fn path_filestat_get_needs_no_read_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let wat = fs_module(
+        r#"(import "wasi_snapshot_preview1" "path_filestat_get"
+             (func $stat (param i32 i32 i32 i32 i32) (result i32)))"#,
+        r#"(data (i32.const 160) "d")
+           (func (export "file") (result i32)
+             (call $stat (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5) (i32.const 400)))
+           (func (export "dir") (result i32)
+             (call $stat (i32.const 3) (i32.const 1) (i32.const 160) (i32.const 1) (i32.const 500)))"#,
+    );
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func2(), 0, "stat of an unreadable file");
+    assert_eq!(i.mem()[416], 4, "regular file");
+    assert_eq!(u64::from_le_bytes(i.mem()[432..440].try_into().unwrap()), 10);
+    assert_eq!(i.func3(), 0, "stat of an unreadable directory");
+    assert_eq!(i.mem()[516], 3, "directory");
+}
+"#;
+    let set_mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    // Restored on a failing run too: `cargo clean` cannot remove a mode-000 directory.
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let mut restore = None;
+    exec_bounded("stat_unreadable", &wat, extra, |d| {
+        let _ = std::fs::remove_file(d.join("f.txt"));
+        std::fs::write(d.join("f.txt"), b"0123456789").expect("seed");
+        set_mode(&d.join("f.txt"), 0o000);
+        // A scratch directory may be left from an earlier run.
+        if d.join("d").is_dir() {
+            set_mode(&d.join("d"), 0o755);
+        } else {
+            std::fs::create_dir(d.join("d")).expect("seed dir");
+        }
+        set_mode(&d.join("d"), 0o000);
+        restore = Some(Restore(d.join("d")));
+    });
+}
+
 #[test]
 fn path_readlink_returns_the_target_and_truncates() {
     let wat = fs_module(
