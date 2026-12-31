@@ -492,17 +492,20 @@ const SWITCH: &str = r#"(module
 #[test]
 fn continuations_survive_the_split() {
     let source = transpile(CONT, &options());
-    // `cont_new` and `cont_step` are also the host's to call: `cont_new` stays a method of
+    // `cont_new`, `cont_step` and `cont_next` are also the host's to call: `cont_new` stays a method of
     // `Instance`, `cont_step` is one through `Api`
     let main = r#"struct H;
 impl Imports for H { fn import0(&mut self, x: i32) -> i32 { x + 100 } }
 fn main() {
     let mut m = Instance::new(H);
     println!("{} {}", m.run(), m.bound());
-    let k = m.cont_new(1);
+    let mut k = m.cont_new(1);
     for _ in 0..3 {
         match m.cont_step(k, &[]) {
-            StepResult::Suspend { payload, .. } => println!("suspend {}", payload[0]),
+            StepResult::Suspend { payload, .. } => {
+                println!("suspend {}", payload[0]);
+                k = m.cont_next(k);
+            }
             StepResult::Return(v) => println!("return {}", v[0]),
             StepResult::Switch { .. } => println!("switch"),
         }
