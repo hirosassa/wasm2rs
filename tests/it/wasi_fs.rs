@@ -1153,7 +1153,7 @@ fn fd_filestat_set_times_sets_explicit_times() {
         &format!(
             r#"(func (export "set") (result i32)
                  {OPEN_F}
-                 (call $st {FD_F} (i64.const 1000000000000) (i64.const 1700000000000000000)
+                 (call $st {FD_F} (i64.const 4000000000000000000) (i64.const 1700000000000000000)
                            (i32.const 5)))
                (func (export "conflict") (result i32)
                  (call $st {FD_F} (i64.const 0) (i64.const 0) (i32.const 3)))
@@ -1172,9 +1172,10 @@ fn main() {
     let dir = exec("fd_set_times", &wat, extra, |d| {
         std::fs::write(d.join("f.txt"), b"x").expect("seed");
     });
+    read_like_a_bystander(&dir.join("f.txt"));
     let meta = std::fs::metadata(dir.join("f.txt")).unwrap();
     let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-    assert_eq!(meta.accessed().unwrap(), at(1000));
+    assert_eq!(meta.accessed().unwrap(), at(4_000_000_000));
     assert_eq!(meta.modified().unwrap(), at(1_700_000_000));
 }
 
@@ -1185,7 +1186,7 @@ fn path_filestat_set_times_sets_times_and_guards_paths() {
              (func $pst (param i32 i32 i32 i32 i64 i64 i32) (result i32)))"#,
         r#"(func (export "set") (result i32)
              (call $pst (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5)
-                        (i64.const 1000000000000) (i64.const 1700000000000000000) (i32.const 5)))
+                        (i64.const 4000000000000000000) (i64.const 1700000000000000000) (i32.const 5)))
            (func (export "nofollow_symlink") (result i32)
              (call $pst (i32.const 3) (i32.const 0) (i32.const 120) (i32.const 4)
                         (i64.const 0) (i64.const 0) (i32.const 5)))
@@ -1215,9 +1216,10 @@ fn main() {
         let _ = std::fs::remove_file(d.join("link"));
         std::os::unix::fs::symlink("f.txt", d.join("link")).expect("symlink");
     });
+    read_like_a_bystander(&dir.join("f.txt"));
     let meta = std::fs::metadata(dir.join("f.txt")).unwrap();
     let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-    assert_eq!(meta.accessed().unwrap(), at(1000));
+    assert_eq!(meta.accessed().unwrap(), at(4_000_000_000));
     assert_eq!(meta.modified().unwrap(), at(1_700_000_000));
 }
 
@@ -1258,10 +1260,10 @@ const PATH_SET_TIMES: &str = r#"(import "wasi_snapshot_preview1" "path_filestat_
 const SET_TIMES_FUNCS: &str = r#"
     (func (export "follow") (result i32)
       (call $pst (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5)
-                 (i64.const 1000000000000) (i64.const 1700000000000000000) (i32.const 5)))
+                 (i64.const 4000000000000000000) (i64.const 1700000000000000000) (i32.const 5)))
     (func (export "nofollow") (result i32)
       (call $pst (i32.const 3) (i32.const 0) (i32.const 100) (i32.const 5)
-                 (i64.const 2000000000000) (i64.const 0) (i32.const 1)))"#;
+                 (i64.const 4100000000000000000) (i64.const 0) (i32.const 1)))"#;
 const SET_TIMES_MAIN: &str = r#"
 fn main() {
     let mut i = Instance::new();
@@ -1276,10 +1278,27 @@ fn seed_fifo(path: &std::path::Path) {
     assert!(made.expect("run mkfifo").success(), "mkfifo failed");
 }
 
+// The access times the tests set are in the future (2096), newer than any modification time
+// they pair with. An access time older than the modification or change time is moved to now by
+// the next read (APFS, Linux `relatime`), and Spotlight or a virus scanner may read a scratch
+// file at any moment (#637). Not a nearer date: the tests would fail once it had passed.
+
+/// Reads a file or lists a directory, as Spotlight or a virus scanner may at any moment:
+/// the times a test sets must survive that. Refusals are ignored.
+fn read_like_a_bystander(path: &std::path::Path) {
+    let meta = std::fs::metadata(path).unwrap();
+    if meta.is_file() {
+        let _ = std::fs::read(path);
+    } else if meta.is_dir() {
+        let _ = std::fs::read_dir(path).map(|entries| entries.count());
+    }
+}
+
 fn assert_set_times(path: &std::path::Path) {
+    read_like_a_bystander(path);
     let meta = std::fs::metadata(path).unwrap();
     let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-    assert_eq!(meta.accessed().unwrap(), at(2000));
+    assert_eq!(meta.accessed().unwrap(), at(4_100_000_000));
     assert_eq!(
         meta.modified().unwrap(),
         at(1_700_000_000),
