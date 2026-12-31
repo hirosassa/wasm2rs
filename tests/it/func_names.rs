@@ -211,8 +211,7 @@ fn a_named_export_wrapper_does_not_take_a_function_identifier() {
         (func $x (result i32) (global.get $g))
         (func (export "func0__x") (result i32) (i32.const 5)))"#;
     let opts = func_names_opts().with_named_exports(true);
-    // the wrapper's own `__` comes from the export name, with or without `func_names`
-    let out = format!("#![allow(non_snake_case)]\n{}", transpile_wat(wat, &opts));
+    let out = transpile_wat(wat, &opts);
     common::run_raw(
         "func_names_export_clash",
         &out,

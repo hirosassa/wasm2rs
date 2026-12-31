@@ -272,12 +272,13 @@ pub(crate) const COLD_OPT_ATTRS: [&str; 2] = [
     "#[allow(unexpected_cfgs)]",
     "#[cfg_attr(wasm2rs_cold_opt, optimize(size))]",
 ];
-/// The attribute of a function named under `TranspileOptions::func_names`, whose `__`
-/// `rustc` does not take for snake case.
-pub(crate) const ALLOW_NAME: &str = "#[allow(non_snake_case)]";
-/// [`ALLOW_NAME`] when the function identifier `ident` needs it.
+/// The attribute of a function whose name (from the `name` section or an export) holds a `__`
+/// that `rustc` does not take for snake case.
+const ALLOW_NAME: &str = "#[allow(non_snake_case)]";
+/// [`ALLOW_NAME`] when the function identifier `ident` needs it: `rustc` takes a `__` for
+/// snake case only at its start or end.
 pub(crate) fn name_lint_attr(ident: &str) -> Option<&'static str> {
-    ident.contains("__").then_some(ALLOW_NAME)
+    ident.trim_matches('_').contains("__").then_some(ALLOW_NAME)
 }
 /// The lint-suppression attribute prefixed to generated functions/impls.
 pub(crate) const ALLOW: &str = "#[allow(dead_code, unused_variables, unused_assignments, unused_mut, unused_parens, unconditional_recursion, unconditional_panic)]";

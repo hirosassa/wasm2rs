@@ -3,7 +3,7 @@
 use super::globals::{global_getter_lines, global_setter_lines, settable_globals};
 use crate::TranspileError;
 use crate::codegen::{
-    ExportInfo, ImportInfo, ModuleCtx, ModuleParts, WasiFn, rust_type, rust_types,
+    ExportInfo, ImportInfo, ModuleCtx, ModuleParts, WasiFn, name_lint_attr, rust_type, rust_types,
 };
 use wasmparser::ValType;
 
@@ -175,6 +175,7 @@ fn named_export_lines(
         };
         let call = ctx.call_expr(export.func_index as usize, &args.join(", "));
         lines.push(String::new());
+        lines.extend(name_lint_attr(&ident).map(str::to_string));
         lines.push(format!(
             "pub fn {ident}({}){ret} {{ {call} }}",
             decls.join(", ")
