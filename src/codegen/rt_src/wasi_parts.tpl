@@ -29,15 +29,17 @@
     }
     let @1@ = match self.wasi_resolve(&@1@_rel, @4@) { Ok(r) => r, Err(e) => return e };
 
-// Validate the `fst_flags` (bit 0 ATIM, 1 ATIM_NOW, 2 MTIM, 3 MTIM_NOW; a set and
-// its `_NOW` twin conflict) and build `times` from the nanosecond timestamps in
-// `@1@` (atim) / `@2@` (mtim); `@3@` holds the flags. An unset side is left
-// unchanged.
-//# times
-    let fl = @3@ as u32;
+// Bind `fl` to the `fst_flags` in `@1@` and validate them (bit 0 ATIM, 1 ATIM_NOW,
+// 2 MTIM, 3 MTIM_NOW; a set and its `_NOW` twin conflict).
+//# fst_flags
+    let fl = @1@ as u32;
     if fl > 15 || (fl & 1 != 0 && fl & 2 != 0) || (fl & 4 != 0 && fl & 8 != 0) {
         return 28;
     }
+
+// Build `times` from `fl` (see `fst_flags`) and the nanosecond timestamps in `@1@`
+// (atim) / `@2@` (mtim). An unset side is left unchanged.
+//# times
     let now = std::time::SystemTime::now();
     let mut times = std::fs::FileTimes::new();
     if fl & 1 != 0 {

@@ -1039,7 +1039,8 @@ fn wasi_fd_filestat_set_size(&mut self, a0: i32, a1: i64) -> i32 {
 // its times; stdio has none (ESPIPE).
 //# FdFilestatSetTimes files
 fn wasi_fd_filestat_set_times(&mut self, a0: i32, a1: i64, a2: i64, a3: i32) -> i32 {
-@times(a1, a2, a3)@
+@fst_flags(a3)@
+@times(a1, a2)@
     if (0..=2).contains(&a0) {
         return 70;
     }
@@ -1055,7 +1056,7 @@ fn wasi_fd_filestat_set_times(&mut self, a0: i32, a1: i64, a2: i64, a3: i32) -> 
 
 //# FdFilestatSetTimes
 fn wasi_fd_filestat_set_times(&mut self, a0: i32, a1: i64, a2: i64, a3: i32) -> i32 {
-@times(a1, a2, a3)@
+@fst_flags(a3)@
     if (0..=2).contains(&a0) {
         return 70;
     }
@@ -1064,19 +1065,23 @@ fn wasi_fd_filestat_set_times(&mut self, a0: i32, a1: i64, a2: i64, a3: i32) -> 
 
 // `path_filestat_set_times(fd, flags, path, path_len, atim, mtim,
 // fst_flags)` sets the times of a path within the preopen (fd 3).
-// `std` cannot touch a symlink itself, so a lookup without
-// SYMLINK_FOLLOW (flags bit 0) that lands on a symlink is ENOTSUP.
+// A lookup without SYMLINK_FOLLOW (flags bit 0) that lands on a
+// symlink is ENOTSUP. The file is never opened (`wasi_utimensat`).
 //# PathFilestatSetTimes
 fn wasi_path_filestat_set_times(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i64, a5: i64, a6: i32) -> i32 {
     if a0 != 3 {
         return 8;
     }
-@times(a4, a5, a6)@
+@fst_flags(a6)@
 @contain(p, a2, a3, (a1 & 1 != 0))@
-    if a1 & 1 == 0 && Self::wasi_readlinkat(&p.0, &p.1).is_ok() {
-        return 58;
+    // Also the existence check: Linux `utimensat` does not look the path up when both times are
+    // `UTIME_OMIT`. EINVAL means the name exists and is not a symlink.
+    match Self::wasi_readlinkat(&p.0, &p.1) {
+        Ok(_) if a1 & 1 == 0 => return 58,
+        Err(e) if e.kind() != std::io::ErrorKind::InvalidInput => return Self::wasi_errno(&e),
+        _ => {}
     }
-    match Self::wasi_openat(&p.0, &p.1, 0, 0).and_then(|f| f.set_times(times)) { Ok(_) => 0, Err(e) => Self::wasi_errno(&e) }
+    match Self::wasi_utimensat(&p.0, &p.1, fl, a4 as u64, a5 as u64) { Ok(_) => 0, Err(e) => Self::wasi_errno(&e) }
 }
 
 // `path_readlink(fd, path, path_len, buf, buf_len, bufused)` copies a
