@@ -23,6 +23,7 @@ const WASI_FLAGS: [i32; 11] = [0x100000, 0x100, 0x1000000, 0x200, 0x800, 0x400, 
 const WASI_FLAGS: [i32; 11] = [0; 11];
 const WASI_AT: bool = Self::WASI_FLAGS[0] != 0;
 const WASI_O_NONBLOCK: i32 = if cfg!(target_os = "macos") { 0x4 } else { 0o4000 };
+const WASI_O_APPEND: i32 = if cfg!(target_os = "macos") { 0x8 } else { 0o2000 };
 const WASI_O_DIRECTORY: i32 = Self::WASI_FLAGS[0];
 const WASI_O_NOFOLLOW: i32 = Self::WASI_FLAGS[1];
 const WASI_O_CLOEXEC: i32 = Self::WASI_FLAGS[2];
