@@ -1042,7 +1042,8 @@ impl<'a> super::FuncGen<'a> {
         // `__rv{i}` receives the i-th source-order operand.
         for i in (0..self.results.len()).rev() {
             let val = self.pop()?;
-            self.line(format!("__rv{i} = {};", val.code));
+            let value = self.move_val(&val)?;
+            self.line(format!("__rv{i} = {value};"));
         }
         self.line("__returning = true;");
         self.term("return;");
