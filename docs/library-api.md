@@ -82,8 +82,6 @@ What the helper does not do for you:
   guest: an out-of-bounds memory access is then undefined behavior, not an `Err`.
 - `proc_exit` ends the process (#602), and so does a trap on a `wasi-threads` child
   thread (#603).
-- A trap during a continuation `resume` leaks its slot in a module built without
-  `--fuel` / `--epoch` (#604).
 - Under `panic = "abort"` nothing is caught.
 
 ## Using from `build.rs`
