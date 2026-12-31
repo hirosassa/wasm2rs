@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - With typed traps (the default), an out-of-range pointer handed to a native WASI preview1 import is `Wasm2RsTrap::OutOfBoundsMemoryAccess` instead of a plain Rust panic (a slice index, or the `panic!` of `wasi_span` / `wasi_usize`). The `--no-typed-traps` output is unchanged.
 - With typed traps, an active data or element segment that does not fit at instantiation (`Instance::new`) is `OutOfBoundsMemoryAccess` / `OutOfBoundsTableAccess` instead of a plain Rust panic.
+- `wasm2rs-wasi`: `set-times-at` no longer opens the file on Unix (#613). It no longer blocks the host on a FIFO with no writer, and no longer fails with `access` on a file the host may not read but owns. A symlink loop in the last component is now `loop` instead of `io`.
 - The WASI preview1 `path_filestat_set_times` sets the times with `utimensat` on the parent directory handle instead of opening the file (#601). It no longer blocks the host on a FIFO with no writer, and no longer fails with `EACCES` on a file the host may not read but owns. The `*_NOW` flags use `UTIME_NOW`. Unix output only.
 
 ### Changed

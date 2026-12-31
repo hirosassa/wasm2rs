@@ -400,6 +400,75 @@ impl WasiHost {
     }
 }
 
+/// `set-times-at`: sets the times of the entry `path` names below `dir`, following symlinks
+/// if `follow`. A symlink that is not followed is `unsupported`.
+///
+/// Only a directory is opened: opening a FIFO with no writer blocks, and opening a file needs
+/// read permission. Everything else is set by name (`utimensat`, which never follows), so the
+/// links are followed here.
+#[cfg(unix)]
+pub(super) fn set_times_below(
+    dir: &Dir,
+    path: &Path,
+    follow: FollowSymlinks,
+    times: RequestedTimes,
+) -> Result<(), Fs> {
+    let spec = |t: Option<std::time::SystemTime>| {
+        t.map(|t| SystemTimeSpec::Absolute(cap_std::time::SystemTime::from_std(t)))
+    };
+    let mut path = path.to_path_buf();
+    // as many links as the sandbox itself follows in one path, and the entry they lead to
+    for _ in 0..=40 {
+        // A trailing `/` names a directory, through a symlink too; the sandbox's own `lstat`
+        // refuses that for a link, so the open decides.
+        let name = path.as_os_str().as_encoded_bytes();
+        let names_dir = name.ends_with(b"/") || name.ends_with(b"/.");
+        let meta = if names_dir {
+            None
+        } else {
+            Some(dir.symlink_metadata(&path).map_err(sandbox_error)?)
+        };
+        if meta.as_ref().is_some_and(|m| m.is_symlink()) {
+            if follow == FollowSymlinks::No {
+                return Err(Fs::Unsupported);
+            }
+            let target = dir.read_link_contents(&path).map_err(sandbox_error)?;
+            if target.is_absolute() {
+                return Err(Fs::NotPermitted);
+            }
+            path = path.parent().unwrap_or(Path::new("")).join(target);
+        } else if meta.is_none_or(|m| m.is_dir()) {
+            let file = open_for_set_times(dir, &path, follow).map_err(sandbox_error)?;
+            return file.set_times(times.into()).map_err(io_error_code);
+        } else {
+            return dir
+                .set_symlink_times(&path, spec(times.access), spec(times.modification))
+                .map_err(sandbox_error);
+        }
+    }
+    Err(Fs::Loop)
+}
+
+/// `set-times-at`: without `utimensat`, the entry is opened.
+#[cfg(not(unix))]
+pub(super) fn set_times_below(
+    dir: &Dir,
+    path: &Path,
+    follow: FollowSymlinks,
+    times: RequestedTimes,
+) -> Result<(), Fs> {
+    if follow == FollowSymlinks::No
+        && dir
+            .symlink_metadata(path)
+            .map_err(sandbox_error)?
+            .is_symlink()
+    {
+        return Err(Fs::Unsupported);
+    }
+    let file = open_for_set_times(dir, path, follow).map_err(sandbox_error)?;
+    file.set_times(times.into()).map_err(io_error_code)
+}
+
 /// Opens `path` below `dir` for `set-times`: a file or a directory, with the access to set
 /// its times.
 pub(super) fn open_for_set_times(
@@ -409,6 +478,12 @@ pub(super) fn open_for_set_times(
 ) -> std::io::Result<std::fs::File> {
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).follow(follow);
+    // a FIFO swapped in for the directory that was checked must not block the open
+    #[cfg(unix)]
+    {
+        use cap_fs_ext::OpenOptionsSyncExt as _;
+        options.nonblock(true);
+    }
     // Windows refuses SetFileTime on a handle without write-attributes access, which a
     // read-only open lacks; backup semantics lets the same open reach a directory.
     #[cfg(windows)]
@@ -423,12 +498,32 @@ pub(super) fn open_for_set_times(
     dir.open_with(path, &options).map(|f| f.into_std())
 }
 
-/// The times of a `set-times` call. Nanoseconds of a second or more, or a time too far
-/// ahead, are `invalid`.
-pub(super) fn file_times(
+/// The times of a `set-times` call; `None` leaves that time as it is.
+#[derive(Clone, Copy)]
+pub(super) struct RequestedTimes {
+    access: Option<std::time::SystemTime>,
+    modification: Option<std::time::SystemTime>,
+}
+
+impl From<RequestedTimes> for std::fs::FileTimes {
+    fn from(requested: RequestedTimes) -> Self {
+        let mut times = Self::new();
+        if let Some(t) = requested.access {
+            times = times.set_accessed(t);
+        }
+        if let Some(t) = requested.modification {
+            times = times.set_modified(t);
+        }
+        times
+    }
+}
+
+/// Reads the timestamps of a `set-times` call. Nanoseconds of a second or more, or a time too
+/// far ahead, are `invalid`.
+pub(super) fn requested_times(
     access: NewTimestamp,
     modification: NewTimestamp,
-) -> Result<std::fs::FileTimes, Fs> {
+) -> Result<RequestedTimes, Fs> {
     use std::time::{SystemTime, UNIX_EPOCH};
     let time = |t: NewTimestamp| match t {
         NewTimestamp::NoChange => Ok(None),
@@ -442,14 +537,10 @@ pub(super) fn file_times(
         }
         NewTimestamp::Timestamp(_) => Err(Fs::Invalid),
     };
-    let mut times = std::fs::FileTimes::new();
-    if let Some(t) = time(access)? {
-        times = times.set_accessed(t);
-    }
-    if let Some(t) = time(modification)? {
-        times = times.set_modified(t);
-    }
-    Ok(times)
+    Ok(RequestedTimes {
+        access: time(access)?,
+        modification: time(modification)?,
+    })
 }
 
 /// The stream handle of a file stream's slot: file streams count up from `FIRST_FILE_STREAM`.

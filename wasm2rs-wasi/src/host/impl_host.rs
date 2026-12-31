@@ -1170,19 +1170,19 @@ impl Host for WasiHost {
         if d.file.is_some() && !d.write {
             return Err(Fs::BadDescriptor.into());
         }
-        let times = file_times(data_access_timestamp, data_modification_timestamp)?;
+        let times = requested_times(data_access_timestamp, data_modification_timestamp)?;
         // a directory is reopened with the access to set times; a file already has it
         if let Some(dir) = &d.dir {
             let file = open_for_set_times(dir, Path::new("."), FollowSymlinks::Yes)
                 .map_err(sandbox_error)?;
-            return Ok(file.set_times(times).map_err(io_error_code)?);
+            return Ok(file.set_times(times.into()).map_err(io_error_code)?);
         }
-        Ok(self.with_descriptor_file(self_.0, |file| file.set_times(times))?)
+        Ok(self.with_descriptor_file(self_.0, |file| file.set_times(times.into()))?)
     }
 
     /// `set-times` for the entry a path names. With `symlink-follow` a symlink is followed
-    /// to its target; without it the entry itself is set, but `std` cannot set the times of
-    /// a symlink, so that is `unsupported`. Needs a writable preopen.
+    /// to its target; without it the entry itself is set, but the times of a symlink itself
+    /// cannot be set, which is `unsupported`. Needs a writable preopen.
     fn wasi_filesystem_types_method_descriptor_set_times_at(
         &mut self,
         self_: Descriptor,
@@ -1192,7 +1192,7 @@ impl Host for WasiHost {
         data_modification_timestamp: NewTimestamp,
     ) -> Result<(), FsErrorCode> {
         self.require_writable(self_.0)?;
-        let times = file_times(data_access_timestamp, data_modification_timestamp)?;
+        let times = requested_times(data_access_timestamp, data_modification_timestamp)?;
         let dir = self.directory(self_.0)?;
         let follow = path_flags.contains(PathFlags::SYMLINK_FOLLOW);
         let target = if follow {
@@ -1200,25 +1200,12 @@ impl Host for WasiHost {
         } else {
             entry_path(&path)?
         };
-        if !follow
-            && dir
-                .symlink_metadata(target)
-                .map_err(sandbox_error)?
-                .is_symlink()
-        {
-            return Err(Fs::Unsupported.into());
-        }
-        let file = open_for_set_times(
-            dir,
-            target,
-            if follow {
-                FollowSymlinks::Yes
-            } else {
-                FollowSymlinks::No
-            },
-        )
-        .map_err(sandbox_error)?;
-        Ok(file.set_times(times).map_err(io_error_code)?)
+        let follow = if follow {
+            FollowSymlinks::Yes
+        } else {
+            FollowSymlinks::No
+        };
+        Ok(set_times_below(dir, target, follow, times)?)
     }
 
     /// Truncates or zero-extends the file. Like writing, it needs a writable preopen and a

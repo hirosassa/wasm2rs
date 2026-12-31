@@ -78,6 +78,8 @@ use crate::wasi_sockets_network::ErrorCode as NetErrorCode;
 use crate::wasi_sockets_network::*;
 use crate::wasi_sockets_tcp::*;
 use crate::wasi_sockets_udp::*;
+#[cfg(unix)]
+use cap_fs_ext::{DirExt, SystemTimeSpec};
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
 #[cfg(unix)]
