@@ -424,3 +424,142 @@ fn the_functions_of_a_part_keep_their_order_in_the_module() {
     let want = unsplit("split_balance_plain", &source, main);
     assert_eq!(run_split("split_balance", &source, 3, main), want);
 }
+
+/// Continuations: a suspend in a callee of the continuation body (a step function that drives a
+/// step function), an argument bound ahead with `cont.bind`, and an import, so that the module
+/// is generic over its host.
+const CONT: &str = r#"(module
+    (import "env" "h" (func $h (param i32) (result i32)))
+    (elem declare func $gen $add)
+    (type $ft (func (result i32)))
+    (type $ct (cont $ft))
+    (type $ft2 (func (param i32 i32) (result i32)))
+    (type $ct2 (cont $ft2))
+    (type $ft1 (func (param i32) (result i32)))
+    (type $ct1 (cont $ft1))
+    (tag $yield (param i32))
+    (func $gen (result i32)
+      (suspend $yield (call $h (i32.const 1)))
+      (call $sub))
+    (func $sub (result i32)
+      (suspend $yield (i32.const 7))
+      i32.const 100)
+    (func $add (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+    (func (export "run") (result i32)
+      (local $acc i32) (local $k (ref null $ct))
+      (local.set $k (cont.new $ct (ref.func $gen)))
+      (loop $again
+        (block $on_yield (result i32 (ref $ct))
+          (resume $ct (on $yield $on_yield) (local.get $k))
+          local.get $acc i32.add return)
+        local.set $k
+        local.get $acc i32.add local.set $acc
+        br $again)
+      unreachable)
+    (func (export "bound") (result i32)
+      (resume $ct1 (i32.const 20)
+        (cont.bind $ct2 $ct1 (i32.const 10) (cont.new $ct2 (ref.func $add))))))"#;
+
+/// A `switch` between two continuations and back.
+const SWITCH: &str = r#"(module
+    (elem declare func $b $a)
+    (type $ht (func (result i32)))
+    (tag $t (type $ht))
+    (type $fa (func (result i32)))
+    (type $ca (cont $fa))
+    (rec
+      (type $fb (func (param i32) (param (ref $ca2)) (result i32)))
+      (type $cb (cont $fb))
+      (type $fa2 (func (param i32) (param (ref $cb)) (result i32)))
+      (type $ca2 (cont $fa2)))
+    (func $a (type $fa)
+      i32.const 10
+      ref.func $b cont.new $cb
+      switch $cb $t
+      drop
+      i32.const 100 i32.add)
+    (func $b (type $fb)
+      local.get 0
+      i32.const 2
+      i32.add
+      local.get 1
+      switch $ca2 $t
+      drop)
+    (func (export "run") (type $fa)
+      ref.func $a cont.new $ca
+      resume $ca (on $t switch)))"#;
+
+#[test]
+fn continuations_survive_the_split() {
+    let source = transpile(CONT, &options());
+    // `cont_new`, `cont_step` and `cont_next` are also the host's to call: `cont_new` stays a method of
+    // `Instance`, `cont_step` is one through `Api`
+    let main = r#"struct H;
+impl Imports for H { fn import0(&mut self, x: i32) -> i32 { x + 100 } }
+fn main() {
+    let mut m = Instance::new(H);
+    println!("{} {}", m.run(), m.bound());
+    let mut k = m.cont_new(1);
+    for _ in 0..3 {
+        match m.cont_step(k, &[]) {
+            StepResult::Suspend { payload, .. } => {
+                println!("suspend {}", payload[0]);
+                k = m.cont_next(k);
+            }
+            StepResult::Return(v) => println!("return {}", v[0]),
+            StepResult::Switch { .. } => println!("switch"),
+        }
+    }
+}"#;
+    let want = unsplit("split_cont_plain", &source, main);
+    assert_eq!(want, "208 30\nsuspend 101\nsuspend 7\nreturn 100\n");
+    for parts in [1, 3] {
+        let got = run_split(&format!("split_cont_{parts}"), &source, parts, main);
+        assert_eq!(got, want, "{parts} parts");
+    }
+}
+
+#[test]
+fn switching_continuations_survive_the_split() {
+    let opts = options().with_typed_traps(true).with_fuel(true);
+    let source = transpile(SWITCH, &opts);
+    let main =
+        r#"fn main() { let mut m = Instance::new(); m.set_fuel(100); println!("{}", m.run()); }"#;
+    let want = unsplit("split_switch_plain", &source, main);
+    assert_eq!(want, "112\n");
+    assert_eq!(run_split("split_switch", &source, 2, main), want);
+}
+
+/// A step function prints the braces of its loops at column 0, where the function's own closing
+/// brace is.
+const CONT_LOOP: &str = r#"(module
+    (elem declare func $gen)
+    (type $ft (func (result i32)))
+    (type $ct (cont $ft))
+    (tag $yield (param i32))
+    (func $gen (result i32) (local $i i32)
+      (suspend $yield (i32.const 42))
+      (loop $outer
+        (loop $inner
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $inner (i32.rem_u (local.get $i) (i32.const 4))))
+        (br_if $outer (i32.lt_u (local.get $i) (i32.const 12))))
+      local.get $i)
+    (func (export "run") (result i32)
+      (local $k (ref null $ct)) (local $first i32)
+      (local.set $k (cont.new $ct (ref.func $gen)))
+      (block $on_yield (result i32 (ref $ct))
+        (resume $ct (on $yield $on_yield) (local.get $k))
+        unreachable)
+      local.set $k
+      local.set $first
+      (i32.add (local.get $first) (resume $ct (local.get $k)))))"#;
+
+#[test]
+fn a_step_function_with_loops_is_not_cut_at_a_brace_of_its_body() {
+    let source = transpile(CONT_LOOP, &options());
+    let main = r#"fn main() { let mut m = Instance::new(); println!("{}", m.run()); }"#;
+    let want = unsplit("split_cont_loop_plain", &source, main);
+    assert_eq!(want, "54\n");
+    assert_eq!(run_split("split_cont_loop", &source, 2, main), want);
+}
