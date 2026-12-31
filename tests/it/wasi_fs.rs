@@ -1381,6 +1381,55 @@ fn main() {
     });
 }
 
+// path_open with fdflags NONBLOCK: opening a FIFO with no writer returns at once, a read
+// that would block is EAGAIN, and the flag is reported and can be cleared. "f.txt" at 100
+// is the FIFO; a read+write open (rights 66) is its own writer, so a read finds no data.
+#[test]
+fn path_open_nonblock_does_not_block_on_a_fifo() {
+    let wat = fs_module(
+        r#"(import "wasi_snapshot_preview1" "fd_read" (func $rd (param i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $get (param i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_fdstat_set_flags"
+             (func $set (param i32 i32) (result i32)))"#,
+        r#"(data (i32.const 0) "\c8\00\00\00\40\00\00\00")
+           (func $open (param $rights i64) (result i32)
+             (call $po (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5)
+                       (i32.const 0) (local.get $rights) (i64.const 0) (i32.const 4) (i32.const 300)))
+           (func (export "open_reader") (result i32) (call $open (i64.const 2)))
+           (func (export "open_both") (result i32) (call $open (i64.const 66)))
+           (func (export "read") (result i32)
+             (call $rd (i32.load (i32.const 300)) (i32.const 0) (i32.const 1) (i32.const 8)))
+           (func (export "get") (result i32)
+             (call $get (i32.load (i32.const 300)) (i32.const 400)))
+           (func (export "set") (param i32) (result i32)
+             (call $set (i32.load (i32.const 300)) (local.get 0)))"#,
+    );
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func5(), 0, "a read-only open with no writer returns");
+    i.mem_mut()[8] = 0xff;
+    assert_eq!(i.func7(), 0, "and reads as end of file");
+    assert_eq!(i.mem()[8], 0);
+    assert_eq!(i.func6(), 0);
+    assert_eq!(i.func7(), 6, "a read that would block is EAGAIN");
+    assert_eq!(i.func8(), 0);
+    assert_eq!(i.mem()[402], 4, "fdstat reports NONBLOCK");
+    assert_eq!(i.func9(1), 58, "APPEND still cannot be set");
+    assert_eq!(i.func9(0), 0, "NONBLOCK can be cleared");
+    assert_eq!(i.func8(), 0);
+    assert_eq!(i.mem()[402], 0);
+    assert_eq!(i.func9(4), 0, "and set again");
+    assert_eq!(i.func8(), 0);
+    assert_eq!(i.mem()[402], 4);
+    assert_eq!(i.func7(), 6);
+}
+"#;
+    exec_bounded("open_nonblock_fifo", &wat, extra, |d| {
+        seed_fifo(&d.join("f.txt"))
+    });
+}
+
 #[test]
 fn path_readlink_returns_the_target_and_truncates() {
     let wat = fs_module(

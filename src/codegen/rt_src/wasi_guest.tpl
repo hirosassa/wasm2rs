@@ -45,6 +45,8 @@ fn wasi_errno(e: &std::io::Error) -> i32 {
         std::io::ErrorKind::InvalidInput => 28,
         std::io::ErrorKind::BrokenPipe => 64,
         std::io::ErrorKind::Unsupported => 58,
+        // EAGAIN, whose number differs between Linux and macOS
+        std::io::ErrorKind::WouldBlock => 6,
         _ => 29,
     }
 }
