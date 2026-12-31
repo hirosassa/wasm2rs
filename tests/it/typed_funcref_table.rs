@@ -38,11 +38,14 @@ fn table_get_set_and_call_ref_on_a_typed_funcref_table() {
 }
 
 #[test]
-fn a_table_of_gc_struct_references_is_still_rejected() {
-    let wasm = wat::parse_str(r#"(module (type $s (struct)) (table 1 (ref null $s)))"#).unwrap();
+fn a_table_of_continuation_references_is_rejected() {
+    let wasm = wat::parse_str(
+        r#"(module (type $ft (func)) (type $ct (cont $ft)) (table 1 (ref null $ct)))"#,
+    )
+    .unwrap();
     let err = wasm2rs::transpile(&wasm).unwrap_err().to_string();
     assert!(
-        err.contains("table of a non-funcref/externref type"),
+        err.contains("table of an unsupported element type"),
         "{err}"
     );
 }

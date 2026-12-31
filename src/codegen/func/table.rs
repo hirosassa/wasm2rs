@@ -104,10 +104,9 @@ impl<'a> super::FuncGen<'a> {
             .unwrap_or(ValType::FUNCREF)
     }
 
-    /// Whether `table` holds managed `GcRef` entries (an `exnref` table) rather
-    /// than `u32` handles.
+    /// Whether `table` holds managed `GcRef` entries rather than `u32` handles.
     fn is_gc_table(&self, table: u32) -> bool {
-        is_gc_table_element(self.table_element(table))
+        is_gc_table_element(self.table_element(table), self.ctx.type_kinds)
     }
 
     /// The expression storing `value` into an entry of `table`: a managed entry
@@ -152,7 +151,7 @@ impl<'a> super::FuncGen<'a> {
         };
         let src_expr = self.table_range_expr(src_table, &src.code);
         let dest_expr = self.table_range_expr(dst_table, &dest.code);
-        let elem = table_elem_rust(self.table_element(dst_table));
+        let elem = table_elem_rust(self.table_element(dst_table), self.ctx.type_kinds);
         let body = if dst_table == src_table && !gc {
             match self.typed_table_trap() {
                 // `copy_within` panics on its own, so check the two ranges first.
@@ -188,7 +187,7 @@ impl<'a> super::FuncGen<'a> {
         let index = self.pop()?;
         let element = self.table_element(table);
         let (get, _) = table_accessor(table);
-        let clone = if is_gc_table_element(element) {
+        let clone = if is_gc_table_element(element, self.ctx.type_kinds) {
             ".clone()"
         } else {
             ""
@@ -428,8 +427,8 @@ impl<'a> super::FuncGen<'a> {
         };
         let indices = bulk_init_indices(&dest, &src, &len, self.is_table64(table));
         if self.is_gc_table(table) {
-            // A managed table's segment holds only `ref.null` items, so initialising
-            // it writes nulls; the range is still checked against the segment.
+            // A managed table's segment holds only `ref.null` items so far, so
+            // initialising it writes nulls; the range is still checked against the segment.
             let seg_range = self.table_place("seg", "s..s + n", false);
             let dst_range = self.table_place(&format!("self.{get_mut}()"), "d..d + n", true);
             let (n, s, d) = indices;

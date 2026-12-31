@@ -151,6 +151,28 @@ fn a_library_fills_the_shared_table_at_its_table_base() {
     assert_eq!(out, "77");
 }
 
+/// A library's own typed funcref table stays a table of function handles, even when its type
+/// index names a struct type in `main`.
+#[test]
+fn a_librarys_typed_funcref_table_is_not_taken_for_a_gc_table() {
+    // `$ft` is type 1 of the library, as `$s` is of `main`.
+    let lib = r#"(type $pad (func))
+        (type $ft (func (result i32)))
+        (table $own 1 (ref null $ft))
+        (func $g (type $ft) i32.const 55)
+        (elem (table $own) (i32.const 0) (ref null $ft) (ref.func $g))
+        (func (export "own") (result i32) (call_indirect $own (type $ft) (i32.const 0)))"#;
+    let lifts = r#"
+    (func $own (result s32) (canon lift (core func $l0 "own")))
+    (export "own" (func $own))"#;
+    let out = run(
+        "dylink_typed_funcref_table",
+        &component("(type $s (struct))", &[lib], "", lifts),
+        "println!(\"{}\", Exports::own(&mut inst));",
+    );
+    assert_eq!(out, "55");
+}
+
 /// (c) A library's active data segment lands at its `__memory_base`.
 #[test]
 fn a_library_places_its_data_at_its_memory_base() {

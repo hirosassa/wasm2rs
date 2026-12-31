@@ -314,8 +314,8 @@ pub(super) fn import_trait_lines(
             lines.push("    }".to_string());
         }
     }
-    // Imported tables: the host lends each `Vec<u32>` (`Vec<GcRef>` for an
-    // `exnref` table) for get/set/size/grow and for indirect-call dispatch (each
+    // Imported tables: the host lends each `Vec<u32>` (`Vec<GcRef>` for a
+    // managed table) for get/set/size/grow and for indirect-call dispatch (each
     // `u32` entry is a function index). Imports come
     // first in the index space, so they are tables `0..imported_tables`.
     for i in 0..imported_tables {
@@ -326,6 +326,7 @@ pub(super) fn import_trait_lines(
                 .get(i)
                 .copied()
                 .unwrap_or(ValType::FUNCREF),
+            ctx.type_kinds,
         );
         lines.push(format!("    fn {get}(&self) -> &[{elem}];"));
         lines.push(format!("    fn {get_mut}(&mut self) -> &mut Vec<{elem}>;"));

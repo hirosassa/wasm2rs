@@ -91,7 +91,10 @@ pub(super) fn memory_accessor_lines(
 /// The uniform table accessors (`table`/`table_mut`), mirroring the memory ones:
 /// a defined table is a field, an imported one is lent by the host through the
 /// `Imports` trait. Empty when the module declares no table.
-pub(super) fn table_accessor_lines(parts: &ModuleParts<'_>) -> Result<Vec<String>, TranspileError> {
+pub(super) fn table_accessor_lines(
+    parts: &ModuleParts<'_>,
+    ctx: &ModuleCtx<'_>,
+) -> Result<Vec<String>, TranspileError> {
     let mut inner: Vec<String> = Vec::new();
     for (i, t) in parts
         .table
@@ -109,7 +112,7 @@ pub(super) fn table_accessor_lines(parts: &ModuleParts<'_>) -> Result<Vec<String
             (format!("&self.{get}"), format!("&mut self.{get}"))
         };
         inner.push(String::new());
-        let elem = table_elem_rust(t.element);
+        let elem = table_elem_rust(t.element, ctx.type_kinds);
         inner.push(format!("fn {get}(&self) -> &[{elem}] {{ {borrow} }}"));
         inner.push(format!(
             "fn {get_mut}(&mut self) -> &mut Vec<{elem}> {{ {borrow_mut} }}"

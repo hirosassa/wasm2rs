@@ -2721,10 +2721,8 @@ macro_rules! spec_known_gap {
 
 // GC files that execute nothing until the transpiler gaps of #547 are closed.
 spec_known_gap! {
-    spec_i31 => ("i31", "table of a non-funcref/externref type"),
-    spec_ref_test => ("ref_test", "table of a non-funcref/externref type"),
-    spec_ref_cast => ("ref_cast", "table of a non-funcref/externref type"),
-    spec_extern => ("extern", "table of a non-funcref/externref type"),
+    spec_i31 => ("i31", "global initializer: RefI31"),
+    spec_extern => ("extern", "global initializer: ExternConvertAny"),
 }
 
 /// `type-canon` has no assertion: it checks that its recursive types transpile and
@@ -2751,6 +2749,8 @@ spec_test! {
     spec_type_subtyping => "type-subtyping",
     spec_br_on_cast => "br_on_cast",
     spec_br_on_cast_fail => "br_on_cast_fail",
+    spec_ref_cast => "ref_cast",
+    spec_ref_test => "ref_test",
     spec_ref_as_non_null => "ref_as_non_null",
     spec_wide_arithmetic => "wide-arithmetic",
     spec_br_table => "br_table",

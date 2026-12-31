@@ -241,7 +241,7 @@ pub(super) fn render_module_head(
         }
     };
     inner.extend(inline_if_cgu(memory_accessor_lines(parts, ctx)?));
-    inner.extend(inline_if_cgu(table_accessor_lines(parts)?));
+    inner.extend(inline_if_cgu(table_accessor_lines(parts, ctx)?));
     inner.extend(wasi_method_lines(
         parts.imports,
         &layout,
