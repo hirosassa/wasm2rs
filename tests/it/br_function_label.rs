@@ -75,8 +75,7 @@ fn functions_without_such_a_branch_are_unchanged() {
     )
     .unwrap();
     // Without typed traps there is no runtime prelude ahead of the function.
-    let opts = wasm2rs::TranspileOptions::default().with_typed_traps(false);
-    let out = wasm2rs::transpile_with_options(&wasm, &opts).unwrap();
+    let out = common::transpile_untyped(&wasm);
     // Skip the lint-suppression attribute line; compare the function itself.
     let function = out.split_once('\n').unwrap().1.trim();
     assert_eq!(

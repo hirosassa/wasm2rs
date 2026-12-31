@@ -54,18 +54,9 @@ fn transpile(wat: &str, opts: &TranspileOptions) -> String {
     wasm2rs::transpile_with_options(&wasm, opts).expect("transpile ok")
 }
 
-fn run(name: &str, program: &str) {
-    let bin = common::build(name, program);
-    let status = Command::new(&bin).status().expect("run generated binary");
-    assert!(status.success(), "{name}: assertions failed");
-}
-
 #[test]
 fn traps_and_uncaught_exceptions_are_errors_and_other_panics_resume() {
-    run(
-        "catch_helper",
-        &format!("{}\n{MAIN}", transpile(MODULE, &named())),
-    );
+    common::run_raw("catch_helper", &transpile(MODULE, &named()), MAIN);
 }
 
 #[test]
@@ -97,35 +88,27 @@ fn the_helper_works_from_the_root_of_a_split_output() {
 }
 
 #[test]
-fn a_module_that_cannot_trap_still_has_the_helper() {
-    let out = transpile(r#"(module (func (export "f")))"#, &named());
-    run(
-        "catch_helper_no_traps",
-        &format!("{out}\nfn main() {{ wasm2rs_catch(|| f()).unwrap(); }}"),
-    );
-}
-
-#[test]
 fn an_instantiation_trap_is_an_error() {
     let out = transpile(
         r#"(module (memory 1) (data (i32.const 65535) "ab"))"#,
         &named(),
     );
-    run(
+    common::run_raw(
         "catch_helper_instantiate",
-        &format!(
-            "{out}\nfn main() {{ let r = wasm2rs_catch(Instance::new);\n\
-             assert!(matches!(r, Err(Wasm2RsError::Trap(Wasm2RsTrap::OutOfBoundsMemoryAccess)))); }}"
-        ),
+        &out,
+        "fn main() { let r = wasm2rs_catch(Instance::new);\n\
+         assert!(matches!(r, Err(Wasm2RsError::Trap(Wasm2RsTrap::OutOfBoundsMemoryAccess)))); }",
     );
 }
 
 #[test]
 fn an_export_named_like_the_helper_is_renamed() {
+    // The module cannot trap either: the helper is there all the same.
     let out = transpile(r#"(module (func (export "wasm2rs_catch")))"#, &named());
-    run(
+    common::run_raw(
         "catch_helper_export_clash",
-        &format!("{out}\nfn main() {{ wasm2rs_catch(|| wasm2rs_catch_()).unwrap(); }}"),
+        &out,
+        "fn main() { wasm2rs_catch(|| wasm2rs_catch_()).unwrap(); }",
     );
 }
 

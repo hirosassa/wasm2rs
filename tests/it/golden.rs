@@ -1,6 +1,8 @@
 //! Golden tests: the generated Rust must match the expected text exactly.
 
-use wasm2rs::{TranspileError, TranspileOptions, transpile, transpile_with_options};
+use wasm2rs::transpile;
+
+use crate::common::transpile_untyped;
 
 fn wat_to_wasm(wat: &str) -> Vec<u8> {
     wat::parse_str(wat).expect("valid wat")
@@ -10,12 +12,6 @@ fn wat_to_wasm(wat: &str) -> Vec<u8> {
 /// literal because the tests below splice it into `format!` strings by name; the
 /// exact-match assertions fail if it drifts from the generator.
 const ATTR: &str = "#[allow(dead_code, unused_variables, unused_assignments, unused_mut, unused_parens, unconditional_recursion, unconditional_panic)]\n";
-
-/// Leaves out the typed-trap prelude (`Wasm2RsTrap`, `wasm2rs_catch`) that the default
-/// options put in every output, so an exact match covers only the module's own items.
-fn transpile_bare(wasm: &[u8]) -> Result<String, TranspileError> {
-    transpile_with_options(wasm, &TranspileOptions::default().with_typed_traps(false))
-}
 
 #[test]
 fn i32_add_becomes_wrapping_add() {
@@ -29,7 +25,7 @@ fn i32_add_becomes_wrapping_add() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(
         rust.trim(),
@@ -49,7 +45,7 @@ fn i32_const_and_mul() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(
         rust.trim(),
@@ -69,7 +65,7 @@ fn bitwise_and_is_parenthesized_infix() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(
         rust.trim(),
@@ -90,7 +86,7 @@ fn multiple_functions_get_sequential_names() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(
         rust.trim(),
@@ -113,7 +109,7 @@ fn i32_min_const_uses_valid_literal() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(
         rust.trim(),
@@ -213,7 +209,7 @@ fn unreachable_body_transpiles_to_a_trap() {
         "#,
     );
 
-    let rust = crate::common::transpile_untyped(&wasm);
+    let rust = transpile_untyped(&wasm);
     assert!(rust.contains("panic!(\"unreachable\")"), "{rust}");
 }
 
@@ -227,7 +223,7 @@ fn i32_eq_uses_i32_from() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(
         rust.trim(),
@@ -245,7 +241,7 @@ fn i32_lt_u_casts_operands_to_u32() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(
         rust.trim(),
@@ -266,7 +262,7 @@ fn declared_local_is_initialized_and_assigned() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(
         rust.trim(),
@@ -286,7 +282,7 @@ fn module_with_global_emits_instance_struct() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     let expected = "\
 #[allow(dead_code)]
@@ -320,7 +316,7 @@ fn direct_call_materialises_result_into_temp() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(
         rust.trim(),
@@ -389,7 +385,7 @@ fn call_indirect_dispatches_through_table_match() {
         "#,
     );
 
-    let rust = crate::common::transpile_untyped(&wasm);
+    let rust = transpile_untyped(&wasm);
 
     // The table is a `Vec<u32>` of function indices seeded from the element
     // segment; dispatch reads the entry through the `table()` accessor into a
@@ -416,7 +412,7 @@ fn function_without_result_has_no_return_type() {
         "#,
     );
 
-    let rust = transpile_bare(&wasm).expect("transpile ok");
+    let rust = transpile_untyped(&wasm);
 
     assert_eq!(rust.trim(), format!("{ATTR}pub fn func0(l0: i32) {{\n}}"));
 }

@@ -4,7 +4,7 @@ use super::exports::entry_point_lines;
 use super::imports::host_generics;
 use super::render_module;
 use crate::TranspileError;
-use crate::codegen::runtime::{defines_trap_type, render_rt_helpers};
+use crate::codegen::runtime::render_rt_helpers;
 use crate::codegen::{ALLOW, DataFiles, Helper, ModuleCtx, ModuleParts};
 use std::collections::HashSet;
 
@@ -164,7 +164,7 @@ pub(in crate::codegen) fn render_lib_root(
             &[],
             deps.helpers,
             deps.dispatch_sigs,
-            defines_trap_type(deps.rt, ctx.typed_traps),
+            ctx.typed_traps,
             side,
         )?;
         out.push('\n');

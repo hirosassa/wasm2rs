@@ -140,9 +140,10 @@ const RT_ORDER: [Rt; 55] = [
 /// defines the wasm exception type.
 pub(super) fn render_rt_helpers(used: &HashSet<Rt>, typed: bool, uses_eh: bool) -> String {
     let mut used = Cow::Borrowed(used);
-    let variants = typed_trap_variants(&used, typed);
+    let mut variants = Vec::new();
     if typed {
         used = Cow::Owned(with_trap_deps(&used));
+        variants = typed_trap_variants(&used);
         // `wasm2rs_catch` names the type even when nothing raises it.
         used.to_mut().insert(Rt::TrapType);
     }
@@ -204,12 +205,6 @@ pub(super) fn profile_lines(n_defined: usize, first_index: usize, names: &[Strin
     )
 }
 
-/// Whether the typed output defines `Wasm2RsTrap` for these helpers, i.e. whether
-/// generated code outside the helpers may name the type.
-pub(super) fn defines_trap_type(used: &HashSet<Rt>, typed: bool) -> bool {
-    !typed_trap_variants(used, typed).is_empty()
-}
-
 /// `used` plus the cold trap functions the used helpers call (typed traps only),
 /// so a helper only has to name itself.
 fn with_trap_deps(used: &HashSet<Rt>) -> HashSet<Rt> {
@@ -228,12 +223,9 @@ fn with_trap_deps(used: &HashSet<Rt>) -> HashSet<Rt> {
     all
 }
 
-/// The `Wasm2RsTrap` variants the used helpers raise; empty when untyped.
-fn typed_trap_variants(used: &HashSet<Rt>, typed: bool) -> Vec<TrapVariant> {
-    if !typed {
-        return Vec::new();
-    }
-    let used = with_trap_deps(used);
+/// The `Wasm2RsTrap` variants the used helpers raise. `used` includes the trap
+/// functions those helpers call ([`with_trap_deps`]).
+fn typed_trap_variants(used: &HashSet<Rt>) -> Vec<TrapVariant> {
     [
         (Rt::TrapUnreachable, TrapVariant::Unreachable),
         (

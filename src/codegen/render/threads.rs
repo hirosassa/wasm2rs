@@ -69,7 +69,7 @@ pub(super) fn pthread_create_js_lines(layout: &Layout, typed_trap_type: bool) ->
 /// over the shared memory, sharing the tid counter, descriptor table and
 /// preopen), runs `run` and, if it unwinds, prints `trap_msg` and exits 134.
 /// `ok_err` is the (success, failure) value the import returns. With
-/// `typed_trap_type` (the output defines `Wasm2RsTrap`) a typed payload, which
+/// `typed_trap_type` (typed traps, so the output defines `Wasm2RsTrap`) a typed payload, which
 /// bypasses the panic hook, has its `Display` printed ahead of `trap_msg`.
 fn spawn_thread_lines(
     layout: &Layout,

@@ -70,7 +70,7 @@ unchanged, `--no-typed-traps` output has no helper, and with a split output or
 `--split-crates` it is defined next to `Wasm2RsTrap` (the root file, or the core
 crate).
 
-What it cannot do:
+What the helper does not do for you:
 
 - **Drop an `Instance` after a failed call.** The guest's state is not rolled back:
   globals (the shadow stack pointer among them) and memory stay as the trap left
@@ -78,6 +78,8 @@ What it cannot do:
 - **Pass `--call-depth-limit=N`** (`TranspileOptions::call_depth_limit`) if the guest
   is not trusted or may recurse deeply. Without it a stack overflow aborts the
   process, which nothing can catch. It stays opt-in.
+- **Do not pass `--unsafe-memory`** (`TranspileOptions::unsafe_memory`) for such a
+  guest: an out-of-bounds memory access is then undefined behavior, not an `Err`.
 - `proc_exit` ends the process (#602), and so does a trap on a `wasi-threads` child
   thread (#603).
 - A trap during a continuation `resume` leaks its slot in a module built without
