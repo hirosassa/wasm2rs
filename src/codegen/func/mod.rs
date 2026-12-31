@@ -14,7 +14,7 @@ mod calls;
 mod classify;
 mod cont;
 mod control;
-mod gc;
+pub(crate) mod gc;
 mod memvals;
 mod numeric;
 mod simd;

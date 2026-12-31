@@ -2708,6 +2708,10 @@ threads_spec_test! {
 }
 
 /// Files whose module the transpiler rejects today (see `assert_known_gap`).
+#[allow(
+    unused_macros,
+    reason = "no known gaps at the moment; kept to pin the next one"
+)]
 macro_rules! spec_known_gap {
     ($($name:ident => ($file:literal, $reason:literal)),+ $(,)?) => {$(
         #[test]
@@ -2717,12 +2721,6 @@ macro_rules! spec_known_gap {
             });
         }
     )+};
-}
-
-// GC files that execute nothing until the transpiler gaps of #547 are closed.
-spec_known_gap! {
-    spec_i31 => ("i31", "global initializer: RefI31"),
-    spec_extern => ("extern", "global initializer: ExternConvertAny"),
 }
 
 /// `type-canon` has no assertion: it checks that its recursive types transpile and
@@ -2750,6 +2748,8 @@ spec_test! {
     spec_br_on_cast => "br_on_cast",
     spec_br_on_cast_fail => "br_on_cast_fail",
     spec_ref_cast => "ref_cast",
+    spec_i31 => "i31",
+    spec_extern => "extern",
     spec_ref_test => "ref_test",
     spec_ref_as_non_null => "ref_as_non_null",
     spec_wide_arithmetic => "wide-arithmetic",

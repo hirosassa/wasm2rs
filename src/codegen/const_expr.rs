@@ -1,7 +1,9 @@
 use wasmparser::{ConstExpr, Operator};
 
 use super::{
-    CompositeKind, ImportedGlobalInfo, abstract_is_gc, concrete_is_gc, i32_literal, i64_literal,
+    CompositeKind, GlobalInfo, ImportedGlobalInfo, SlotShape, abstract_is_gc, any_of_extern,
+    concrete_is_gc, extern_of_any, gc_array_default, gc_array_of, gc_obj, i32_literal, i64_literal,
+    is_gc_table_element,
 };
 use crate::TranspileError;
 
@@ -217,13 +219,73 @@ pub(crate) fn const_expr_to_rust(
                         .and_then(|i| i.checked_sub(imported.len()))
                         .and_then(|i| defined.get(i))
                         .filter(|g| !g.mutable)
-                        .map(|g| format!("({})", g.init)),
+                        .map(|g| global_read(g, global_index, type_kinds)),
                 };
                 stack.push(constant.ok_or_else(|| {
                     TranspileError::unsupported(
                         "global.get of a mutable or later global in a constant expression".into(),
                     )
                 })?);
+            }
+            Operator::RefI31 => {
+                let value = pop(&mut stack)?;
+                stack.push(format!("GcRef::I31(({value}) & 0x7FFF_FFFFi32)"));
+            }
+            Operator::StructNew { struct_type_index } => {
+                let fields = struct_shapes(struct_type_index, type_kinds)?;
+                let mut slots = Vec::with_capacity(fields.len());
+                for shape in fields.iter().rev() {
+                    slots.push(shape.wrap(&pop(&mut stack)?)?);
+                }
+                slots.reverse();
+                stack.push(gc_obj(
+                    struct_type_index,
+                    &format!("vec![{}]", slots.join(", ")),
+                ));
+            }
+            Operator::StructNewDefault { struct_type_index } => {
+                let slots = struct_shapes(struct_type_index, type_kinds)?
+                    .iter()
+                    .map(SlotShape::default_slot)
+                    .collect::<Result<Vec<_>, _>>()?;
+                stack.push(gc_obj(
+                    struct_type_index,
+                    &format!("vec![{}]", slots.join(", ")),
+                ));
+            }
+            Operator::ArrayNew { array_type_index } => {
+                let shape = array_shape(array_type_index, type_kinds)?;
+                let size = pop(&mut stack)?;
+                let slot = shape.wrap(&pop(&mut stack)?)?;
+                stack.push(gc_array_of(array_type_index, &slot, &size));
+            }
+            Operator::ArrayNewDefault { array_type_index } => {
+                let default = array_shape(array_type_index, type_kinds)?.default_slot()?;
+                let size = pop(&mut stack)?;
+                stack.push(gc_array_default(array_type_index, default, &size));
+            }
+            Operator::ArrayNewFixed {
+                array_type_index,
+                array_size,
+            } => {
+                let shape = array_shape(array_type_index, type_kinds)?;
+                let mut slots = Vec::new();
+                for _ in 0..array_size {
+                    slots.push(shape.wrap(&pop(&mut stack)?)?);
+                }
+                slots.reverse();
+                stack.push(gc_obj(
+                    array_type_index,
+                    &format!("vec![{}]", slots.join(", ")),
+                ));
+            }
+            Operator::ExternConvertAny => {
+                let value = pop(&mut stack)?;
+                stack.push(extern_of_any(&value, "extern_box"));
+            }
+            Operator::AnyConvertExtern => {
+                let value = pop(&mut stack)?;
+                stack.push(any_of_extern(&value, "extern_box"));
             }
             Operator::End => {}
             other => {
@@ -234,6 +296,56 @@ pub(crate) fn const_expr_to_rust(
         }
     }
     single_result(stack, "global initializer")
+}
+
+/// Whether `expr` converts between `extern` and `any`.
+pub(crate) fn bridges_extern(expr: &ConstExpr<'_>) -> Result<bool, TranspileError> {
+    for op in expr.get_operators_reader() {
+        if matches!(op?, Operator::ExternConvertAny | Operator::AnyConvertExtern) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What `global.get` of the earlier defined global `g` spells: the local the
+/// constructor bound it to (see [`GlobalInfo::is_bound`]), or its initializer.
+fn global_read(g: &GlobalInfo, index: u32, type_kinds: &[CompositeKind]) -> String {
+    if !g.is_bound(type_kinds) {
+        format!("({})", g.init)
+    } else if is_gc_table_element(g.ty, type_kinds) {
+        format!("__g{index}.clone()")
+    } else {
+        format!("__g{index}")
+    }
+}
+
+fn pop(stack: &mut Vec<String>) -> Result<String, TranspileError> {
+    stack.pop().ok_or(TranspileError::StackUnderflow)
+}
+
+fn struct_shapes(
+    index: u32,
+    type_kinds: &[CompositeKind],
+) -> Result<Vec<SlotShape>, TranspileError> {
+    match usize::try_from(index).ok().and_then(|i| type_kinds.get(i)) {
+        Some(CompositeKind::Struct(fields)) => fields
+            .iter()
+            .map(|f| SlotShape::of(f.storage, type_kinds))
+            .collect(),
+        _ => Err(TranspileError::unsupported(format!(
+            "type {index} is not a struct"
+        ))),
+    }
+}
+
+fn array_shape(index: u32, type_kinds: &[CompositeKind]) -> Result<SlotShape, TranspileError> {
+    match usize::try_from(index).ok().and_then(|i| type_kinds.get(i)) {
+        Some(CompositeKind::Array(element)) => SlotShape::of(element.storage, type_kinds),
+        _ => Err(TranspileError::unsupported(format!(
+            "type {index} is not an array"
+        ))),
+    }
 }
 
 /// Combine the top two operands with the wrapping method `method`.
@@ -250,8 +362,6 @@ mod tests {
     use wasmparser::{BinaryReader, ValType};
 
     use super::*;
-    use crate::codegen::GlobalInfo;
-
     // Constant expressions are built from raw bytes, bypassing validation, so the
     // evaluator's own defences (type mismatch, underflow, leftovers) are reachable.
     const I32_NEG1: [u8; 2] = [0x41, 0x7f];
@@ -435,11 +545,13 @@ mod tests {
         ];
         let defined = [
             GlobalInfo {
+                bridges_extern: false,
                 ty: ValType::I32,
                 mutable: false,
                 init: "5i32".into(),
             },
             GlobalInfo {
+                bridges_extern: false,
                 ty: ValType::I32,
                 mutable: true,
                 init: "6i32".into(),

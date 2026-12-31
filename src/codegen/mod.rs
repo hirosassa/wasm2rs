@@ -51,12 +51,15 @@ use self::runtime::{render_rt_helpers, rt_name};
 use self::simd_rt::render_simd_helpers;
 
 pub(crate) use self::const_expr::{
-    ConstInt, IntGlobals, const_expr_to_rust, const_expr_u32, const_expr_u64, const_expr_u64_for,
-    const_int_value,
+    ConstInt, IntGlobals, bridges_extern, const_expr_to_rust, const_expr_u32, const_expr_u64,
+    const_expr_u64_for, const_int_value,
 };
 pub(crate) use self::export_names::{
     assign as assign_export_names, assign_import_names, func_names_moves_export, host_api_names,
     interface_ident, plain_ident,
+};
+pub(crate) use self::func::gc::{
+    SlotShape, any_of_extern, extern_of_any, gc_array_default, gc_array_of, gc_obj,
 };
 pub(crate) use self::info::{
     CompositeKind, DataSegment, ElemSegment, ExportInfo, FieldInfo, FuncInput, GlobalExportInfo,

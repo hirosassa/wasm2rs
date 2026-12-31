@@ -15,6 +15,9 @@ pub(crate) struct GlobalInfo {
     pub mutable: bool,
     /// The Rust expression that produces the global's initial value.
     pub init: String,
+    /// The initializer converts between `extern` and `any`, so it uses the
+    /// instance's `extern_box`.
+    pub bridges_extern: bool,
 }
 
 /// Metadata about one of the module's linear memories. The declared maximum
@@ -92,7 +95,7 @@ pub(crate) struct TableInfo {
 }
 
 /// What every initial entry of a table holds when it is not null.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum TableFill {
     /// The function `(table 2 funcref (ref.func $f))` names.
     Func(u32),
@@ -100,6 +103,17 @@ pub(crate) enum TableFill {
     /// (`(table 2 funcref (global.get $imported))`), read from the host when the
     /// instance is built.
     ImportedGlobal(u32),
+    /// The Rust expression a managed table's initializer evaluates to.
+    Expr(String),
+}
+
+impl GlobalInfo {
+    /// Whether the constructor evaluates the initializer once into a `__g{index}`
+    /// local, which later constant expressions read: an allocation or a boxed
+    /// reference spelled twice would be two objects.
+    pub(crate) fn is_bound(&self, kinds: &[CompositeKind]) -> bool {
+        self.bridges_extern || is_gc_table_element(self.ty, kinds)
+    }
 }
 
 /// Where an active segment lands. Usually a constant, spelled into the generated

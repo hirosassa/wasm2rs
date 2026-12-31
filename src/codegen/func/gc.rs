@@ -14,7 +14,7 @@ use super::super::{CompositeKind, FieldInfo, Rt, Val, is_bottom_u32_heap, is_exn
 use crate::TranspileError;
 
 /// Which slot variant backs a storage type, and how to wrap/unwrap it.
-enum SlotShape {
+pub(crate) enum SlotShape {
     /// A packed field (`i8`/`i16`): stored masked in a `GcSlot::I32`. Carries the
     /// low-bit mask and the extension shift amount for signed reads.
     Packed { mask: u32, shift: u32 },
@@ -26,7 +26,10 @@ enum SlotShape {
 }
 
 impl SlotShape {
-    fn of(storage: StorageType, kinds: &[CompositeKind]) -> Result<Self, TranspileError> {
+    pub(crate) fn of(
+        storage: StorageType,
+        kinds: &[CompositeKind],
+    ) -> Result<Self, TranspileError> {
         Ok(match storage {
             StorageType::I8 => SlotShape::Packed {
                 mask: 0xFF,
@@ -63,7 +66,7 @@ impl SlotShape {
     /// local place (`l{i}`) that is read again after this store, and moving it
     /// into the slot would leave that later read use-after-move. Scalars and
     /// `u32` `Func` handles are `Copy`, so they store as-is.
-    fn wrap(&self, value: &str) -> Result<String, TranspileError> {
+    pub(crate) fn wrap(&self, value: &str) -> Result<String, TranspileError> {
         Ok(match self {
             SlotShape::Packed { mask, .. } => format!("GcSlot::I32(({value}) & {mask:#X})"),
             SlotShape::Func(_) => format!("GcSlot::Func({value})"),
@@ -170,7 +173,7 @@ impl SlotShape {
     /// zero of a numeric (packed fields default to `GcSlot::I32(0)`), the null
     /// (`u32::MAX`) funcref/externref for a `Func` slot, and the managed null
     /// handle for a GC reference.
-    fn default_slot(&self) -> Result<&'static str, TranspileError> {
+    pub(crate) fn default_slot(&self) -> Result<&'static str, TranspileError> {
         Ok(match self {
             SlotShape::Packed { .. } => "GcSlot::I32(0)",
             SlotShape::Func(_) => "GcSlot::Func(u32::MAX)",
@@ -262,11 +265,7 @@ impl super::FuncGen<'_> {
             let v = self.pop()?;
             slots[i] = shape.wrap(&v.code)?;
         }
-        let obj = format!(
-            "GcRef::Obj {{ ty: {type_index}u32, \
-             slots: std::rc::Rc::new(std::cell::RefCell::new(vec![{}])) }}",
-            slots.join(", ")
-        );
+        let obj = gc_obj(type_index, &format!("vec![{}]", slots.join(", ")));
         // An allocation is not re-evaluatable, so bind it to a stable temp.
         self.materialize(obj, Self::concrete_ref_ty(type_index)?)
     }
@@ -317,12 +316,7 @@ impl super::FuncGen<'_> {
         let size = self.pop()?;
         let init = self.pop()?;
         let slot = shape.wrap(&init.code)?;
-        let code = format!(
-            "{{ let __v = {slot}; let __n = ({}) as u32 as usize; \
-             GcRef::Obj {{ ty: {type_index}u32, \
-             slots: std::rc::Rc::new(std::cell::RefCell::new(vec![__v; __n])) }} }}",
-            size.code
-        );
+        let code = gc_array_of(type_index, &slot, &size.code);
         self.materialize(code, Self::concrete_ref_ty(type_index)?)
     }
 
@@ -390,11 +384,7 @@ impl super::FuncGen<'_> {
             .iter()
             .map(|f| SlotShape::of(f.storage, self.ctx.type_kinds).and_then(|s| s.default_slot()))
             .collect::<Result<Vec<_>, _>>()?;
-        let obj = format!(
-            "GcRef::Obj {{ ty: {type_index}u32, \
-             slots: std::rc::Rc::new(std::cell::RefCell::new(vec![{}])) }}",
-            defaults.join(", ")
-        );
+        let obj = gc_obj(type_index, &format!("vec![{}]", defaults.join(", ")));
         // An allocation is not re-evaluatable, so bind it to a stable temp.
         self.materialize(obj, Self::concrete_ref_ty(type_index)?)
     }
@@ -404,12 +394,7 @@ impl super::FuncGen<'_> {
     pub(super) fn array_new_default(&mut self, type_index: u32) -> Result<(), TranspileError> {
         let default = self.array_element_shape(type_index)?.default_slot()?;
         let size = self.pop()?;
-        let code = format!(
-            "{{ let __n = ({}) as u32 as usize; \
-             GcRef::Obj {{ ty: {type_index}u32, \
-             slots: std::rc::Rc::new(std::cell::RefCell::new(vec![{default}; __n])) }} }}",
-            size.code
-        );
+        let code = gc_array_default(type_index, default, &size.code);
         self.materialize(code, Self::concrete_ref_ty(type_index)?)
     }
 
@@ -429,11 +414,7 @@ impl super::FuncGen<'_> {
             let v = self.pop()?;
             slots[i] = shape.wrap(&v.code)?;
         }
-        let obj = format!(
-            "GcRef::Obj {{ ty: {type_index}u32, \
-             slots: std::rc::Rc::new(std::cell::RefCell::new(vec![{}])) }}",
-            slots.join(", ")
-        );
+        let obj = gc_obj(type_index, &format!("vec![{}]", slots.join(", ")));
         self.materialize(obj, Self::concrete_ref_ty(type_index)?)
     }
 
@@ -963,15 +944,7 @@ impl super::FuncGen<'_> {
     /// so `any.convert_extern` can recover the same handle.
     pub(super) fn extern_convert_any(&mut self) -> Result<(), TranspileError> {
         let a = self.pop()?;
-        // Borrow (not move) the operand: it may be a local reused afterwards.
-        // The assert keeps a tagged index below the null externref.
-        let code = format!(
-            "{{ match &({}) {{ GcRef::Null => u32::MAX, GcRef::Host(__h) => *__h, \
-             __x => {{ let __i = self.extern_box.len() as u32; \
-             assert!(__i < !{EXTERN_BOX_TAG:#x}u32, \"too many externref conversions\"); \
-             self.extern_box.push(__x.clone()); {EXTERN_BOX_TAG:#x}u32 | __i }} }} }}",
-            a.code
-        );
+        let code = extern_of_any(&a.code, "self.extern_box");
         self.materialize(code, ValType::EXTERNREF)
     }
 
@@ -990,13 +963,7 @@ impl super::FuncGen<'_> {
             },
         )
         .ok_or_else(|| TranspileError::unsupported("cannot form anyref type".into()))?;
-        let code = format!(
-            "{{ let __e = ({}); if __e == u32::MAX {{ GcRef::Null }} \
-             else {{ match __e.checked_sub({EXTERN_BOX_TAG:#x}u32)\
-             .and_then(|__i| self.extern_box.get(__i as usize)) {{ \
-             Some(__x) => __x.clone(), None => GcRef::Host(__e) }} }} }}",
-            e.code
-        );
+        let code = any_of_extern(&e.code, "self.extern_box");
         self.materialize(code, ValType::Ref(rt))
     }
 
@@ -1094,6 +1061,49 @@ impl super::FuncGen<'_> {
         self.pop()?;
         Ok(())
     }
+}
+
+/// The allocation of a struct or array of type `type_index` holding `slots`, a
+/// `Vec<GcSlot>` expression.
+pub(crate) fn gc_obj(type_index: u32, slots: &str) -> String {
+    format!(
+        "GcRef::Obj {{ ty: {type_index}u32, \
+         slots: std::rc::Rc::new(std::cell::RefCell::new({slots})) }}"
+    )
+}
+
+/// `array.new`: `size` copies of the `GcSlot` expression `slot`.
+pub(crate) fn gc_array_of(type_index: u32, slot: &str, size: &str) -> String {
+    let obj = gc_obj(type_index, "vec![__v; __n]");
+    format!("{{ let __v = {slot}; let __n = ({size}) as u32 as usize; {obj} }}")
+}
+
+/// `array.new_default`: `size` copies of the default slot.
+pub(crate) fn gc_array_default(type_index: u32, default: &str, size: &str) -> String {
+    let obj = gc_obj(type_index, &format!("vec![{default}; __n]"));
+    format!("{{ let __n = ({size}) as u32 as usize; {obj} }}")
+}
+
+/// `extern.convert_any` of `value`, boxing into the vector `extern_box`.
+pub(crate) fn extern_of_any(value: &str, extern_box: &str) -> String {
+    // Borrow (not move) the operand: it may be a local reused afterwards.
+    // The assert keeps a tagged index below the null externref.
+    format!(
+        "{{ match &({value}) {{ GcRef::Null => u32::MAX, GcRef::Host(__h) => *__h, \
+         __x => {{ let __i = {extern_box}.len() as u32; \
+         assert!(__i < !{EXTERN_BOX_TAG:#x}u32, \"too many externref conversions\"); \
+         {extern_box}.push(__x.clone()); {EXTERN_BOX_TAG:#x}u32 | __i }} }} }}"
+    )
+}
+
+/// `any.convert_extern` of `value`, reading the vector `extern_box`.
+pub(crate) fn any_of_extern(value: &str, extern_box: &str) -> String {
+    format!(
+        "{{ let __e = ({value}); if __e == u32::MAX {{ GcRef::Null }} \
+         else {{ match __e.checked_sub({EXTERN_BOX_TAG:#x}u32)\
+         .and_then(|__i| {extern_box}.get(__i as usize)) {{ \
+         Some(__x) => __x.clone(), None => GcRef::Host(__e) }} }} }}"
+    )
 }
 
 /// Marks an `externref` that indexes `extern_box`, apart from the host's handles.

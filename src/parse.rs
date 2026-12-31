@@ -752,6 +752,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                 ty: global.ty.content_type,
                 mutable: global.ty.mutable,
                 init,
+                bridges_extern: codegen::bridges_extern(&global.init_expr)?,
             });
         }
         Ok(())
@@ -806,6 +807,32 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
     /// is seeded at instantiation, like a `ref.func` in a global.
     fn resolve_table_inits(&mut self) -> Result<(), TranspileError> {
         for (slot, expr) in &self.pending_table_inits {
+            let table = match slot {
+                None => self.table.as_mut(),
+                Some(i) => self.extra_tables.get_mut(*i),
+            };
+            if let Some(table) = table
+                && codegen::is_gc_table_element(table.element, &self.types.kinds)
+            {
+                if codegen::bridges_extern(expr)? {
+                    return Err(TranspileError::unsupported(
+                        "table initializer that converts between extern and any".into(),
+                    ));
+                }
+                for op in expr.get_operators_reader() {
+                    if let wasmparser::Operator::RefFunc { function_index } = op? {
+                        self.global_funcs.push(function_index);
+                    }
+                }
+                let init = codegen::const_expr_to_rust(
+                    expr,
+                    &self.types.kinds,
+                    &self.imported_globals,
+                    &self.globals,
+                )?;
+                table.init = Some(codegen::TableFill::Expr(init));
+                continue;
+            }
             let init = eval_ref_const(
                 expr,
                 "table initializer",

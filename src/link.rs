@@ -1048,6 +1048,7 @@ fn merge_globals(
                 ty: info.ty,
                 mutable: info.mutable,
                 init,
+                bridges_extern: info.bridges_extern,
             });
         }
     }
@@ -1093,6 +1094,11 @@ fn merge_tables(
         {
             let init = match t.init {
                 None => None,
+                Some(codegen::TableFill::Expr(_)) => {
+                    return Err(unsupported(format!(
+                        "GC table initializer of linked module {m}"
+                    )));
+                }
                 Some(codegen::TableFill::Func(f)) => {
                     Some(codegen::TableFill::Func(layout.func(*m, f)?))
                 }

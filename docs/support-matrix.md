@@ -29,7 +29,7 @@ Issue numbers are open issues unless stated otherwise. Unsupported input is refu
 | Exception handling, legacy (`try`, `catch`, `delegate`, `rethrow`) | supported | no testsuite file (`tests/it/exceptions.rs`) | Same payload limits. |
 | Tail calls | supported | vendored (`return_call`, `return_call_indirect`, `return_call_ref`) | Not across a continuation. |
 | Function references | supported | vendored (`call_ref`, `return_call_ref`, `br_on_null`, `br_on_non_null`, `ref_as_non_null`) | |
-| GC | partial | vendored: `i31`, `ref_test`, `ref_cast`, `extern`, `br_on_cast*`, `struct`, `array*`, `ref_eq`, `type-*`; each file replays only the modules the transpiler can build, so `i31` and `extern` execute nothing yet | Global, table and element initializers `ref.i31`/`struct.new*`/`array.new*` (or `extern.convert_any`), and element items other than `ref.func`/`ref.null`/`global.get` are rejected (#547; the spec files that depend on them are tracked in #538). Also rejected: a type with several supertypes, `array.new_data`/`init_data` with a reference element type, `array.new_elem`/`init_elem` on a non-funcref array. |
+| GC | partial | vendored: `i31`, `ref_test`, `ref_cast`, `extern`, `br_on_cast*`, `struct`, `array*`, `ref_eq`, `type-*`; each file replays only the modules the transpiler can build | Element items other than `ref.func`/`ref.null`/`global.get` are rejected (#547; the spec files that depend on them are tracked in #538). Also rejected: a type with several supertypes, `array.new_data`/`init_data` with a reference element type, `array.new_elem`/`init_elem` on a non-funcref array. |
 | Stack switching (`cont.new`, `resume`, `suspend`, `switch`) | partial | `switch` vendored; `tag` deliberately not (the proposal allows tag results) | Values are `i32`/`i64`/`f32`/`f64` only; no suspension across `call_indirect`/`call_ref`; `try`/`try_table`/nested `resume` inside a continuation body are rejected. |
 | Wide arithmetic | supported | vendored (`wide-arithmetic`, 107 assertions) | Rejected in a module linked by `--component` (see section 2). |
 
@@ -72,7 +72,7 @@ Authoritative text: `wasm2rs --help` and [cli-reference.md](cli-reference.md).
 
 | Item | Where it is refused | Issue |
 |---|---|---|
-| GC global and table initializers, GC element items | parse / const-expr | #547 |
+| GC element items | parse / const-expr | #547 |
 | Spec harness: cross-module tables and exception tags are replayed only by linking the modules into one instance; the rest of #556 (imported-memory limits, instances that must stay separate) is open | tests | #556 |
 | Linked lifts with several `realloc` functions | `--component` | #314 |
 | WASI 0.2.x `@unstable` items in `Host` | `wasm2rs-wasi` | #342 |
