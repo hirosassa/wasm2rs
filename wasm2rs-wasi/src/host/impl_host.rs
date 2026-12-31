@@ -1171,13 +1171,19 @@ impl Host for WasiHost {
             return Err(Fs::BadDescriptor.into());
         }
         let times = requested_times(data_access_timestamp, data_modification_timestamp)?;
-        // a directory is reopened with the access to set times; a file already has it
+        // a directory is set by name, as reopening it needs read permission; a file
+        // already has the access
+        #[cfg(unix)]
+        if let Some(dir) = &d.dir {
+            return Ok(set_entry_times(dir, Path::new("."), times).map_err(sandbox_error)?);
+        }
+        #[cfg(not(unix))]
         if let Some(dir) = &d.dir {
             let file = open_for_set_times(dir, Path::new("."), FollowSymlinks::Yes)
                 .map_err(sandbox_error)?;
-            return Ok(file.set_times(times.into()).map_err(io_error_code)?);
+            return Ok(set_file_times(&file, times).map_err(io_error_code)?);
         }
-        Ok(self.with_descriptor_file(self_.0, |file| file.set_times(times.into()))?)
+        Ok(self.with_descriptor_file(self_.0, |file| set_file_times(file, times))?)
     }
 
     /// `set-times` for the entry a path names. With `symlink-follow` a symlink is followed

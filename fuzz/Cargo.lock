@@ -290,7 +290,9 @@ version = "0.2.2"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
+ "fs-set-times",
  "getrandom",
+ "rustix",
  "winapi-util",
 ]
 
