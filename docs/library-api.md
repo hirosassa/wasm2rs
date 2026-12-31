@@ -87,9 +87,9 @@ What the helper does not do for you:
 ## Continuation handles
 
 A continuation reference is a handle into a table on the `Instance`: 20 bits of slot
-index and 11 bits of generation. `resume`, `resume_throw`, `cont.bind` and every suspend
-or switch consume a handle, and using a consumed one traps (`ConsumedContinuation`), with two
-limits:
+index and 11 bits of generation. `resume`, `resume_throw`, `cont.bind` and every
+suspend or switch consume a handle, and using a consumed one traps
+(`ConsumedContinuation`), with two limits:
 
 - **A continuation's own old handle can match again.** The generation of a live
   continuation cycles, so that a long-running generator never runs out. A stale handle

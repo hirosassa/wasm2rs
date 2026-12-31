@@ -460,8 +460,8 @@ fn a_returned_handle_still_traps_when_its_slot_comes_round() {
     );
 }
 
-/// `$f` adds its two parameters; `$ct1` and `$ct0` are what is left after `cont.bind`
-/// supplied one or both of them.
+/// `$f` adds its two parameters; `$ct1` is what is left after `cont.bind` supplied the
+/// first of them.
 const BIND_PRELUDE: &str = r#"
     (elem declare func $f)
     (type $ft (func (param i32 i32) (result i32)))
