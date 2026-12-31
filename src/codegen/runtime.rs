@@ -63,9 +63,12 @@ pub(super) fn rt_name(rt: Rt) -> &'static str {
     }
 }
 
+/// The embedder-facing helper of typed traps (see [`catch_lines`]).
+const CATCH_FN: &str = "wasm2rs_catch";
+
 /// Whether `name` is a runtime helper, for reserving it against export names.
 pub(super) fn is_rt_name(name: &str) -> bool {
-    RT_ORDER.iter().any(|rt| rt_name(*rt) == name)
+    name == CATCH_FN || RT_ORDER.iter().any(|rt| rt_name(*rt) == name)
 }
 
 /// All runtime helpers (free functions and support types), in a deterministic
@@ -132,12 +135,15 @@ const RT_ORDER: [Rt; 55] = [
 /// [`RT_ORDER`], separated by blank lines. Returns an empty string if none.
 ///
 /// With `typed` the helper traps raise a `Wasm2RsTrap` payload, so the type (and
-/// the cold trap functions the truncations call) join the helpers that need them.
-pub(super) fn render_rt_helpers(used: &HashSet<Rt>, typed: bool) -> String {
+/// the cold trap functions the truncations call) join the helpers that need them,
+/// and `wasm2rs_catch` with its error type follows them. `uses_eh` says the module
+/// defines the wasm exception type.
+pub(super) fn render_rt_helpers(used: &HashSet<Rt>, typed: bool, uses_eh: bool) -> String {
     let mut used = Cow::Borrowed(used);
     let variants = typed_trap_variants(&used, typed);
-    if !variants.is_empty() {
+    if typed {
         used = Cow::Owned(with_trap_deps(&used));
+        // `wasm2rs_catch` names the type even when nothing raises it.
         used.to_mut().insert(Rt::TrapType);
     }
     let mut blocks: Vec<String> = Vec::new();
@@ -145,6 +151,9 @@ pub(super) fn render_rt_helpers(used: &HashSet<Rt>, typed: bool) -> String {
         if used.contains(&rt) {
             blocks.push(rt_lines(rt, typed, &variants).join("\n"));
         }
+    }
+    if typed {
+        blocks.push(catch_lines(uses_eh).join("\n"));
     }
     let mut out = blocks.join("\n\n");
     if !out.is_empty() {
@@ -381,6 +390,21 @@ fn trap_type_lines(variants: &[TrapVariant]) -> Vec<String> {
         "pub enum Wasm2RsTrap {".to_string(),
     ];
     lines.extend(variants.iter().map(|v| format!("    {},", v.name())));
+    if variants.is_empty() {
+        lines.extend(
+            [
+                "}",
+                "impl ::std::fmt::Display for Wasm2RsTrap {",
+                "    fn fmt(&self, _: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {",
+                "        match *self {}",
+                "    }",
+                "}",
+                "impl ::std::error::Error for Wasm2RsTrap {}",
+            ]
+            .map(String::from),
+        );
+        return lines;
+    }
     lines.extend(
         [
             "}",
@@ -407,6 +431,75 @@ fn trap_type_lines(variants: &[TrapVariant]) -> Vec<String> {
         .map(String::from),
     );
     lines
+}
+
+/// `wasm2rs_catch` and its error `Wasm2RsError`; the `Exception` variant exists
+/// when the module defines `Wasm2RsException` (`uses_eh`).
+fn catch_lines(uses_eh: bool) -> Vec<String> {
+    let mut lines: Vec<&str> = vec![
+        "/// Why a call under [`wasm2rs_catch`] failed.",
+        "#[allow(dead_code)]",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub enum Wasm2RsError {",
+        "    /// The guest trapped.",
+        "    Trap(Wasm2RsTrap),",
+    ];
+    if uses_eh {
+        lines.extend([
+            "    /// The guest threw an exception that nothing caught; `tag` is its index",
+            "    /// in the module's tag index space.",
+            "    Exception { tag: u32 },",
+        ]);
+    }
+    lines.extend([
+        "}",
+        "impl ::std::fmt::Display for Wasm2RsError {",
+        "    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {",
+        "        match self {",
+        "            Wasm2RsError::Trap(trap) => ::std::fmt::Display::fmt(trap, f),",
+    ]);
+    if uses_eh {
+        lines.extend([
+            "            Wasm2RsError::Exception { tag } => {",
+            "                write!(f, \"uncaught wasm exception (tag {tag})\")",
+            "            }",
+        ]);
+    }
+    lines.extend([
+        "        }",
+        "    }",
+        "}",
+        "impl ::std::error::Error for Wasm2RsError {}",
+        "",
+        "/// Runs `f`, such as `|| Instance::new(host)` or `|| instance.func0()`, and",
+        "/// returns a trap of the guest or an exception it did not catch as `Err`. Any",
+        "/// other panic (of a host function, or a bug) resumes unwinding.",
+        "///",
+        "/// An `Instance` whose call failed is not rolled back: its memory and globals",
+        "/// (the shadow stack pointer among them) stay as the guest left them, so drop",
+        "/// it. `proc_exit`, a trap on a spawned thread and a native stack overflow end",
+        "/// the process instead; nothing is caught under `panic = \"abort\"`.",
+        "#[allow(dead_code)]",
+        "pub fn wasm2rs_catch<R>(f: impl FnOnce() -> R) -> Result<R, Wasm2RsError> {",
+        "    let payload = match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(f)) {",
+        "        Ok(value) => return Ok(value),",
+        "        Err(payload) => payload,",
+        "    };",
+        "    let payload = match payload.downcast::<Wasm2RsTrap>() {",
+        "        Ok(trap) => return Err(Wasm2RsError::Trap(*trap)),",
+        "        Err(other) => other,",
+        "    };",
+    ]);
+    if uses_eh {
+        lines.extend([
+            "    let payload = match payload.downcast::<Wasm2RsException>() {",
+            "        Ok(exception) => return Err(Wasm2RsError::Exception { tag: exception.tag }),",
+            "        Err(other) => other,",
+            "    };",
+        ]);
+    }
+    lines.extend(["    ::std::panic::resume_unwind(payload)", "}"]);
+    lines.into_iter().map(String::from).collect()
 }
 
 /// An out-of-line trap helper: a string `panic!` or, when typed, a `resume_unwind`
@@ -775,7 +868,7 @@ mod tests {
     use super::*;
 
     fn render(rt: Rt) -> String {
-        render_rt_helpers(&HashSet::from([rt]), false)
+        render_rt_helpers(&HashSet::from([rt]), false, false)
     }
 
     #[test]

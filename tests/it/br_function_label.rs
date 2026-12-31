@@ -74,7 +74,9 @@ fn functions_without_such_a_branch_are_unchanged() {
              (block (result i32) (br_if 0 (i32.const 1) (local.get 0)) (drop) (i32.const 2))))"#,
     )
     .unwrap();
-    let out = wasm2rs::transpile(&wasm).unwrap();
+    // Without typed traps there is no runtime prelude ahead of the function.
+    let opts = wasm2rs::TranspileOptions::default().with_typed_traps(false);
+    let out = wasm2rs::transpile_with_options(&wasm, &opts).unwrap();
     // Skip the lint-suppression attribute line; compare the function itself.
     let function = out.split_once('\n').unwrap().1.trim();
     assert_eq!(

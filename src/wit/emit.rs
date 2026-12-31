@@ -106,7 +106,7 @@ pub(super) fn type_name(name: &str) -> String {
     }
     // The std names the generated code uses, and the prelude items a `struct Some(..)` or
     // `trait Default` would shadow in a module that also holds the user's `impl Host`.
-    const RESERVED: [&str; 31] = [
+    const RESERVED: [&str; 32] = [
         "Host",
         // The handle types of `future<T>` and `stream<T>`.
         "WitFuture",
@@ -122,6 +122,7 @@ pub(super) fn type_name(name: &str) -> String {
         "ExternFuncs",
         "Wasm2RsException",
         "Wasm2RsTrap",
+        "Wasm2RsError",
         "Wasm2RsDelegate",
         "String",
         "Vec",

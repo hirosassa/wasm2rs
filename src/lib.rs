@@ -422,6 +422,13 @@ pub struct TranspileOptions {
     /// exception already uses. Downcast the `catch_unwind` payload to `Wasm2RsTrap`
     /// to recognise one; `try`/`catch_all` do not catch it.
     ///
+    /// The source also defines `wasm2rs_catch(f) -> Result<R, Wasm2RsError>`, which
+    /// returns such a trap, or a wasm exception nothing caught, as `Err` and lets
+    /// every other panic unwind. Drop an `Instance` whose call failed (its state is
+    /// not rolled back), and set [`call_depth_limit`](Self::call_depth_limit) for a
+    /// guest that may recurse deeply: a stack overflow aborts and cannot be caught.
+    /// See "Handling traps" in `docs/library-api.md`.
+    ///
     /// Division and the memory/table accesses become explicit checks in place of
     /// Rust's `/` and slice indexing (whose panics carry no typed payload); see
     /// `docs/bounds-check-bench.md` for what that costs. Under [`unsafe_memory`]
