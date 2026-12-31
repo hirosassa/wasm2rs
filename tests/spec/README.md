@@ -8,7 +8,9 @@ replayed as "`transpile` must reject it" (text-format `assert_malformed` is reje
 the wast parser itself and is skipped).
 
 To add a file: copy it here and add one entry to the `spec_test!` list in
-`tests/it/spec_wast.rs`.
+`tests/it/spec_wast.rs`. If the file skips anything, also pin its skip count in `tests/it/spec_wast/skips.rs`: a
+vendored file fails when the count differs from the pin in either direction, so a new skip is caught as a regression
+and a removed one lowers the pin.
 
 The set also covers files from the merged proposals (bulk memory, memory64, multi-memory,
 reference types, the `*64.wast` variants). The harness skips what it cannot replay and

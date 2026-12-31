@@ -20,6 +20,7 @@ use crate::common;
 
 mod link;
 mod linked;
+mod skips;
 use link::{Export, ImportCursor, Links};
 
 /// What a `.wast` run did: how many assertions were executed and which
@@ -2459,8 +2460,9 @@ impl SpecTotals {
     fn summary(&self) -> String {
         let (executed, skipped) = (self.executed(), self.skipped());
         let failed = self.failed.load(Ordering::Relaxed);
-        // Skips count against the first rate; the second is over what actually ran,
-        // and a failed test panics before its report exists, so it is not in either.
+        // Skips count against the first rate; the second is over what actually ran. A test
+        // that panics before its report exists is in neither; one that only misses its
+        // skip pin is in both and in `failed`.
         let rate = |part: usize, whole: usize| {
             if whole == 0 {
                 "n/a".to_string()
@@ -2516,7 +2518,7 @@ impl Drop for FailureGuard {
 }
 
 /// Replay the vendored `tests/spec/<file>.wast` as the generated crate `name`,
-/// requiring at least one executed assertion.
+/// requiring at least one executed assertion and the pinned number of skips.
 fn replay_vendored(name: &str, file: &str) {
     register_spec_totals_printer();
     let _guard = FailureGuard;
@@ -2525,6 +2527,9 @@ fn replay_vendored(name: &str, file: &str) {
     let report = run_wast(name, &src);
     SPEC_TOTALS.record(&report);
     assert!(report.executed > 0, "{file}: nothing was executed");
+    if let Err(why) = skips::check_skips(file, report.skipped.len()) {
+        panic!("{why}");
+    }
 }
 
 /// Replay a vendored `tests/spec/<file>.wast`.
