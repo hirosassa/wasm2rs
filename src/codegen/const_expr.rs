@@ -294,12 +294,12 @@ pub(crate) fn const_expr_to_rust(
             Operator::End => {}
             other => {
                 return Err(TranspileError::unsupported(format!(
-                    "global initializer: {other:?}"
+                    "constant expression: {other:?}"
                 )));
             }
         }
     }
-    single_result(stack, "global initializer")
+    single_result(stack, "constant expression")
 }
 
 /// The functions `expr` takes a reference to.
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn a_global_initializer_rejects_unsupported_operators_and_stray_operands() {
         let msg = unsupported_msg(to_rust(&expr(&[&I32_1, &[DROP]]), &[], &[]).unwrap_err());
-        assert!(msg.starts_with("global initializer"), "{msg}");
+        assert!(msg.starts_with("constant expression"), "{msg}");
         let msg = unsupported_msg(to_rust(&expr(&[&I32_1, &I32_2]), &[], &[]).unwrap_err());
         assert!(msg.contains("leftover operand"), "{msg}");
     }

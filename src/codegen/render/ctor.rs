@@ -418,8 +418,8 @@ impl<'a> CtorPlan<'a> {
         Ok(())
     }
 
-    /// Whether some global initializer boxes into `extern_box`, which then has to
-    /// exist before the struct literal.
+    /// Whether some global initializer or element item boxes into `extern_box`,
+    /// which then has to exist before the struct literal.
     fn binds_extern_box(&self) -> bool {
         self.parts.globals.iter().any(|g| g.bridges_extern)
             || self.parts.elements.iter().any(|e| e.bridges_extern)

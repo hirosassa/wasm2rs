@@ -667,10 +667,8 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                     }
                     indices
                 }
-                // Expression items (the form a typed-funcref table uses) are
-                // supported when each is a plain `ref.func`, `ref.null` or
-                // `global.get`. An imported global's value is the host's, so
-                // only an active segment (written at instantiation) may read one.
+                // Managed references are built by the constructor, so any constant
+                // expression works, in passive segments too.
                 ElementItems::Expressions(ty, reader)
                     if codegen::is_gc_table_element(ValType::Ref(ty), &self.types.kinds) =>
                 {
@@ -694,6 +692,10 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                     gc_items = Some(items);
                     placeholders
                 }
+                // `u32` handle items (the form a typed-funcref table uses) are
+                // supported when each is a plain `ref.func`, `ref.null` or
+                // `global.get`. An imported global's value is the host's, so
+                // only an active segment (written at instantiation) may read one.
                 ElementItems::Expressions(_, reader) => {
                     let mut indices = Vec::new();
                     for (k, expr) in reader.into_iter().enumerate() {

@@ -20,7 +20,8 @@ pub(crate) struct ReachInput<'a> {
     pub(crate) imports: &'a [ImportInfo],
     pub(crate) exports: &'a [ExportInfo],
     pub(crate) elements: &'a [ElemSegment],
-    /// Functions named by `ref.func` in a global initialiser.
+    /// Functions named by `ref.func` in a constant expression (a global or table
+    /// initialiser, or a managed element item).
     pub(crate) global_funcs: &'a [u32],
     pub(crate) start: Option<u32>,
 }
