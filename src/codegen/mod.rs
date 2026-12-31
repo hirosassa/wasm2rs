@@ -55,8 +55,8 @@ pub(crate) use self::const_expr::{
     const_int_value,
 };
 pub(crate) use self::export_names::{
-    assign as assign_export_names, assign_import_names, host_api_names, interface_ident,
-    plain_ident,
+    assign as assign_export_names, assign_import_names, func_names_moves_export, host_api_names,
+    interface_ident, plain_ident,
 };
 pub(crate) use self::info::{
     CompositeKind, DataSegment, ElemSegment, ExportInfo, FieldInfo, FuncInput, GlobalExportInfo,
@@ -272,6 +272,13 @@ pub(crate) const COLD_OPT_ATTRS: [&str; 2] = [
     "#[allow(unexpected_cfgs)]",
     "#[cfg_attr(wasm2rs_cold_opt, optimize(size))]",
 ];
+/// The attribute of a function named under `TranspileOptions::func_names`, whose `__`
+/// `rustc` does not take for snake case.
+pub(crate) const ALLOW_NAME: &str = "#[allow(non_snake_case)]";
+/// [`ALLOW_NAME`] when the function identifier `ident` needs it.
+pub(crate) fn name_lint_attr(ident: &str) -> Option<&'static str> {
+    ident.contains("__").then_some(ALLOW_NAME)
+}
 /// The lint-suppression attribute prefixed to generated functions/impls.
 pub(crate) const ALLOW: &str = "#[allow(dead_code, unused_variables, unused_assignments, unused_mut, unused_parens, unconditional_recursion, unconditional_panic)]";
 /// [`ALLOW`] as the inner attribute at the top of a chunk file.

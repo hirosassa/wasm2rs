@@ -1,3 +1,4 @@
+use super::export_names::named_func_ident;
 use super::*;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -191,16 +192,35 @@ pub(crate) struct ModuleCtx<'a> {
     pub(crate) hot_funcs: Option<HashSet<u32>>,
     /// Whether every defined function records that it ran (`TranspileOptions::profile_funcs`).
     pub(crate) profile_funcs: bool,
+    /// The identifiers `TranspileOptions::func_names` gives the defined functions that have a
+    /// name, by full function index; empty when the option is off.
+    pub(crate) func_idents: HashMap<usize, String>,
 }
 impl ModuleCtx<'_> {
-    /// The attributes of function `index` beyond the lint suppression: [`COLD_OPT_ATTRS`] when
-    /// it is left out of `TranspileOptions::hot_funcs`, none otherwise.
-    pub(crate) fn cold_attrs(&self, index: usize) -> &'static [&'static str] {
+    /// The identifier of the defined function at full index `index`: `func{index}`, followed
+    /// by its name under `TranspileOptions::func_names`. The `_tc` and `_part{k}` variants
+    /// append to it.
+    pub(crate) fn func_ident(&self, index: usize) -> String {
+        self.func_idents
+            .get(&index)
+            .cloned()
+            .unwrap_or_else(|| format!("func{index}"))
+    }
+
+    /// The attributes of function `index` beyond the lint suppression: the lint a name in its
+    /// identifier trips, and [`COLD_OPT_ATTRS`] when it is left out of
+    /// `TranspileOptions::hot_funcs`.
+    pub(crate) fn fn_attrs(&self, index: usize) -> Vec<&'static str> {
+        let mut attrs: Vec<_> = self
+            .func_idents
+            .get(&index)
+            .and_then(|ident| name_lint_attr(ident))
+            .into_iter()
+            .collect();
         if self.is_cold(index) {
-            &COLD_OPT_ATTRS
-        } else {
-            &[]
+            attrs.extend(COLD_OPT_ATTRS);
         }
+        attrs
     }
 
     /// The comment naming function `index` after its `name` section entry, or `None`
@@ -400,13 +420,29 @@ impl ModuleCtx<'_> {
                 }
             };
         }
-        if self.is_method {
-            format!("self.func{fidx}({arg_list})")
-        } else {
-            format!("func{fidx}({arg_list})")
-        }
+        let receiver = if self.is_method { "self." } else { "" };
+        format!("{receiver}{}({arg_list})", self.func_ident(fidx))
     }
 }
+/// The [`ModuleCtx::func_idents`] of the module.
+fn func_idents(parts: &ModuleParts<'_>) -> HashMap<usize, String> {
+    if !parts.opts.func_names {
+        return HashMap::new();
+    }
+    let defined = parts.imports.len()..parts.imports.len().saturating_add(parts.funcs.len());
+    parts
+        .func_names
+        .iter()
+        .filter_map(|(&index, name)| {
+            let slot = usize::try_from(index).ok()?;
+            defined
+                .contains(&slot)
+                .then(|| named_func_ident(index, name))?
+                .map(|ident| (slot, ident))
+        })
+        .collect()
+}
+
 /// The borrowed, raw inputs describing one module, as gathered by the parser.
 ///
 /// Bundling them keeps the module-level entry points (`generate_module_pieces`,
@@ -791,6 +827,7 @@ pub(crate) fn build_ctx<'a>(
             .as_ref()
             .map(|funcs| funcs.iter().copied().collect()),
         profile_funcs: parts.opts.profile_funcs,
+        func_idents: func_idents(parts),
     };
     let mut ctx = ctx;
     if let Some(guest_targets) = &guest_targets {

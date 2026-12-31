@@ -478,7 +478,8 @@ pub struct TranspileOptions {
     /// start function and the entry points the generated code itself calls
     /// (`wasi_thread_start` and the emscripten thread start-up exports).
     /// Everything else is left out, which shortens the generated source and the
-    /// Rust build; surviving functions keep their wasm-index names (`func{N}`).
+    /// Rust build; surviving functions keep their wasm-index names (`func{N}`, followed by
+    /// their name under [`func_names`](TranspileOptions::func_names)).
     ///
     /// `None` (the default) emits every function. `Some(vec![])` keeps no export
     /// as a root. A name that is not an exported function is an error. Reading
@@ -521,9 +522,21 @@ pub struct TranspileOptions {
     /// identifier; a clash with a keyword or a generated member appends `_` (a name
     /// starting with a reserved prefix — `wasi_`, `cont_`, `call_ref_t` — gets
     /// `export_` prepended instead), and a
-    /// duplicate appends `_{function index}`. `func{N}` is kept either way. Off by
+    /// duplicate appends `_{function index}`. The function itself is kept either way (as
+    /// `func{N}`, or as `func{N}__{name}` under [`func_names`](TranspileOptions::func_names),
+    /// which also moves an export of that shape aside with `export_`). Off by
     /// default, so existing output is unchanged.
     pub named_exports: bool,
+
+    /// Put the `name` section names in the identifiers of the defined functions, so that a
+    /// profiler or a backtrace shows them: `func{N}__{name}` instead of `func{N}` (with the
+    /// same `_tc` / `_part{k}` suffixes). `N` stays, so names cannot clash. The name is made a
+    /// snake_case identifier like an export name and cut to 64 bytes; a function without a
+    /// name (or whose name has no ASCII alphanumeric) stays `func{N}`. This renames the
+    /// methods a host may call (`inst.func{N}`): use
+    /// [`named_exports`](TranspileOptions::named_exports) for stable names. Off by default,
+    /// so existing output is unchanged.
+    pub func_names: bool,
 
     /// Name the `Imports` trait methods after the import — `env_log` for
     /// `(import "env" "log" ...)` — instead of its function index (`import0`).
@@ -580,6 +593,7 @@ impl Default for TranspileOptions {
             profile_funcs: false,
             jobs: 0,
             named_exports: false,
+            func_names: false,
             named_imports: false,
             import_memory: false,
             reentrant_imports: false,
@@ -676,6 +690,13 @@ impl TranspileOptions {
     #[must_use]
     pub fn with_jobs(mut self, jobs: usize) -> Self {
         self.jobs = jobs;
+        self
+    }
+
+    /// Set [`TranspileOptions::func_names`].
+    #[must_use]
+    pub fn with_func_names(mut self, func_names: bool) -> Self {
+        self.func_names = func_names;
         self
     }
 

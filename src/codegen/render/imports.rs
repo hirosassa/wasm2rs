@@ -175,7 +175,7 @@ fn dispatch_method_lines(
     };
     for &fidx in targets {
         let expr = if tc && ctx.has_tc_variant(fidx) {
-            format!("self.func{fidx}_tc({arg_list}{sep}__tc)")
+            format!("self.{}_tc({arg_list}{sep}__tc)", ctx.func_ident(fidx))
         } else {
             ctx.call_expr(fidx, &arg_list)
         };

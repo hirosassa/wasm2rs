@@ -782,6 +782,23 @@ fn hot_funcs_flag_marks_the_unlisted_functions_cold() {
     assert_eq!(src.matches("optimize(size)").count(), 2, "{src}");
 }
 
+/// `--func-names` puts the `name` section names in the identifiers.
+#[test]
+fn func_names_flag_renames_the_functions() {
+    let dir = crate::common::scratch_dir("cli_func_names");
+    let input = dir.join("in.wasm");
+    let wasm = wat::parse_str(r#"(module (func $parse (export "p")))"#).expect("valid wat");
+    std::fs::write(&input, wasm).expect("write wasm");
+    let out = Command::new(wasm2rs_bin())
+        .arg("--func-names")
+        .arg(&input)
+        .output()
+        .expect("run wasm2rs");
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("fn func0__parse("));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A line that is neither an index nor a `funcN` name is a usage error naming the line.
 #[test]
 fn hot_funcs_flag_rejects_a_bad_line() {

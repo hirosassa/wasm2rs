@@ -179,13 +179,15 @@ pub(crate) struct Flattener {
 pub(crate) struct SplitPlan {
     /// Cap on match arms per part function (`0` disables the split).
     pub(crate) max_arms: usize,
-    /// The function index `N`, naming `S{N}` / `func{N}_part{k}`.
+    /// The function index `N`, naming `S{N}`.
     pub(crate) func_index: usize,
+    /// The function identifier, naming `{ident}_part{k}`.
+    pub(super) func_ident: String,
     /// Whether the function is a `&mut self` method (its parts take `&mut self`
     /// and the state struct lives at module scope) or a free function.
     pub(crate) is_method: bool,
-    /// Attributes of every part function (see [`ModuleCtx::cold_attrs`]).
-    pub(crate) attrs: &'static [&'static str],
+    /// Attributes of every part function (see [`ModuleCtx::fn_attrs`]).
+    pub(crate) attrs: Vec<&'static str>,
     /// The function parameters as `(local index, Rust type)`; each becomes a
     /// state-struct field `l{index}` the driver initialises from its argument.
     pub(crate) params: Vec<(usize, String)>,
@@ -857,8 +859,8 @@ impl Flattener {
             }
             siblings.extend(plan.attrs.iter().map(|attr| (*attr).to_string()));
             siblings.push(format!(
-                "fn func{}_part{k}({self_param}st: &mut {sname}) -> Option<{ret}> {{",
-                plan.func_index
+                "fn {}_part{k}({self_param}st: &mut {sname}) -> Option<{ret}> {{",
+                plan.func_ident
             ));
             siblings.push(format!("    {loop_head}"));
             siblings.push("        match st.pc {".to_string());
@@ -896,7 +898,7 @@ impl Flattener {
         for k in 0..nparts {
             push_body(
                 2,
-                format!("{k} => {callee}func{}_part{k}(&mut st),", plan.func_index),
+                format!("{k} => {callee}{}_part{k}(&mut st),", plan.func_ident),
             );
         }
         push_body(2, "_ => unreachable!(),".to_string());
