@@ -525,6 +525,16 @@ pub struct TranspileOptions {
     /// default, so existing output is unchanged.
     pub named_exports: bool,
 
+    /// Put the `name` section names in the identifiers of the defined functions, so that a
+    /// profiler or a backtrace shows them: `func{N}__{name}` instead of `func{N}` (with the
+    /// same `_tc` / `_part{k}` suffixes). `N` stays, so names cannot clash. The name is made a
+    /// snake_case identifier like an export name and cut to 64 bytes; a function without a
+    /// name (or whose name has no ASCII alphanumeric) stays `func{N}`. This renames the
+    /// methods a host may call (`inst.func{N}`): use
+    /// [`named_exports`](TranspileOptions::named_exports) for stable names. Off by default,
+    /// so existing output is unchanged.
+    pub func_names: bool,
+
     /// Name the `Imports` trait methods after the import — `env_log` for
     /// `(import "env" "log" ...)` — instead of its function index (`import0`).
     /// The name is the module (without a `@version` suffix) and field made
@@ -580,6 +590,7 @@ impl Default for TranspileOptions {
             profile_funcs: false,
             jobs: 0,
             named_exports: false,
+            func_names: false,
             named_imports: false,
             import_memory: false,
             reentrant_imports: false,
@@ -676,6 +687,13 @@ impl TranspileOptions {
     #[must_use]
     pub fn with_jobs(mut self, jobs: usize) -> Self {
         self.jobs = jobs;
+        self
+    }
+
+    /// Set [`TranspileOptions::func_names`].
+    #[must_use]
+    pub fn with_func_names(mut self, func_names: bool) -> Self {
+        self.func_names = func_names;
         self
     }
 

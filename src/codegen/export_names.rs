@@ -87,6 +87,29 @@ pub(crate) fn plain_ident(name: &str) -> String {
     }
 }
 
+/// The longest `name` section name kept in an identifier: a mangled Rust or C++ symbol can
+/// run to kilobytes.
+const MAX_FUNC_NAME_LEN: usize = 64;
+
+/// The identifier `TranspileOptions::func_names` gives function `index`, named `name`:
+/// `func{index}__{name}`, unique because it keeps the index. `None` when the name has no
+/// ASCII alphanumeric to show.
+pub(super) fn named_func_ident(index: u32, name: &str) -> Option<String> {
+    if !name.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mut ident = plain_ident(name);
+    ident.truncate(MAX_FUNC_NAME_LEN);
+    Some(format!("func{index}__{ident}"))
+}
+
+/// Whether `name` has the form of a [`named_func_ident`].
+fn is_named_func_ident(name: &str) -> bool {
+    name.strip_prefix("func")
+        .and_then(|rest| rest.split_once("__"))
+        .is_some_and(|(index, _)| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Whether `name` starts with a prefix the generated code reserves.
 fn has_reserved_prefix(name: &str) -> bool {
     ["wasi_", "cont_", "call_ref_t"]
@@ -164,10 +187,21 @@ pub(crate) fn assign<'a>(
     exports: impl IntoIterator<Item = (&'a str, u32)>,
     host_api: &[&str],
 ) -> Vec<String> {
+    assign_beside_functions(exports, host_api, false)
+}
+
+/// [`assign`] for a module that may have [`named_func_ident`]s (`func_names`), which an
+/// export wrapper must not take either.
+pub(super) fn assign_beside_functions<'a>(
+    exports: impl IntoIterator<Item = (&'a str, u32)>,
+    host_api: &[&str],
+    func_names: bool,
+) -> Vec<String> {
+    let func_ident = |n: &str| func_names && is_named_func_ident(n);
     assign_with(
         exports.into_iter().map(|(n, i)| (sanitize(n), i)),
-        |n| is_reserved(n) || host_api.contains(&n),
-        has_reserved_prefix,
+        |n| is_reserved(n) || host_api.contains(&n) || func_ident(n),
+        |n| has_reserved_prefix(n) || func_ident(n),
         "export_",
     )
 }
@@ -584,6 +618,30 @@ mod tests {
             assign(exports, &host_api_names(false, true)),
             ["epoch_", "bump_epoch_"]
         );
+    }
+
+    #[test]
+    fn function_identifiers_are_reserved_only_with_func_names() {
+        let exports = [("func1__x", 1), ("func__x", 2)];
+        assert_eq!(assign(exports, &[]), ["func1__x", "func__x"]);
+        assert_eq!(
+            assign_beside_functions(exports, &[], true),
+            ["export_func1__x", "func__x"]
+        );
+    }
+
+    #[test]
+    fn a_function_identifier_keeps_the_index_and_bounds_the_name() {
+        assert_eq!(
+            named_func_ident(3, "parseHeader").as_deref(),
+            Some("func3__parse_header")
+        );
+        assert_eq!(named_func_ident(3, "type").as_deref(), Some("func3__type_"));
+        assert_eq!(named_func_ident(3, "::<>"), None);
+        assert_eq!(named_func_ident(3, ""), None);
+        let long = "a".repeat(1000);
+        let ident = named_func_ident(3, &long).expect("named");
+        assert_eq!(ident.len(), "func3__".len() + MAX_FUNC_NAME_LEN);
     }
 
     #[test]

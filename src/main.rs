@@ -192,6 +192,7 @@ fn run() -> Result<(), String> {
     let mut glue = false;
     let mut external_types: Option<String> = None;
     let mut named_exports = false;
+    let mut func_names = false;
     let mut named_imports = false;
     let mut import_memory = false;
     let mut reentrant_imports = false;
@@ -308,6 +309,7 @@ fn run() -> Result<(), String> {
             "--wit-host" => wit_host = true,
             "--glue" => glue = true,
             "--named-exports" => named_exports = true,
+            "--func-names" => func_names = true,
             "--named-imports" => named_imports = true,
             "--import-memory" => import_memory = true,
             "--reentrant-imports" => reentrant_imports = true,
@@ -359,6 +361,7 @@ fn run() -> Result<(), String> {
                 "--no-typed-traps",
             ),
             (named_exports, "--named-exports"),
+            (func_names, "--func-names"),
             (named_imports, "--named-imports"),
             (import_memory, "--import-memory"),
             (reentrant_imports, "--reentrant-imports"),
@@ -432,6 +435,7 @@ fn run() -> Result<(), String> {
                 .with_split_dispatch(split_dispatch.unwrap_or(defaults.transpile.split_dispatch))
                 .with_hot_funcs(hot_funcs)
                 .with_profile_funcs(profile_funcs)
+                .with_func_names(func_names)
                 .with_outline(outline)
                 .with_cgu(cgu)
                 .with_jobs(jobs),
@@ -535,6 +539,7 @@ fn run() -> Result<(), String> {
         .with_cgu(cgu)
         .with_jobs(jobs)
         .with_named_exports(named_exports)
+        .with_func_names(func_names)
         .with_named_imports(named_imports)
         .with_import_memory(import_memory)
         .with_reentrant_imports(reentrant_imports);
@@ -589,13 +594,21 @@ fn crate_name(dir: &str) -> String {
     }
 }
 
-/// The function a `--hot-funcs` line names: `5836`, `func5836`, `func5836_part2` or `func5836_tc`.
+/// The function a `--hot-funcs` line names: `5836`, `func5836`, `func5836_part2`,
+/// `func5836_tc`, or a `--func-names` identifier such as `func5836__name_tc`.
 fn hot_func_index(line: &str) -> Option<u32> {
     let name = line.strip_prefix("func").unwrap_or(line);
     let (digits, suffix) = name.split_once('_').unwrap_or((name, ""));
     let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let suffix_ok =
-        matches!(suffix, "" | "tc") || suffix.strip_prefix("part").is_some_and(is_number);
+    // after `func{N}_`, another `_` starts a `--func-names` name, which runs to the end
+    let is_name = |s: &str| {
+        line.starts_with("func")
+            && s.starts_with('_')
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    let suffix_ok = matches!(suffix, "" | "tc")
+        || suffix.strip_prefix("part").is_some_and(is_number)
+        || is_name(suffix);
     // `u32::parse` takes a leading `+`, which is not an index
     (suffix_ok && is_number(digits))
         .then(|| digits.parse().ok())
@@ -605,8 +618,8 @@ fn hot_func_index(line: &str) -> Option<u32> {
 const PROFILE_HOT_CONFLICT: &str = "--profile-funcs and --hot-funcs cannot be combined: collect the profile first, then transpile again with the list";
 
 /// Parse a `--hot-funcs` file: one function per line, either an index (`5836`) or the name a
-/// profile shows (`func5836`, also `func5836_part2` or `func5836_tc`, which name the same
-/// function). Blank lines are skipped and `#` starts a comment. The error is the 1-based line
+/// profile shows (`func5836`, also `func5836_part2`, `func5836_tc` or `func5836__name`, which
+/// name the same function). Blank lines are skipped and `#` starts a comment. The error is the 1-based line
 /// and what is wrong with it.
 fn parse_hot_funcs(text: &str) -> Result<Vec<u32>, (usize, String)> {
     let mut funcs = Vec::new();
@@ -690,6 +703,22 @@ fn write_split(
 
 #[cfg(test)]
 mod tests {
+    /// A profiler shows the identifiers of `--func-names`, so the list takes them too.
+    #[test]
+    fn a_hot_funcs_line_may_be_a_name_of_func_names() {
+        for line in [
+            "func7__parse_header",
+            "func7__parse_header_tc",
+            "func7__parse_header_part2",
+            "func7__a__b",
+        ] {
+            assert_eq!(super::hot_func_index(line), Some(7), "{line}");
+        }
+        for line in ["func7__a b", "func7__a::b", "func7_x", "func__a"] {
+            assert_eq!(super::hot_func_index(line), None, "{line}");
+        }
+    }
+
     fn flags(text: &str) -> impl Iterator<Item = &str> {
         text.split(|c: char| !(c == '-' || c.is_ascii_alphanumeric()))
             .filter(|t| t.starts_with("--"))

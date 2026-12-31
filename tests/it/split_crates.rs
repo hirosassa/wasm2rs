@@ -164,6 +164,15 @@ fn the_crates_print_what_the_one_source_prints() {
 }
 
 #[test]
+fn named_functions_survive_the_split() {
+    let source = transpile(MIXED, &options().with_func_names(true));
+    assert!(source.contains("__fact("), "{source}");
+    let want = unsplit("split_names_plain", &source, MIXED_MAIN);
+    let got = run_split("split_names_3", &source, 3, MIXED_MAIN);
+    assert_eq!(got, want);
+}
+
+#[test]
 fn typed_traps_and_fuel_survive_the_split() {
     let opts = options().with_typed_traps(true).with_fuel(true);
     let source = transpile(MIXED, &opts);

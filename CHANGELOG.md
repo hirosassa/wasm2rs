@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `--func-names` / `TranspileOptions::func_names`: the defined functions are named `func{N}__{name}` after their `name` section entry (with the same `_tc` / `_part{K}` suffixes), so a sampling profiler or a backtrace shows what runs. The name is made a snake_case identifier and cut to 64 bytes; unnamed functions stay `func{N}`. It renames the `inst.func{N}` methods (`--named-exports` gives stable names). `--hot-funcs` reads the new identifiers. Off by default; the output without it is unchanged.
 - With typed traps (the default), the generated code defines `wasm2rs_catch(f) -> Result<R, Wasm2RsError>`, which returns a `Wasm2RsTrap` or an uncaught wasm exception as `Err`. Export signatures are unchanged and `--no-typed-traps` output has no helper. `Wasm2RsTrap` is now defined in every typed output, and an export named `wasm2rs_catch` is renamed `wasm2rs_catch_` (with `--no-typed-traps` too, so that names do not depend on the flag). See "Handling traps" in `docs/library-api.md`.
 
 ### Fixed

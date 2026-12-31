@@ -143,6 +143,11 @@ impl<'a> Header<'a> {
             args.push_str(name);
         }
         let ret = self.after.trim_end().trim_end_matches('{').trim_end();
+        // a `--func-names` identifier, whose `__` trips the lint
+        if self.name.contains("__") {
+            out.push_str(crate::codegen::ALLOW_NAME);
+            out.push('\n');
+        }
         out.push_str(&format!(
             "#[inline]\npub fn {}(&mut self{params}){ret} {{ {}(self{args}) }}\n",
             self.name, self.name
@@ -255,7 +260,8 @@ fn rewrite_line(line: &str, plan: &CguPlan, out: &mut String) {
     out.push_str(line.get(copied..).unwrap_or_default());
 }
 
-/// `rest` follows a `self`: `.funcN(`, `.funcN_tc(` or `.funcN_partK(` gives the function name,
+/// `rest` follows a `self`: `.funcN(`, `.funcN_tc(`, `.funcN_partK(` or the same after a
+/// `--func-names` `funcN__name` gives the function name,
 /// how many bytes the `.name(` takes and whether the call has no arguments.
 fn direct_call(rest: &str) -> Option<(&str, usize, bool)> {
     let name_and_more = rest.strip_prefix('.')?;
@@ -266,7 +272,10 @@ fn direct_call(rest: &str) -> Option<(&str, usize, bool)> {
     }
     let mut end = "func".len() + n_digits;
     let tail = name_and_more.get(end..)?;
-    if tail.starts_with("_tc") {
+    if tail.starts_with("__") {
+        // the name and any `_tc` / `_part{K}` after it are one identifier
+        end += tail.bytes().take_while(|&b| is_ident_byte(b)).count();
+    } else if tail.starts_with("_tc") {
         end += "_tc".len();
     } else if let Some(part) = tail.strip_prefix("_part") {
         let n = part.bytes().take_while(u8::is_ascii_digit).count();
@@ -318,6 +327,20 @@ mod tests {
         assert_eq!(
             split.free,
             "fn func5_part0<H: Imports>(__inst: &mut Instance<H>, st: &mut S5, __tc: &mut Tc<Instance<H>, (i32, i32)>) {\n    func5_part1(__inst, st, __tc);\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_named_function_is_called_directly_and_its_forwarder_allows_the_name() {
+        let src = "    pub fn func5__a_b(&mut self) {\n        self.func6__c_tc(1);\n        self.func7__d_part2(st);\n    }\n";
+        let split = split_function(src, "    ", &plan()).expect("splits");
+        assert_eq!(
+            split.free,
+            "pub fn func5__a_b<H: Imports>(__inst: &mut Instance<H>) {\n    func6__c_tc(__inst, 1);\n    func7__d_part2(__inst, st);\n}\n"
+        );
+        assert_eq!(
+            split.forwarders,
+            "#[allow(non_snake_case)]\n#[inline]\npub fn func5__a_b(&mut self) { func5__a_b(self) }\n"
         );
     }
 

@@ -54,9 +54,8 @@ impl<'a> super::FuncGen<'a> {
             let args = self.pop_bound_args(params.len())?;
             let sep = if args.is_empty() { "" } else { ", " };
             let receiver = if self.ctx.is_method { "__s." } else { "" };
-            self.park_tail_call(&format!(
-                "{receiver}func{function_index}_tc({args}{sep}__tc)"
-            ))?;
+            let ident = self.ctx.func_ident(function_index as usize);
+            self.park_tail_call(&format!("{receiver}{ident}_tc({args}{sep}__tc)"))?;
             return self.emit_return();
         }
         if self.tc_enabled && self.in_try_body() {
@@ -543,23 +542,23 @@ impl<'a> super::FuncGen<'a> {
         if !ctx.is_method {
             lines.push(ALLOW.to_string());
         }
-        lines.extend(ctx.cold_attrs(index).iter().map(|attr| (*attr).to_string()));
+        lines.extend(ctx.fn_attrs(index).into_iter().map(str::to_string));
+        let ident = ctx.func_ident(index);
         if tc_body {
-            lines.push(format!("pub fn func{index}({plain_params}){ret} {{"));
+            lines.push(format!("pub fn {ident}({plain_params}){ret} {{"));
             lines.push("    let mut __tc = Tc::new();".to_string());
             let sep = if args.is_empty() { "" } else { ", " };
             lines.push(format!(
-                "    let __r = {receiver}func{index}_tc({args}{sep}&mut __tc);"
+                "    let __r = {receiver}{ident}_tc({args}{sep}&mut __tc);"
             ));
             let state = if ctx.is_method { "self" } else { "&mut ()" };
             lines.push(format!("    __tc.run({state}, __r)"));
         } else {
             let sep = if plain_params.is_empty() { "" } else { ", " };
             let tc_ty = ctx.tc_type(results)?;
-            let head =
-                format!("pub fn func{index}_tc({plain_params}{sep}__tc: &mut {tc_ty}){ret} {{");
+            let head = format!("pub fn {ident}_tc({plain_params}{sep}__tc: &mut {tc_ty}){ret} {{");
             lines.push(head);
-            lines.push(format!("    {receiver}func{index}({args})"));
+            lines.push(format!("    {receiver}{ident}({args})"));
         }
         lines.push("}".to_string());
         for line in lines {
@@ -714,8 +713,9 @@ impl<'a> super::FuncGen<'a> {
             let plan = SplitPlan {
                 max_arms: self.ctx.split_dispatch,
                 func_index: index,
+                func_ident: ctx.func_ident(index),
                 is_method: self.ctx.is_method,
-                attrs: self.ctx.cold_attrs(index),
+                attrs: self.ctx.fn_attrs(index),
                 params: params
                     .iter()
                     .enumerate()
@@ -768,17 +768,14 @@ impl<'a> super::FuncGen<'a> {
             out.push_str(ALLOW);
             out.push('\n');
         }
-        for attr in self.ctx.cold_attrs(index) {
+        for attr in self.ctx.fn_attrs(index) {
             out.push_str(line_prefix);
             out.push_str(attr);
             out.push('\n');
         }
         out.push_str(line_prefix);
-        let body_name = if tc_body {
-            format!("func{index}_tc")
-        } else {
-            format!("func{index}")
-        };
+        let suffix = if tc_body { "_tc" } else { "" };
+        let body_name = format!("{}{suffix}", ctx.func_ident(index));
         out.push_str(&format!("pub fn {body_name}({params_src}){ret} {{\n"));
         // The guard lives in the body that holds the frame: a trampolined tail call
         // runs after this body returned (and dropped it), so a `return_call` chain

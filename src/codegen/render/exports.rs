@@ -119,7 +119,7 @@ fn named_export_lines(
         .iter()
         .map(|(e, _)| format!("set_{}", e.name))
         .collect();
-    let idents = crate::codegen::export_names::assign(
+    let idents = crate::codegen::export_names::assign_beside_functions(
         exports
             .iter()
             .map(|e| (e.name.as_str(), e.func_index))
@@ -136,6 +136,7 @@ fn named_export_lines(
                     .map(|((e, _), raw)| (raw.as_str(), e.global_index)),
             ),
         &crate::codegen::export_names::host_api_names(ctx.fuel, ctx.epoch),
+        parts.opts.func_names,
     );
     let getters_end = exports.len() + parts.global_exports.len();
     let mut lines = Vec::new();
