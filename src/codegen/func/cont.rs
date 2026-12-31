@@ -368,8 +368,13 @@ impl super::FuncGen<'_> {
         src.push_str(line_prefix);
         src.push_str("    match __frame.pc {\n");
         for (state, arm) in arms.iter().enumerate() {
-            src.push_str(line_prefix);
-            src.push_str(&format!("        {state}u32 => {{ {arm} }}\n"));
+            // every line of the arm carries the prefix, so that no brace of its body is taken
+            // for one that closes the method (`split_function` strips the prefix)
+            for line in format!("        {state}u32 => {{ {arm} }}").lines() {
+                src.push_str(line_prefix);
+                src.push_str(line);
+                src.push('\n');
+            }
         }
         src.push_str(line_prefix);
         src.push_str("        _ => unreachable!(),\n");

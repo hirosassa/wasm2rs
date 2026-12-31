@@ -9,13 +9,14 @@
 //!
 //! - `wasm2rs_core`: the `Imports` trait, `Instance` with its fields and memory/table helpers,
 //!   and `trait Funcs<H>` with one associated function per function of the module and per
-//!   `call_ref_tN` dispatcher.
+//!   `call_ref_tN` dispatcher (and per step function and `cont_step` of continuations).
 //! - `wasm2rs_part{k}`: a share of the functions, each with one more parameter
 //!   `F: Funcs<H>`; a call to another function is `F::funcN(__inst, ..)`.
 //! - `wasm2rs_top`: `struct Top` implementing `Funcs<H>` (it names the part of each function and
 //!   holds the dispatchers), `trait Api` for the methods of `Instance` that need them (`new`, the
-//!   exports, `funcN`) and whatever followed the functions (the glue of a component). It is the
-//!   crate the program is built from: append `fn main` to it, or depend on it.
+//!   exports, `funcN`, `cont_step`) and whatever followed the functions (the glue of a
+//!   component). It is the crate the program is built from: append `fn main` to it, or depend on
+//!   it.
 //!
 //! Every call is static: `F` is `Top`, so LLVM sees direct calls once the top crate
 //! instantiates the generic code. The methods that moved to `Api` need `use Api;` where they are
@@ -271,6 +272,7 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
         externs: slice(impl_end + 1, first_cgu.saturating_sub(1)),
         funcs: &funcs,
         dispatchers: &dispatchers,
+        steps: has_cont_step(&top_items),
     };
     let (core, part_texts, top) = std::thread::scope(|scope| {
         let core = scope.spawn(|| render_core(&core_text, generics));
@@ -478,13 +480,38 @@ fn ends_literal(line: &str) -> bool {
     slashes % 2 == 0
 }
 
+/// Whether `name`, called as a method of the instance, needs the functions of the module:
+/// `funcN`, `call_ref_tN`, a step function or `cont_step`, which drives them.
+fn is_routed_method(name: &str) -> bool {
+    is_free_function(name) || name.starts_with("call_ref_t") || name == CONT_STEP
+}
+
+/// The method a `resume` calls. It is in `Api` for the host, and in `Funcs` for the parts.
+const CONT_STEP: &str = "cont_step";
+
+/// The signature of `cont_step` in `Funcs`, as `render_cont` writes the method.
+fn cont_step_sig(g: &Generics) -> String {
+    format!(
+        "fn {CONT_STEP}(__inst: &mut Instance{}, __h: u32, __args: &[i64]) -> StepResult",
+        g.args
+    )
+}
+
+/// Whether the module drives continuations (an export cannot take the name: `cont_` is reserved).
+fn has_cont_step(top_items: &[&Item]) -> bool {
+    top_items.iter().any(|i| i.name == CONT_STEP)
+}
+
 /// Whether the line calls a function of the module on `self`: `self.funcN(`,
-/// `self.call_ref_tN(` or `funcN(self`.
+/// `self.call_ref_tN(`, `self.cont_step_funcN(`, `funcN(self` or `cont_step_funcN(self`.
 fn calls_function(line: &str) -> bool {
     if !line.contains("self") {
         return false;
     }
-    if line.contains("self.func") || line.contains("self.call_ref_t") {
+    if ["self.func", "self.call_ref_t", "self.cont_step_func"]
+        .iter()
+        .any(|call| line.contains(call))
+    {
         return true;
     }
     line.match_indices("(self").any(|(at, _)| {
@@ -496,8 +523,13 @@ fn calls_function(line: &str) -> bool {
             .count();
         before
             .get(before.len() - start..)
-            .is_some_and(|ident| ident.starts_with("func"))
+            .is_some_and(is_free_function)
     })
+}
+
+/// Whether `ident` names a free function of a `cgu_k` mod.
+fn is_free_function(ident: &str) -> bool {
+    ident.starts_with("func") || ident.starts_with("cont_step_func")
 }
 
 /// The items of `impl Instance`: a method or a one-line `const`, with its attributes, as `lines`.
@@ -659,6 +691,9 @@ fn publicize(lines: &[&str], out: &mut String) {
             text = format!("pub {line}");
         } else if line.starts_with("pub struct ") {
             in_struct = line.ends_with('{');
+            if let Some(public) = publicize_fields(line) {
+                text = public;
+            }
         } else if in_struct && *line == "}" {
             in_struct = false;
         } else if line.starts_with("impl") && line.ends_with('{') {
@@ -677,6 +712,17 @@ fn publicize(lines: &[&str], out: &mut String) {
     }
 }
 
+/// A struct written on one line, `pub struct ContFrame1 { pc: u32, .. }`, with `pub` on each of
+/// its fields; `None` for any other line.
+fn publicize_fields(line: &str) -> Option<String> {
+    let (head, body) = line.split_once(" { ")?;
+    let fields: Vec<String> = split_top_level(body.strip_suffix(" }")?)
+        .iter()
+        .map(|f| format!("pub {f}"))
+        .collect();
+    Some(format!("{head} {{ {} }}", fields.join(", ")))
+}
+
 /// What the core crate is made of.
 #[derive(Clone, Copy)]
 struct CoreText<'a> {
@@ -687,6 +733,8 @@ struct CoreText<'a> {
     externs: &'a [&'a str],
     funcs: &'a [Func<'a>],
     dispatchers: &'a [Dispatcher<'a>],
+    /// Whether `Funcs` has `cont_step`.
+    steps: bool,
 }
 
 fn render_core(c: &CoreText, g: &Generics) -> String {
@@ -698,6 +746,7 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
         externs,
         funcs,
         dispatchers,
+        steps,
     } = *c;
     let mut s = String::from("#![allow(warnings)]\n");
     publicize(header, &mut s);
@@ -747,6 +796,9 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
             params_of(&sub_self(params, g)),
             ret_text(&sub_self(ret, g))
         ));
+    }
+    if steps {
+        s.push_str(&format!("    {};\n", cont_step_sig(g)));
     }
     s.push_str("}\n");
     s
@@ -947,6 +999,13 @@ fn render_top(
     let panicked = || fail("a render thread panicked");
     s.push_str(&funcs_text.map_err(|_| panicked())??);
     s.push_str(&dispatchers_text?);
+    if has_cont_step(top_items) {
+        // the method of `Api`
+        s.push_str(&format!(
+            "    {} {{ __inst.{CONT_STEP}(__h, __args) }}\n",
+            cont_step_sig(g)
+        ));
+    }
     s.push_str("}\n");
 
     let (sigs, bodies) = api.map_err(|_| panicked())??;
@@ -982,8 +1041,8 @@ fn render_top(
     Ok(s)
 }
 
-/// In text that calls `recv.funcN(..)`, `funcN(recv, ..)` and `recv.call_ref_tN(..)`, `recv`
-/// being the instance: the same calls through `Funcs`.
+/// In text that calls `funcN(recv, ..)` or a method of `is_routed_method` on `recv`, the
+/// instance: the same calls through `Funcs`.
 fn via_funcs(text: &str, recv: &str, qual: &str) -> String {
     // `recv.funcN(` and `recv.call_ref_tN(`
     let method = format!("{recv}.");
@@ -996,10 +1055,7 @@ fn via_funcs(text: &str, recv: &str, qual: &str) -> String {
         let name = tail.get(..name_len).unwrap_or_default();
         let after_name = tail.get(name_len..).unwrap_or_default();
         let boundary = before.bytes().last().is_none_or(|b| !is_ident_byte(b));
-        if boundary
-            && (name.starts_with("func") || name.starts_with("call_ref_t"))
-            && after_name.starts_with('(')
-        {
+        if boundary && is_routed_method(name) && after_name.starts_with('(') {
             pass1.push_str(before);
             pass1.push_str(qual);
             pass1.push_str(name);
@@ -1033,7 +1089,7 @@ fn via_funcs(text: &str, recv: &str, qual: &str) -> String {
         let prev = before.get(..ident_at).and_then(|b| b.bytes().last());
         let qualified = prev.is_some_and(|b| b == b'.' || b == b':' || b == b'>');
         out.push_str(before.get(..ident_at).unwrap_or_default());
-        if ident.starts_with("func") && !qualified {
+        if is_free_function(ident) && !qualified {
             out.push_str(qual);
         }
         out.push_str(ident);
