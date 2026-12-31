@@ -149,6 +149,7 @@ mod select_op;
 mod simd;
 mod simd_coverage;
 mod simd_intrinsics;
+mod snapshot;
 mod spec_wast;
 mod split;
 mod split_crates;
