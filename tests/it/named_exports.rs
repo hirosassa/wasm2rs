@@ -298,3 +298,27 @@ fn an_exported_mutable_imported_global_sets_through_the_host() {
         "{generated}"
     );
 }
+
+/// A `_` in an export name is kept, so a wrapper (or a setter: `set_` + `_h`) can hold a `__`
+/// that `rustc` does not take for snake case (#627).
+#[test]
+fn names_with_double_underscores_compile_without_warnings() {
+    let wat = r#"(module
+        (global $g (export "g__x") (mut i32) (i32.const 1))
+        (global $h (export "_h") (mut i32) (i32.const 2))
+        (func (export "a__b") (result i32) (i32.const 3))
+        (func (export "__lead") (result i32) (i32.const 4)))"#;
+    let wasm = wat::parse_str(wat).expect("valid wat");
+    let out = transpile_with_options(&wasm, &named()).expect("transpile ok");
+    // `__` at the start or end is snake case: no attribute, the output is as before
+    assert!(
+        !out.contains("#[allow(non_snake_case)]\n    pub fn __lead("),
+        "{out}"
+    );
+    common::run_raw(
+        "named_exports_double_underscore",
+        &out,
+        "fn main() { let mut m = Instance::new(); m.set_g__x(5); m.set__h(6); \
+         assert_eq!(m.g__x() + m._h() + m.a__b() + m.__lead(), 18); }",
+    );
+}

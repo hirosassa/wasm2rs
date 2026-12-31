@@ -1,6 +1,6 @@
 //! Getter/setter methods for exported numeric globals.
 
-use crate::codegen::{GlobalExportInfo, ModuleCtx, ModuleParts};
+use crate::codegen::{GlobalExportInfo, ModuleCtx, ModuleParts, name_lint_attr};
 use wasmparser::ValType;
 
 /// An exported numeric global resolved against the module's globals.
@@ -64,6 +64,7 @@ pub(super) fn global_getter_lines(
             format!("self.g{index}")
         };
         lines.push(String::new());
+        lines.extend(name_lint_attr(ident).map(str::to_string));
         lines.push(format!("pub fn {ident}(&self) -> {rust_ty} {{ {read} }}"));
     }
     lines
@@ -103,6 +104,7 @@ pub(super) fn global_setter_lines(
             format!("self.g{index} = v")
         };
         lines.push(String::new());
+        lines.extend(name_lint_attr(ident).map(str::to_string));
         lines.push(format!(
             "pub fn {ident}(&mut self, v: {rust_ty}) {{ {write} }}"
         ));
