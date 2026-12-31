@@ -99,6 +99,7 @@ mod gc_array_seg;
 mod gc_cast;
 mod gc_const_init;
 mod gc_convert;
+mod gc_elem_items;
 mod gc_fields_funcref;
 mod gc_heap;
 mod gc_i31_unify;

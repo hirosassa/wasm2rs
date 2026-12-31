@@ -53,7 +53,7 @@ use self::simd_rt::render_simd_helpers;
 
 pub(crate) use self::const_expr::{
     ConstInt, IntGlobals, bridges_extern, const_expr_to_rust, const_expr_u32, const_expr_u64,
-    const_expr_u64_for, const_int_value, is_ref_null, ref_funcs,
+    const_expr_u64_for, const_int_value, managed_const_to_rust, ref_funcs,
 };
 pub(crate) use self::export_names::{
     assign as assign_export_names, assign_import_names, func_names_moves_export, host_api_names,

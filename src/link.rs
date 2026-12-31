@@ -1130,6 +1130,12 @@ fn merge_segments<'b>(
                     "element segment of linked module {m} that reads an imported global"
                 )));
             }
+            // An item expression names the appended module's own types and globals.
+            if seg.bridges_extern || seg.gc_items.iter().flatten().any(Option::is_some) {
+                return Err(unsupported(format!(
+                    "GC element segment item of linked module {m}"
+                )));
+            }
             // `u32::MAX` marks a null entry, which names no function.
             let funcs = seg
                 .funcs
@@ -1153,6 +1159,8 @@ fn merge_segments<'b>(
                 declared: seg.declared,
                 funcs,
                 imported_items: Vec::new(),
+                gc_items: seg.gc_items.clone(),
+                bridges_extern: false,
             });
         }
         for seg in &a.data {

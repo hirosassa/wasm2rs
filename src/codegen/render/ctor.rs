@@ -6,8 +6,7 @@ use crate::TranspileError;
 use crate::codegen::helpers::{checked_place, table_accessor};
 use crate::codegen::{
     DataSegment, ElemSegment, MemInfo, ModuleCtx, ModuleParts, SegOffset, TableFill,
-    WASM_PAGE_SIZE, bound_local, index_u32, is_gc_table_element, rust_type, table_elem_rust,
-    table_null,
+    WASM_PAGE_SIZE, bound_local, index_u32, rust_type, table_elem_rust, table_null,
 };
 
 /// Open a block that reads a runtime segment offset once, as `off`. `host` names
@@ -117,7 +116,8 @@ struct CtorPlan<'a> {
     /// retained (see the `data{d}` fields) for `memory.init`. Each active data
     /// segment names the memory it initialises.
     active: Vec<(usize, &'a DataSegment<'a>)>,
-    active_elem: Vec<&'a ElemSegment>,
+    /// Each with its element index, which names its `__e{e}` local.
+    active_elem: Vec<(usize, &'a ElemSegment)>,
     /// The zero-trimmed copy of each data segment that has one (see
     /// [`trimmed_data`](super::statics::trimmed_data)), indexed like `parts.data`; the same one the segment
     /// statics were sized from.
@@ -154,10 +154,11 @@ impl<'a> CtorPlan<'a> {
             .enumerate()
             .filter(|(_, d)| d.offset.is_some())
             .collect();
-        let active_elem: Vec<&ElemSegment> = parts
+        let active_elem: Vec<(usize, &ElemSegment)> = parts
             .elements
             .iter()
-            .filter(|e| e.offset.is_some())
+            .enumerate()
+            .filter(|(_, e)| e.offset.is_some())
             .collect();
         let data_in_module_order = layout.mem_imported
             && !ctx.memory.shared
@@ -278,7 +279,7 @@ impl<'a> CtorPlan<'a> {
     fn copy_elem_seg(
         &self,
         lines: &mut Vec<String>,
-        seg: &ElemSegment,
+        (e, seg): (usize, &ElemSegment),
         target: &str,
         host_owned: bool,
         imports: &str,
@@ -320,12 +321,6 @@ impl<'a> CtorPlan<'a> {
                 format!("{ind}let _ = &{target}[{range}];")
             });
         }
-        let gc_table = self
-            .ctx
-            .table
-            .elements
-            .get(seg.table as usize)
-            .is_some_and(|e| is_gc_table_element(*e, self.ctx.type_kinds));
         for (k, f) in seg.funcs.iter().enumerate() {
             let idx = if runtime.is_some() {
                 format!("off.saturating_add({k})")
@@ -337,13 +332,12 @@ impl<'a> CtorPlan<'a> {
                 .iter()
                 .find(|(item, _)| *item == k)
                 .map_or_else(
-                    // A managed table's item can only be `ref.null` so far.
-                    || {
-                        if gc_table {
-                            "GcRef::Null".to_string()
-                        } else {
-                            format!("{f}u32")
+                    || match &seg.gc_items {
+                        Some(items) if items.get(k).is_some_and(Option::is_some) => {
+                            format!("__e{e}[{k}].clone()")
                         }
+                        Some(_) => "GcRef::Null".to_string(),
+                        None => format!("{f}u32"),
                     },
                     |(_, global)| format!("{imports}.get_global{global}()"),
                 );
@@ -364,8 +358,12 @@ impl<'a> CtorPlan<'a> {
         imports: &str,
         indent: &str,
     ) {
-        for seg in self.active_elem.iter().filter(|seg| seg.table == table_idx) {
-            self.copy_elem_seg(lines, seg, target, false, imports, indent);
+        for &(e, seg) in self
+            .active_elem
+            .iter()
+            .filter(|(_, seg)| seg.table == table_idx)
+        {
+            self.copy_elem_seg(lines, (e, seg), target, false, imports, indent);
         }
     }
 
@@ -394,7 +392,7 @@ impl<'a> CtorPlan<'a> {
                 Some(TableFill::Expr(expr)) => expr.clone(),
                 None => table_null(t.element, self.ctx.type_kinds).to_string(),
             };
-            if self.post_init_elem || !self.active_elem.iter().any(|seg| seg.table == i) {
+            if self.post_init_elem || !self.active_elem.iter().any(|(_, seg)| seg.table == i) {
                 inner.push(format!("        {field}: vec![{fill}; {}],", t.min));
             } else {
                 // Start every slot at the table's initializer (null unless it is
@@ -413,16 +411,10 @@ impl<'a> CtorPlan<'a> {
         Ok(())
     }
 
-    /// Whether some global initializer boxes into `extern_box`, which then has to
-    /// exist before the struct literal.
-    fn binds_extern_box(&self) -> bool {
-        self.parts.globals.iter().any(|g| g.bridges_extern)
-    }
-
     /// The locals constant expressions read (see [`GlobalInfo::is_bound`]),
     /// evaluated in global order before the struct literal.
     fn const_binding_lines(&self, lines: &mut Vec<String>) -> Result<(), TranspileError> {
-        if self.binds_extern_box() {
+        if self.parts.consts_bridge_extern() {
             lines.push("    let mut extern_box: Vec<GcRef> = Vec::new();".to_string());
         }
         let imported = self.layout.global_base;
@@ -436,6 +428,22 @@ impl<'a> CtorPlan<'a> {
                     g.init
                 ));
             }
+        }
+        // Then the items of each managed element segment that is read later: a
+        // passive one, or an active one with a non-null item.
+        for (e, seg) in self.parts.elements.iter().enumerate() {
+            let Some(items) = &seg.gc_items else {
+                continue;
+            };
+            if seg.declared || (seg.offset.is_some() && items.iter().all(Option::is_none)) {
+                continue;
+            }
+            let items = items
+                .iter()
+                .map(|item| item.as_deref().unwrap_or("GcRef::Null"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("    let __e{e}: Vec<GcRef> = vec![{items}];"));
         }
         Ok(())
     }
@@ -483,7 +491,11 @@ impl<'a> CtorPlan<'a> {
         }
         for (e, seg) in self.parts.elements.iter().enumerate() {
             if seg.offset.is_none() && !seg.declared {
-                inner.push(format!("        elem{e}: &ELEM{e},"));
+                inner.push(if seg.gc_items.is_some() {
+                    format!("        elem{e}: __e{e},")
+                } else {
+                    format!("        elem{e}: &ELEM{e},")
+                });
             }
         }
     }
@@ -498,7 +510,7 @@ impl<'a> CtorPlan<'a> {
         self.wasi_init_lines(inner);
         self.passive_init_lines(inner);
         if self.ctx.uses_extern_box {
-            inner.push(if self.binds_extern_box() {
+            inner.push(if self.parts.consts_bridge_extern() {
                 "        extern_box,".to_string()
             } else {
                 "        extern_box: Vec::new(),".to_string()
@@ -530,10 +542,10 @@ impl<'a> CtorPlan<'a> {
     /// host-owned table. Elements come before data, as in the spec.
     fn push_bound_elems(&self, lines: &mut Vec<String>) {
         if self.post_init_elem {
-            for seg in &self.active_elem {
+            for &(e, seg) in &self.active_elem {
                 let (_, get_mut) = table_accessor(seg.table);
                 let target = format!("instance.{get_mut}()");
-                self.copy_elem_seg(lines, seg, &target, true, "instance.imports", "    ");
+                self.copy_elem_seg(lines, (e, seg), &target, true, "instance.imports", "    ");
             }
         }
     }

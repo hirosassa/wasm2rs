@@ -415,29 +415,41 @@ impl<'a> super::FuncGen<'a> {
         Ok(())
     }
 
+    /// Whether element segment `elem_index` holds managed references.
+    pub(super) fn is_managed_segment(&self, elem_index: u32) -> bool {
+        self.ctx.elem_managed.get(elem_index as usize) == Some(&true)
+    }
+
     pub(super) fn table_init(&mut self, elem_index: u32, table: u32) -> Result<(), TranspileError> {
         let table = self.require_table_index(table)?;
         let (dest, src, len) = self.pop_bulk_operands()?;
         let (_, get_mut) = table_accessor(table);
-        // An active or declared segment is already dropped: an empty slice.
-        let seg = if self.is_passive(&self.ctx.elem_passive, elem_index, "elem")? {
-            format!("self.elem{elem_index}")
-        } else {
-            "{ let empty: &[u32] = &[]; empty }".to_string()
-        };
+        let passive = self.is_passive(&self.ctx.elem_passive, elem_index, "elem")?;
         let indices = bulk_init_indices(&dest, &src, &len, self.is_table64(table));
         if self.is_gc_table(table) {
-            // A managed table's segment holds only `ref.null` items so far, so
-            // initialising it writes nulls; the range is still checked against the segment.
+            // The segment's `Vec` and the table both borrow `self`, so the items are
+            // cloned out first.
+            let seg = if passive {
+                format!("&self.elem{elem_index}")
+            } else {
+                "{ let empty: &[GcRef] = &[]; empty }".to_string()
+            };
             let seg_range = self.table_place("seg", "s..s + n", false);
             let dst_range = self.table_place(&format!("self.{get_mut}()"), "d..d + n", true);
             let (n, s, d) = indices;
             self.line(format!(
                 "{{ let seg = {seg}; let n = {n}; let s = {s}; let d = {d}; \
-                 let _ = &{seg_range}; {dst_range}.fill(GcRef::Null); }}"
+                 let mut tmp: Vec<GcRef> = {seg_range}.to_vec(); \
+                 {dst_range}.swap_with_slice(&mut tmp); }}"
             ));
             return Ok(());
         }
+        // An active or declared segment is already dropped: an empty slice.
+        let seg = if passive {
+            format!("self.elem{elem_index}")
+        } else {
+            "{ let empty: &[u32] = &[]; empty }".to_string()
+        };
         // Table storage is out of scope for unchecked memory access.
         let check = self
             .typed_table_trap()
@@ -448,7 +460,12 @@ impl<'a> super::FuncGen<'a> {
 
     pub(super) fn elem_drop(&mut self, elem_index: u32) -> Result<(), TranspileError> {
         if self.is_passive(&self.ctx.elem_passive, elem_index, "elem")? {
-            self.line(format!("self.elem{elem_index} = &[];"));
+            let empty = if self.is_managed_segment(elem_index) {
+                "Vec::new()"
+            } else {
+                "&[]"
+            };
+            self.line(format!("self.elem{elem_index} = {empty};"));
         }
         Ok(())
     }
