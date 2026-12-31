@@ -31,6 +31,7 @@ pub(crate) use cgu::{Header, is_ident_byte, matching_paren, split_top_level};
 mod const_expr;
 mod export_names;
 mod func;
+mod gc_values;
 mod helpers;
 mod info;
 mod parallel;
@@ -52,20 +53,21 @@ use self::simd_rt::render_simd_helpers;
 
 pub(crate) use self::const_expr::{
     ConstInt, IntGlobals, bridges_extern, const_expr_to_rust, const_expr_u32, const_expr_u64,
-    const_expr_u64_for, const_int_value,
+    const_expr_u64_for, const_int_value, is_ref_null, ref_funcs,
 };
 pub(crate) use self::export_names::{
     assign as assign_export_names, assign_import_names, func_names_moves_export, host_api_names,
     interface_ident, plain_ident,
 };
-pub(crate) use self::func::gc::{
-    SlotShape, any_of_extern, extern_of_any, gc_array_default, gc_array_of, gc_obj,
+pub(crate) use self::gc_values::{
+    SlotShape, any_of_extern, array_element_shape, extern_of_any, gc_array_default, gc_array_of,
+    gc_i31, gc_obj, struct_fields,
 };
 pub(crate) use self::info::{
     CompositeKind, DataSegment, ElemSegment, ExportInfo, FieldInfo, FuncInput, GlobalExportInfo,
     GlobalInfo, ImportInfo, ImportedGlobalInfo, MemInfo, SegOffset, TableFill, TableInfo, TagInfo,
-    TypeRel, TypeSig, WASM_MAX_PAGES, WASM_PAGE_SIZE, host_memory_methods, is_gc_table_element,
-    table_elem_rust, table_null,
+    TypeRel, TypeSig, WASM_MAX_PAGES, WASM_PAGE_SIZE, bound_local, host_memory_methods,
+    is_gc_table_element, table_elem_rust, table_null,
 };
 pub(crate) use self::reach::{ReachInput, live_functions};
 pub(crate) use self::wasi::WasiFn;

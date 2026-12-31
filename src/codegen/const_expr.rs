@@ -1,9 +1,9 @@
 use wasmparser::{ConstExpr, Operator};
 
 use super::{
-    CompositeKind, GlobalInfo, ImportedGlobalInfo, SlotShape, abstract_is_gc, any_of_extern,
-    concrete_is_gc, extern_of_any, gc_array_default, gc_array_of, gc_obj, i32_literal, i64_literal,
-    is_gc_table_element,
+    CompositeKind, ImportedGlobalInfo, SlotShape, abstract_is_gc, any_of_extern,
+    array_element_shape, concrete_is_gc, extern_of_any, gc_array_default, gc_array_of, gc_i31,
+    gc_obj, i32_literal, i64_literal, struct_fields,
 };
 use crate::TranspileError;
 
@@ -219,7 +219,11 @@ pub(crate) fn const_expr_to_rust(
                         .and_then(|i| i.checked_sub(imported.len()))
                         .and_then(|i| defined.get(i))
                         .filter(|g| !g.mutable)
-                        .map(|g| global_read(g, global_index, type_kinds)),
+                        .zip(index)
+                        .map(|(g, i)| {
+                            g.bound_read(i, type_kinds)
+                                .unwrap_or_else(|| format!("({})", g.init))
+                        }),
                 };
                 stack.push(constant.ok_or_else(|| {
                     TranspileError::unsupported(
@@ -229,7 +233,7 @@ pub(crate) fn const_expr_to_rust(
             }
             Operator::RefI31 => {
                 let value = pop(&mut stack)?;
-                stack.push(format!("GcRef::I31(({value}) & 0x7FFF_FFFFi32)"));
+                stack.push(gc_i31(&value));
             }
             Operator::StructNew { struct_type_index } => {
                 let fields = struct_shapes(struct_type_index, type_kinds)?;
@@ -254,13 +258,13 @@ pub(crate) fn const_expr_to_rust(
                 ));
             }
             Operator::ArrayNew { array_type_index } => {
-                let shape = array_shape(array_type_index, type_kinds)?;
+                let shape = array_element_shape(type_kinds, array_type_index)?;
                 let size = pop(&mut stack)?;
                 let slot = shape.wrap(&pop(&mut stack)?)?;
                 stack.push(gc_array_of(array_type_index, &slot, &size));
             }
             Operator::ArrayNewDefault { array_type_index } => {
-                let default = array_shape(array_type_index, type_kinds)?.default_slot()?;
+                let default = array_element_shape(type_kinds, array_type_index)?.default_slot()?;
                 let size = pop(&mut stack)?;
                 stack.push(gc_array_default(array_type_index, default, &size));
             }
@@ -268,7 +272,7 @@ pub(crate) fn const_expr_to_rust(
                 array_type_index,
                 array_size,
             } => {
-                let shape = array_shape(array_type_index, type_kinds)?;
+                let shape = array_element_shape(type_kinds, array_type_index)?;
                 let mut slots = Vec::new();
                 for _ in 0..array_size {
                     slots.push(shape.wrap(&pop(&mut stack)?)?);
@@ -298,6 +302,26 @@ pub(crate) fn const_expr_to_rust(
     single_result(stack, "global initializer")
 }
 
+/// The functions `expr` takes a reference to.
+pub(crate) fn ref_funcs(expr: &ConstExpr<'_>) -> Result<Vec<u32>, TranspileError> {
+    let mut funcs = Vec::new();
+    for op in expr.get_operators_reader() {
+        if let Operator::RefFunc { function_index } = op? {
+            funcs.push(function_index);
+        }
+    }
+    Ok(funcs)
+}
+
+/// Whether `expr` is a lone `ref.null`.
+pub(crate) fn is_ref_null(expr: &ConstExpr<'_>) -> Result<bool, TranspileError> {
+    let mut ops = expr.get_operators_reader();
+    Ok(matches!(
+        (ops.read()?, ops.read()?),
+        (Operator::RefNull { .. }, Operator::End)
+    ))
+}
+
 /// Whether `expr` converts between `extern` and `any`.
 pub(crate) fn bridges_extern(expr: &ConstExpr<'_>) -> Result<bool, TranspileError> {
     for op in expr.get_operators_reader() {
@@ -308,18 +332,6 @@ pub(crate) fn bridges_extern(expr: &ConstExpr<'_>) -> Result<bool, TranspileErro
     Ok(false)
 }
 
-/// What `global.get` of the earlier defined global `g` spells: the local the
-/// constructor bound it to (see [`GlobalInfo::is_bound`]), or its initializer.
-fn global_read(g: &GlobalInfo, index: u32, type_kinds: &[CompositeKind]) -> String {
-    if !g.is_bound(type_kinds) {
-        format!("({})", g.init)
-    } else if is_gc_table_element(g.ty, type_kinds) {
-        format!("__g{index}.clone()")
-    } else {
-        format!("__g{index}")
-    }
-}
-
 fn pop(stack: &mut Vec<String>) -> Result<String, TranspileError> {
     stack.pop().ok_or(TranspileError::StackUnderflow)
 }
@@ -328,24 +340,10 @@ fn struct_shapes(
     index: u32,
     type_kinds: &[CompositeKind],
 ) -> Result<Vec<SlotShape>, TranspileError> {
-    match usize::try_from(index).ok().and_then(|i| type_kinds.get(i)) {
-        Some(CompositeKind::Struct(fields)) => fields
-            .iter()
-            .map(|f| SlotShape::of(f.storage, type_kinds))
-            .collect(),
-        _ => Err(TranspileError::unsupported(format!(
-            "type {index} is not a struct"
-        ))),
-    }
-}
-
-fn array_shape(index: u32, type_kinds: &[CompositeKind]) -> Result<SlotShape, TranspileError> {
-    match usize::try_from(index).ok().and_then(|i| type_kinds.get(i)) {
-        Some(CompositeKind::Array(element)) => SlotShape::of(element.storage, type_kinds),
-        _ => Err(TranspileError::unsupported(format!(
-            "type {index} is not an array"
-        ))),
-    }
+    struct_fields(type_kinds, index)?
+        .iter()
+        .map(|f| SlotShape::of(f.storage, type_kinds))
+        .collect()
 }
 
 /// Combine the top two operands with the wrapping method `method`.
@@ -362,6 +360,7 @@ mod tests {
     use wasmparser::{BinaryReader, ValType};
 
     use super::*;
+    use crate::codegen::GlobalInfo;
     // Constant expressions are built from raw bytes, bypassing validation, so the
     // evaluator's own defences (type mismatch, underflow, leftovers) are reachable.
     const I32_NEG1: [u8; 2] = [0x41, 0x7f];

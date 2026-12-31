@@ -6,7 +6,8 @@ use crate::TranspileError;
 use crate::codegen::helpers::{checked_place, table_accessor};
 use crate::codegen::{
     DataSegment, ElemSegment, MemInfo, ModuleCtx, ModuleParts, SegOffset, TableFill,
-    WASM_PAGE_SIZE, index_u32, is_gc_table_element, rust_type, table_elem_rust, table_null,
+    WASM_PAGE_SIZE, bound_local, index_u32, is_gc_table_element, rust_type, table_elem_rust,
+    table_null,
 };
 
 /// Open a block that reads a runtime segment offset once, as `off`. `host` names
@@ -429,7 +430,11 @@ impl<'a> CtorPlan<'a> {
             if g.is_bound(self.ctx.type_kinds) {
                 let index = imported + i;
                 let ty = rust_type(g.ty, self.ctx.type_kinds)?;
-                lines.push(format!("    let __g{index}: {ty} = {};", g.init));
+                lines.push(format!(
+                    "    let {}: {ty} = {};",
+                    bound_local(index),
+                    g.init
+                ));
             }
         }
         Ok(())
@@ -438,13 +443,9 @@ impl<'a> CtorPlan<'a> {
     fn global_init_lines(&self, inner: &mut Vec<String>) {
         for (i, g) in self.parts.globals.iter().enumerate() {
             let index = self.layout.global_base + i;
-            let value = if !g.is_bound(self.ctx.type_kinds) {
-                g.init.clone()
-            } else if is_gc_table_element(g.ty, self.ctx.type_kinds) {
-                format!("__g{index}.clone()")
-            } else {
-                format!("__g{index}")
-            };
+            let value = g
+                .bound_read(index, self.ctx.type_kinds)
+                .unwrap_or_else(|| g.init.clone());
             inner.push(format!("        g{index}: {value},"));
         }
     }

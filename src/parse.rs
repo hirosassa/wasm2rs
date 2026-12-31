@@ -709,11 +709,8 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
     ) -> Result<(), TranspileError> {
         for global in reader {
             let global = global?;
-            for op in global.init_expr.get_operators_reader() {
-                if let wasmparser::Operator::RefFunc { function_index } = op? {
-                    self.global_funcs.push(function_index);
-                }
-            }
+            self.global_funcs
+                .extend(codegen::ref_funcs(&global.init_expr)?);
             let init = codegen::const_expr_to_rust(
                 &global.init_expr,
                 &self.types.kinds,
@@ -819,20 +816,16 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                         "table initializer that converts between extern and any".into(),
                     ));
                 }
-                for op in expr.get_operators_reader() {
-                    if let wasmparser::Operator::RefFunc { function_index } = op? {
-                        self.global_funcs.push(function_index);
-                    }
+                self.global_funcs.extend(codegen::ref_funcs(expr)?);
+                // Slots start null anyway, and a linked module cannot carry an expression.
+                if !codegen::is_ref_null(expr)? {
+                    table.init = Some(codegen::TableFill::Expr(codegen::const_expr_to_rust(
+                        expr,
+                        &self.types.kinds,
+                        &self.imported_globals,
+                        &self.globals,
+                    )?));
                 }
-                let init = codegen::const_expr_to_rust(
-                    expr,
-                    &self.types.kinds,
-                    &self.imported_globals,
-                    &self.globals,
-                )?;
-                // A null is every slot's default already, and the linker takes no
-                // expression from an appended module.
-                table.init = (init != "GcRef::Null").then_some(codegen::TableFill::Expr(init));
                 continue;
             }
             let init = eval_ref_const(

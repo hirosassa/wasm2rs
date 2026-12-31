@@ -107,12 +107,29 @@ pub(crate) enum TableFill {
     Expr(String),
 }
 
+/// The constructor local a bound global `index` lives in.
+pub(crate) fn bound_local(index: usize) -> String {
+    format!("__g{index}")
+}
+
 impl GlobalInfo {
     /// Whether the constructor evaluates the initializer once into a `__g{index}`
     /// local, which later constant expressions read: an allocation or a boxed
     /// reference spelled twice would be two objects.
     pub(crate) fn is_bound(&self, kinds: &[CompositeKind]) -> bool {
         self.bridges_extern || is_gc_table_element(self.ty, kinds)
+    }
+
+    /// How to read the local global `index` is bound to (a managed reference is
+    /// cloned), or `None` when it is not bound.
+    pub(crate) fn bound_read(&self, index: usize, kinds: &[CompositeKind]) -> Option<String> {
+        let clone = if is_gc_table_element(self.ty, kinds) {
+            ".clone()"
+        } else {
+            ""
+        };
+        self.is_bound(kinds)
+            .then(|| format!("{}{clone}", bound_local(index)))
     }
 }
 
