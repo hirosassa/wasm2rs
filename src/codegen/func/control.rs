@@ -619,16 +619,11 @@ impl<'a> super::FuncGen<'a> {
         // The trampoline steps `cur_var` (initially the resumed handle); a plain
         // resume steps the fixed handle directly.
         let cur_var = self.fresh_temp();
-        // The switcher that the latest hop parked (null before the first one).
-        let parked_var = self.fresh_temp();
         if has_switch {
             self.line(format!("let mut {cur_var}: u32 = {handle_var};"));
-            self.line(format!("let mut {parked_var}: u32 = u32::MAX;"));
             self.line("'drive: loop {");
-            // Every trip goes through a `cont_step`, which is a checkpoint.
-            self.line(format!(
-                "match self.cont_step_from({cur_var}, &{args_var}, {parked_var}) {{"
-            ));
+            // Every trip goes through `cont_step`, which is a checkpoint.
+            self.line(format!("match self.cont_step({cur_var}, &{args_var}) {{"));
         } else {
             self.line(format!(
                 "match self.cont_step({handle_var}, &{args_var}) {{"
@@ -650,7 +645,7 @@ impl<'a> super::FuncGen<'a> {
                     self.emit_resume_on_label(tag, label, &handle_var)?;
                 }
                 wasmparser::Handle::OnSwitch { tag } => {
-                    // Follow the switch: `cont_step_from` has already reified the parked
+                    // Follow the switch: `cont_step` has already reified the parked
                     // switcher (`cur_var`), so append its handle as the target's
                     // trailing self-reference and drive the target with the switch
                     // payload as its injected args.
@@ -661,9 +656,8 @@ impl<'a> super::FuncGen<'a> {
                     // The switcher becomes the target's self-reference.
                     self.line(format!("let __self = self.cont_next({cur_var});"));
                     self.line("let mut __next = __sa; __next.push(__self as i64);");
-                    self.line(format!(
-                        "{cur_var} = __tgt; {args_var} = __next; {parked_var} = __self;"
-                    ));
+                    self.line(format!("{cur_var} = __tgt; {args_var} = __next;"));
+                    self.line("self.cont_parked = __self;");
                     self.line("continue 'drive;");
                     self.line("}");
                 }

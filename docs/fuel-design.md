@@ -284,13 +284,13 @@ continuations and a cycle in the call graph must pass through an ordinary functi
 checkpoints are:
 
 - every `loop` header, in step functions as in ordinary ones (the generic loop lowering);
-- **one charge per resume step**, at the top of `cont_step_from` (which `cont_step` calls), before the continuation is
+- **one charge per resume step**, at the top of `cont_step`, before the continuation is
   taken out of its slot. This is *per drive*, not per frame: a step that re-drives a nested
   checkpoint callee frame is charged once, whereas the same call chain in ordinary
   functions is charged once per function. A trap here leaves the continuation parked, so it
   can be resumed after a refuel;
 - the `'drive` trampoline of `resume ... (on $t switch)` needs none of its own: each trip
-  calls `cont_step_from`, so two continuations that switch back and forth pay one unit per hop;
+  calls `cont_step`, so two continuations that switch back and forth pay one unit per hop;
 - an ordinary function with a `resume`/`switch` counts as having a call (it runs guest
   code), so the leaf rule above does not skip it. Without this, `f -> resume -> step -> f`
   would be an unmetered cycle.

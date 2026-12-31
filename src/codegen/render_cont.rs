@@ -280,20 +280,10 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         // continuation's first step they are the body's parameters; a
         // parameter-less body simply ignores the (empty) slice.
         "pub fn cont_step(&mut self, __h: u32, __args: &[i64]) -> StepResult {".to_string(),
-        "    self.cont_step_from(__h, __args, u32::MAX)".to_string(),
-        "}".to_string(),
-        String::new(),
-        // A switch passes the handle of the parked switcher as `__parked`, which only
+        // A `switch` leaves the handle of the parked switcher in `cont_parked`, which only
         // the target is about to receive. A trap before the target runs frees its slot.
-        "fn cont_abandon(&mut self, __parked: u32) {".to_string(),
-        "    if __parked != u32::MAX { self.cont_discard(__parked); }".to_string(),
-        "}".to_string(),
-        String::new(),
-        // `pub` like the other methods a generated `resume` calls.
-        "#[doc(hidden)]".to_string(),
-        "pub fn cont_step_from(&mut self, __h: u32, __args: &[i64], __parked: u32) -> StepResult {"
-            .to_string(),
-        "    if __parked != u32::MAX && !self.cont_live(__h) { self.cont_abandon(__parked); }"
+        "    let __parked = std::mem::replace(&mut self.cont_parked, u32::MAX);".to_string(),
+        "    if __parked != u32::MAX && !self.cont_live(__h) { self.cont_discard(__parked); }"
             .to_string(),
         format!("    let __i = {};", cont_slot_call(ctx, "resume")),
     ]);
@@ -305,7 +295,11 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         .iter()
         .filter(|c| c.0)
     {
-        let check = check.replacen("trap_", "self.cont_abandon(__parked); trap_", 1);
+        let check = check.replacen(
+            "trap_",
+            "if __parked != u32::MAX { self.cont_discard(__parked); } trap_",
+            1,
+        );
         lines.push(format!("    {check}"));
     }
     lines.push(
