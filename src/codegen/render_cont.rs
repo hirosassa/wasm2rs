@@ -168,9 +168,16 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
             "panic!(\"{}\", __what)".to_string(),
         )
     };
+    // Without a body there is no object to store (the module only resumes or binds a null
+    // reference, or creates from one): `cont_new` is the trapping `match` alone.
+    let bodiless = ctx.cont.bodies.is_empty();
     let mut lines = vec![
         "pub fn cont_new(&mut self, __funcidx: u32) -> u32 {".to_string(),
-        "    let __obj = match __funcidx {".to_string(),
+        if bodiless {
+            "    match __funcidx {".to_string()
+        } else {
+            "    let __obj = match __funcidx {".to_string()
+        },
     ];
     for n in &ctx.cont.bodies {
         lines.push(format!(
@@ -186,10 +193,16 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
             rt_name(Rt::TrapNullReference)
         ));
     }
+    lines.extend(["        _ => panic!(\"cont.new: not a continuation function\"),".to_string()]);
+    lines.extend(if bodiless {
+        vec!["    }".to_string()]
+    } else {
+        vec![
+            "    };".to_string(),
+            "    self.cont_alloc(Box::new(__obj))".to_string(),
+        ]
+    });
     lines.extend([
-        "        _ => panic!(\"cont.new: not a continuation function\"),".to_string(),
-        "    };".to_string(),
-        "    self.cont_alloc(Box::new(__obj))".to_string(),
         "}".to_string(),
         String::new(),
         // Store `__obj` in a free slot (or a new one) and mint its handle. The last
@@ -331,6 +344,12 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         lines.push("            }".to_string());
         lines.push("        }".to_string());
     }
+    // no object exists then, so `cont_slot` has trapped already
+    if bodiless {
+        lines.push(
+            "        _ => None::<StepResult>.expect(\"no continuation exists\"),".to_string(),
+        );
+    }
     lines.push(
         "    })).unwrap_or_else(|__e| { self.cont_release(__i); std::panic::resume_unwind(__e) });"
             .to_string(),
@@ -378,6 +397,9 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         lines.push(format!(
             "        ContObj::C{n}(__f) => __f.bound.extend_from_slice(__prefix),"
         ));
+    }
+    if bodiless {
+        lines.push("        _ => {}".to_string());
     }
     lines.extend([
         "    }".to_string(),

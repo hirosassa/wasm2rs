@@ -523,7 +523,7 @@ impl<'a> CtorPlan<'a> {
             inner.push("        epoch: std::sync::Arc::default(),".to_string());
             inner.push("        epoch_deadline: u64::MAX,".to_string());
         }
-        if !self.ctx.cont.bodies.is_empty() {
+        if self.ctx.cont.runtime {
             inner.push("        conts: Vec::new(),".to_string());
             inner.push("        cont_free: Vec::new(),".to_string());
             inner.push("        cont_parked: u32::MAX,".to_string());

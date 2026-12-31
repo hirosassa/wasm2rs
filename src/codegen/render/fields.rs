@@ -178,7 +178,7 @@ pub(super) fn instance_field_lines(
     // object in a free slot and returns a generation-tagged handle to it; a slot
     // whose continuation has run to completion (one-shot, consumed on return) is
     // recycled.
-    if !ctx.cont.bodies.is_empty() {
+    if ctx.cont.runtime {
         lines.push("    conts: Vec<ContSlot>,".to_string());
         // Indices of slots whose continuation has returned, ready for reuse.
         lines.push("    cont_free: Vec<u32>,".to_string());
