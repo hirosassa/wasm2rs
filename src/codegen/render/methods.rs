@@ -3,7 +3,9 @@
 use super::Layout;
 use super::threads::{pthread_create_js_lines, thread_spawn_lines};
 use crate::codegen::helpers::{HELPER_ORDER, helper_lines, shared_helper_lines};
-use crate::codegen::wasi::{WasiAccess, confine_lines, guest_range_lines, iov_loop_lines};
+use crate::codegen::wasi::{
+    WasiAccess, confine_lines, guest_range_lines, iov_loop_lines, raises_typed_memory_trap,
+};
 use crate::codegen::{Helper, ImportInfo, WasiFn};
 use std::collections::HashSet;
 
@@ -15,14 +17,17 @@ pub(super) fn wasi_method_lines(
     shared: bool,
     memory64: bool,
     typed_trap_type: bool,
+    typed_traps: bool,
     epoch: bool,
 ) -> Vec<String> {
+    let typed = raises_typed_memory_trap(imports, typed_traps);
     let wasi_files = layout.wasi_files;
     let access = WasiAccess {
         shared_memory: shared,
         locked_fds: layout.wasi_threads && wasi_files,
         wide: memory64,
         epoch,
+        typed,
     };
     let mut inner: Vec<String> = Vec::new();
     let mut wasi_emitted: Vec<WasiFn> = Vec::new();
@@ -33,7 +38,7 @@ pub(super) fn wasi_method_lines(
         inner.extend(confine_lines());
     }
     if imports.iter().any(|im| im.wasi.is_some()) {
-        inner.extend(guest_range_lines());
+        inner.extend(guest_range_lines(typed));
     }
     if imports
         .iter()

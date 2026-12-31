@@ -1706,3 +1706,151 @@ fn continuation_trap_variants_are_emitted_only_when_typed_and_used() {
     let plain = transpile_typed(r#"(module (func (export "u") unreachable))"#, true);
     assert!(!plain.contains("ConsumedContinuation"), "{plain}");
 }
+
+/// Each export hands a native WASI import a pointer outside the one-page memory.
+const WASI_OOB: &str = r#"(module
+    (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "random_get" (func $random (param i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "clock_res_get" (func $res (param i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "args_get" (func $args (param i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "path_open"
+      (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+    (memory 1)
+    (data (i32.const 0) "\00\00\02\00\04\00\00\00")
+    (func (export "iov_record") (drop (call $write (i32.const 1) (i32.const 65532) (i32.const 1) (i32.const 8))))
+    (func (export "iov_buffer") (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8))))
+    (func (export "nwritten") (drop (call $write (i32.const 1) (i32.const 0) (i32.const 0) (i32.const -2))))
+    (func (export "random") (drop (call $random (i32.const 65535) (i32.const 2))))
+    (func (export "res") (drop (call $res (i32.const 0) (i32.const 65536))))
+    (func (export "args") (drop (call $args (i32.const 0) (i32.const -1))))
+    (func (export "poll") (drop (call $poll (i32.const 65500) (i32.const 0) (i32.const 1) (i32.const 0))))
+    (func (export "path")
+      (drop (call $open (i32.const 3) (i32.const 0) (i32.const 65536) (i32.const 1) (i32.const 0)
+        (i64.const 0) (i64.const 0) (i32.const 0) (i32.const 0)))))"#;
+
+#[test]
+fn a_wasi_pointer_out_of_bounds_is_a_typed_memory_trap() {
+    let body: String = [
+        "iov_record",
+        "iov_buffer",
+        "nwritten",
+        "random",
+        "res",
+        "args",
+        "poll",
+        "path",
+    ]
+    .iter()
+    .map(|name| {
+        format!("assert_eq!(trap_of(|| inst.{name}()), Wasm2RsTrap::OutOfBoundsMemoryAccess);\n")
+    })
+    .collect();
+    compile_run_with(
+        "typed_traps_wasi_oob",
+        WASI_OOB,
+        typed_named(),
+        &format!("{CATCH}\nlet mut inst = Instance::new();\n{body}"),
+    );
+}
+
+#[test]
+fn a_wasi_span_past_the_address_space_is_a_typed_memory_trap() {
+    // In a memory64 module `iovs + 16` overflows `u64`, before any slicing.
+    let wat = r#"(module
+        (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i64 i64 i64) (result i32)))
+        (import "wasi_snapshot_preview1" "random_get" (func $random (param i64 i64) (result i32)))
+        (memory i64 1)
+        (func (export "run") (drop (call $write (i32.const 1) (i64.const -1) (i64.const 1) (i64.const 0))))
+        (func (export "huge") (drop (call $random (i64.const 0) (i64.const -1)))))"#;
+    compile_run_with(
+        "typed_traps_wasi_span",
+        wat,
+        typed_named(),
+        &format!(
+            "{CATCH}\nlet mut inst = Instance::new();\n\
+             assert_eq!(trap_of(|| inst.run()), Wasm2RsTrap::OutOfBoundsMemoryAccess);\n\
+             assert_eq!(trap_of(|| inst.huge()), Wasm2RsTrap::OutOfBoundsMemoryAccess);"
+        ),
+    );
+}
+
+#[test]
+fn a_wasi_pointer_out_of_bounds_of_a_shared_memory_is_a_typed_memory_trap() {
+    let wat = r#"(module
+        (import "wasi_snapshot_preview1" "clock_res_get" (func $res (param i32 i32) (result i32)))
+        (memory 1 1 shared)
+        (func (export "run") (drop (call $res (i32.const 0) (i32.const 65532)))))"#;
+    compile_run_with(
+        "typed_traps_wasi_shared",
+        wat,
+        typed_named(),
+        &format!(
+            "{CATCH}\nlet mut inst = Instance::new();\n\
+             assert_eq!(trap_of(|| inst.run()), Wasm2RsTrap::OutOfBoundsMemoryAccess);"
+        ),
+    );
+}
+
+#[test]
+fn an_active_data_segment_out_of_bounds_is_a_typed_memory_trap() {
+    compile_run_with(
+        "typed_traps_data_segment",
+        r#"(module (memory 1) (data (i32.const 65535) "ab"))"#,
+        TranspileOptions::default(),
+        &format!(
+            "{CATCH}\nassert_eq!(trap_of(Instance::new), Wasm2RsTrap::OutOfBoundsMemoryAccess);"
+        ),
+    );
+}
+
+/// A host lending `memory` and `table` smaller than the segments need, and the
+/// offset global.
+#[test]
+fn a_segment_past_a_host_owned_memory_or_table_is_a_typed_trap() {
+    let data = r#"(module
+        (import "env" "memory" (memory 1))
+        (import "env" "base" (global i32))
+        (data (global.get 0) "ab"))"#;
+    compile_run_with(
+        "typed_traps_data_segment_host",
+        data,
+        TranspileOptions::default(),
+        &format!(
+            r#"{CATCH}
+            struct Host(Vec<u8>);
+            impl Imports for Host {{
+                fn memory(&self) -> &[u8] {{ &self.0 }}
+                fn memory_mut(&mut self) -> &mut Vec<u8> {{ &mut self.0 }}
+                fn get_global0(&self) -> i32 {{ 65535 }}
+            }}
+            assert_eq!(
+                trap_of(|| Instance::new(Host(vec![0; 65536]))),
+                Wasm2RsTrap::OutOfBoundsMemoryAccess
+            );"#
+        ),
+    );
+}
+
+#[test]
+fn an_active_element_segment_out_of_bounds_is_a_typed_table_trap() {
+    for (name, wat) in [
+        (
+            "typed_traps_elem_segment",
+            "(module (table 1 funcref) (func $f) (elem (i32.const 1) $f))",
+        ),
+        (
+            "typed_traps_elem_segment_empty",
+            "(module (table 1 funcref) (elem (i32.const 2) func))",
+        ),
+    ] {
+        compile_run_with(
+            name,
+            wat,
+            TranspileOptions::default(),
+            &format!(
+                "{CATCH}\nassert_eq!(trap_of(Instance::new), Wasm2RsTrap::OutOfBoundsTableAccess);"
+            ),
+        );
+    }
+}

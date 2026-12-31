@@ -16,6 +16,7 @@ use self::accessors::{
     epoch_accessor_lines, fuel_accessor_lines, memory_accessor_lines, table_accessor_lines,
 };
 use self::ctor::{constructor_lines, with_host_lines};
+pub(super) use self::ctor::{data_seg_may_trap, elem_seg_may_trap};
 use self::exports::EMSCRIPTEN_STACK_ENTRIES;
 pub(super) use self::exports::{entry_point_lines, internal_entry_names};
 use self::fields::instance_field_lines;
@@ -247,6 +248,7 @@ pub(super) fn render_module_head(
         ctx.memory.shared,
         parts.memories.first().is_some_and(|m| m.memory64),
         typed_trap_type,
+        ctx.typed_traps,
         ctx.epoch,
     ));
     inner.extend(inline_if_cgu(helper_method_lines(

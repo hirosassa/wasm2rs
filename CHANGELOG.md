@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- With typed traps (the default), an out-of-range pointer handed to a native WASI preview1 import is `Wasm2RsTrap::OutOfBoundsMemoryAccess` instead of a plain Rust panic (a slice index, or the `panic!` of `wasi_span` / `wasi_usize`). The `--no-typed-traps` output is unchanged.
+- With typed traps, an active data or element segment that does not fit at instantiation (`Instance::new`) is `OutOfBoundsMemoryAccess` / `OutOfBoundsTableAccess` instead of a plain Rust panic.
+
 ### Changed
 - On a shared memory, `rmw.add/sub/and/or/xor/xchg` (every width) use `fetch_add` / `fetch_sub` / `fetch_and` / `fetch_or` / `fetch_xor` / `swap` instead of a `compare_exchange_weak` loop (#595 measured the gap). Same results and wrap-around; `cmpxchg` and non-shared memories are unchanged, and only the runtime template differs (the generated function code is the same). On aarch64 with LSE (`ldadd`/`swp` instead of `casal` retries) a tight loop is 57% faster with one thread and 49-85% faster with 2-8 threads on one address; without LSE there is no difference. x86_64 is not measured.
 
