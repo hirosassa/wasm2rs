@@ -84,7 +84,8 @@ pub(crate) struct TableInfo {
     /// indices, sizes and lengths are `i64` instead of `i32`.
     pub table64: bool,
     /// The table's element type. An `exnref` or GC (`any` hierarchy) table stores
-    /// managed `GcRef`s, the others `u32` handles (see [`table_elem_rust`]); `table.get` pushes an operand of this type.
+    /// managed `GcRef`s, the others `u32` handles (see [`table_elem_rust`]);
+    /// `table.get` pushes an operand of this type.
     pub element: ValType,
     /// The value every initial entry holds; `None` starts them null.
     pub init: Option<TableFill>,

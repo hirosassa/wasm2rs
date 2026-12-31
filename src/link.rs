@@ -722,13 +722,21 @@ fn check_appended(ir: &ModuleIr<'_>, m: usize) -> Result<(), TranspileError> {
     Ok(())
 }
 
+/// An appended module's table in the merged module.
 fn copy_table(t: &codegen::TableInfo, init: Option<codegen::TableFill>) -> codegen::TableInfo {
+    // `check_appended` leaves only function types, so a typed element is a function
+    // reference; its type index is the appended module's and could name a main-module
+    // struct or array, making this a managed table.
+    let element = match t.element {
+        ValType::Ref(r) if matches!(r.heap_type(), HeapType::Concrete(_)) => ValType::FUNCREF,
+        other => other,
+    };
     codegen::TableInfo {
         min: t.min,
         max: t.max,
         imported: t.imported,
         table64: t.table64,
-        element: t.element,
+        element,
         init,
     }
 }

@@ -427,8 +427,8 @@ impl<'a> super::FuncGen<'a> {
         };
         let indices = bulk_init_indices(&dest, &src, &len, self.is_table64(table));
         if self.is_gc_table(table) {
-            // A managed table's segment holds only `ref.null` items so far, so initialising
-            // it writes nulls; the range is still checked against the segment.
+            // A managed table's segment holds only `ref.null` items so far, so
+            // initialising it writes nulls; the range is still checked against the segment.
             let seg_range = self.table_place("seg", "s..s + n", false);
             let dst_range = self.table_place(&format!("self.{get_mut}()"), "d..d + n", true);
             let (n, s, d) = indices;
