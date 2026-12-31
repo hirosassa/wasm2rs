@@ -127,3 +127,70 @@
     let mut pre = [0u8; 16];
     pre[8..16].copy_from_slice(&(@1@ as u64).to_le_bytes());
     @MEM_MUT@[Self::wasi_span(@2@ as u64, 16)].copy_from_slice(&pre);
+
+// `poll_oneoff` on the open descriptor `fd`: a file of the table is waited on (through a
+// duplicate, so the table is not locked meanwhile; one per descriptor, so repeating a
+// subscription cannot run the host out of them); stdio and the preopen are reported ready
+// at once.
+//# watch files
+    let file = match dups.get(&fd) {
+        Some(f) => Some(Ok(f.clone())),
+        None => @FDS@.get((fd as u32 as usize).wrapping_sub(4)).and_then(|s| s.as_ref()).map(|t| t.0.try_clone().map(std::rc::Rc::new)),
+    };
+    match file {
+        Some(Ok(f)) => {
+            dups.insert(fd, f.clone());
+            watched.push((userdata, tag, f));
+        }
+        Some(Err(e)) => events.push((userdata, tag, Self::wasi_errno(&e) as u16)),
+        None => events.push((userdata, tag, 0)),
+    }
+
+//# watch
+    events.push((userdata, tag, 0));
+
+// Block until the earliest clock is due (not at all when an event is already there) and
+// bind `wait`, the time up to which a clock counts as due.
+//# wait
+    let wait = if events.is_empty() {
+        clocks.iter().map(|c| c.1).min().unwrap_or_default()
+    } else {
+        std::time::Duration::ZERO
+    };
+    if !wait.is_zero() {
+        @SLEEP@
+    }
+
+//# wait files
+    // `None` waits for a descriptor alone: there is no clock and no event yet.
+    let limit = if events.is_empty() {
+        clocks.iter().map(|c| c.1).min()
+    } else {
+        Some(std::time::Duration::ZERO)
+    };
+    let start = std::time::Instant::now();
+    let polled = loop {
+        let left = limit.map(|l| l.saturating_sub(start.elapsed()));
+        @EPOCH_CHECK@
+        match Self::wasi_poll_files(&watched, @SLICE@) {
+            Ok(ready) if ready.contains(&true) || left == Some(std::time::Duration::ZERO) => break Ok(ready),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => break Err(Self::wasi_errno(&e) as u16),
+        }
+    };
+    let before = events.len();
+    for (i, &(userdata, tag, _)) in watched.iter().enumerate() {
+        match &polled {
+            Ok(ready) if ready[i] => events.push((userdata, tag, 0)),
+            Ok(_) => {}
+            Err(errno) => events.push((userdata, tag, *errno)),
+        }
+    }
+    let wait = if events.len() > before { start.elapsed() } else { limit.unwrap_or_default() };
+
+//# watched files
+    let mut watched: Vec<(u64, u8, std::rc::Rc<std::fs::File>)> = Vec::new();
+    let mut dups = std::collections::HashMap::<i32, std::rc::Rc<std::fs::File>>::new();
+
+//# watched

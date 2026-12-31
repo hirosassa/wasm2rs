@@ -684,6 +684,12 @@ pub(super) fn iov_loop_lines(files: bool, access: WasiAccess) -> Vec<String> {
         .collect()
 }
 
+/// `wasi_poll_files`, which `poll_oneoff` waits on the file table's descriptors with,
+/// emitted once per module that has both.
+pub(super) fn poll_files_lines() -> Vec<String> {
+    source_lines(include_str!("rt_src/wasi_poll.tpl"))
+}
+
 /// `wasi_span` / `wasi_usize`: guest `ptr + len` and byte-count arithmetic
 /// formed in `u64`, so a guest pointer near 0xFFFF_FFFF cannot wrap to low
 /// memory on a 32-bit `usize` host. A range past `usize::MAX` traps like any other
@@ -881,7 +887,17 @@ impl WasiAccess {
         } else {
             line
         };
+        let (epoch_check, slice) = if self.epoch {
+            (
+                "if self.epoch.load(std::sync::atomic::Ordering::Relaxed) >= self.epoch_deadline { trap_epoch_deadline(); }",
+                "Some(left.map_or(std::time::Duration::from_millis(10), |l| l.min(std::time::Duration::from_millis(10))))",
+            )
+        } else {
+            ("", "left")
+        };
         line.replace("@SLEEP@", sleep)
+            .replace("@EPOCH_CHECK@", epoch_check)
+            .replace("@SLICE@", slice)
             .replace("@STDIN_READ@", stdin)
             .replace("@MEM_MUT@", mem_mut)
             .replace("@MEM@", mem)
@@ -916,7 +932,9 @@ mod tests {
                         assert!(
                             !text.contains("@MEM")
                                 && !text.contains("@FDS")
-                                && !text.contains("@SLEEP"),
+                                && !text.contains("@SLEEP")
+                                && !text.contains("@EPOCH_CHECK")
+                                && !text.contains("@SLICE"),
                             "{text}"
                         );
                     }
