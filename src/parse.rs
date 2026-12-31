@@ -677,16 +677,12 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                         let expr = expr?;
                         self.global_funcs.extend(codegen::ref_funcs(&expr)?);
                         bridges_extern |= codegen::bridges_extern(&expr)?;
-                        items.push(if codegen::is_ref_null(&expr)? {
-                            None
-                        } else {
-                            Some(codegen::const_expr_to_rust(
-                                &expr,
-                                &self.types.kinds,
-                                &self.imported_globals,
-                                &self.globals,
-                            )?)
-                        });
+                        items.push(codegen::managed_const_to_rust(
+                            &expr,
+                            &self.types.kinds,
+                            &self.imported_globals,
+                            &self.globals,
+                        )?);
                     }
                     let placeholders = vec![u32::MAX; items.len()];
                     gc_items = Some(items);
@@ -849,14 +845,13 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                 }
                 self.global_funcs.extend(codegen::ref_funcs(expr)?);
                 // Slots start null anyway, and a linked module cannot carry an expression.
-                if !codegen::is_ref_null(expr)? {
-                    table.init = Some(codegen::TableFill::Expr(codegen::const_expr_to_rust(
-                        expr,
-                        &self.types.kinds,
-                        &self.imported_globals,
-                        &self.globals,
-                    )?));
-                }
+                table.init = codegen::managed_const_to_rust(
+                    expr,
+                    &self.types.kinds,
+                    &self.imported_globals,
+                    &self.globals,
+                )?
+                .map(codegen::TableFill::Expr);
                 continue;
             }
             let init = eval_ref_const(

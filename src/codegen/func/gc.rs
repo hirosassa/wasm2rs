@@ -441,20 +441,19 @@ impl super::FuncGen<'_> {
         type_index: u32,
         elem_index: u32,
         op: &str,
-    ) -> Result<(String, &'static str), TranspileError> {
+    ) -> Result<(String, String), TranspileError> {
         let managed = self.is_managed_segment(elem_index);
-        match self.array_element_shape(type_index)? {
-            SlotShape::Func(_) if !managed => {
-                Ok((format!("self.elem{elem_index}"), "GcSlot::Func(__seg[__i])"))
+        let shape = self.array_element_shape(type_index)?;
+        let seg = match shape {
+            SlotShape::Func(_) if !managed => format!("self.elem{elem_index}"),
+            SlotShape::Val(ValType::Ref(_)) if managed => format!("&self.elem{elem_index}"),
+            _ => {
+                return Err(TranspileError::unsupported(format!(
+                    "{op}: the segment does not fit the array element type"
+                )));
             }
-            SlotShape::Val(ValType::Ref(_)) if managed => Ok((
-                format!("&self.elem{elem_index}"),
-                "GcSlot::Ref(__seg[__i].clone())",
-            )),
-            _ => Err(TranspileError::unsupported(format!(
-                "{op}: the segment does not fit the array element type"
-            ))),
-        }
+        };
+        Ok((seg, shape.wrap("__seg[__i]")?))
     }
 
     /// The `matches!(<ty_expr>, d0 | d1 | ...)` membership test deciding whether

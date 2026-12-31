@@ -417,11 +417,7 @@ impl<'a> super::FuncGen<'a> {
 
     /// Whether element segment `elem_index` holds managed references.
     pub(super) fn is_managed_segment(&self, elem_index: u32) -> bool {
-        self.ctx
-            .elem_managed
-            .get(elem_index as usize)
-            .copied()
-            .unwrap_or(false)
+        self.ctx.elem_managed.get(elem_index as usize) == Some(&true)
     }
 
     pub(super) fn table_init(&mut self, elem_index: u32, table: u32) -> Result<(), TranspileError> {
@@ -443,8 +439,8 @@ impl<'a> super::FuncGen<'a> {
             let (n, s, d) = indices;
             self.line(format!(
                 "{{ let seg = {seg}; let n = {n}; let s = {s}; let d = {d}; \
-                 let tmp: Vec<GcRef> = {seg_range}.to_vec(); \
-                 {dst_range}.clone_from_slice(&tmp); }}"
+                 let mut tmp: Vec<GcRef> = {seg_range}.to_vec(); \
+                 {dst_range}.swap_with_slice(&mut tmp); }}"
             ));
             return Ok(());
         }

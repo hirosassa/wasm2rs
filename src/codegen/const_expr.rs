@@ -1,7 +1,7 @@
 use wasmparser::{ConstExpr, Operator};
 
 use super::{
-    CompositeKind, ImportedGlobalInfo, SlotShape, abstract_is_gc, any_of_extern,
+    CompositeKind, GlobalInfo, ImportedGlobalInfo, SlotShape, abstract_is_gc, any_of_extern,
     array_element_shape, concrete_is_gc, extern_of_any, gc_array_default, gc_array_of, gc_i31,
     gc_obj, i32_literal, i64_literal, struct_fields,
 };
@@ -171,7 +171,7 @@ pub(crate) fn const_expr_to_rust(
     expr: &ConstExpr<'_>,
     type_kinds: &[CompositeKind],
     imported: &[ImportedGlobalInfo],
-    defined: &[crate::codegen::GlobalInfo],
+    defined: &[GlobalInfo],
 ) -> Result<String, TranspileError> {
     let mut stack: Vec<String> = Vec::new();
     for op in expr.get_operators_reader() {
@@ -302,6 +302,20 @@ pub(crate) fn const_expr_to_rust(
     single_result(stack, "constant expression")
 }
 
+/// [`const_expr_to_rust`] for an expression of a managed reference type, `None`
+/// for a lone `ref.null`, which needs no evaluation.
+pub(crate) fn managed_const_to_rust(
+    expr: &ConstExpr<'_>,
+    type_kinds: &[CompositeKind],
+    imported: &[ImportedGlobalInfo],
+    defined: &[GlobalInfo],
+) -> Result<Option<String>, TranspileError> {
+    if is_ref_null(expr)? {
+        return Ok(None);
+    }
+    const_expr_to_rust(expr, type_kinds, imported, defined).map(Some)
+}
+
 /// The functions `expr` takes a reference to.
 pub(crate) fn ref_funcs(expr: &ConstExpr<'_>) -> Result<Vec<u32>, TranspileError> {
     let mut funcs = Vec::new();
@@ -314,7 +328,7 @@ pub(crate) fn ref_funcs(expr: &ConstExpr<'_>) -> Result<Vec<u32>, TranspileError
 }
 
 /// Whether `expr` is a lone `ref.null`.
-pub(crate) fn is_ref_null(expr: &ConstExpr<'_>) -> Result<bool, TranspileError> {
+fn is_ref_null(expr: &ConstExpr<'_>) -> Result<bool, TranspileError> {
     let mut ops = expr.get_operators_reader();
     Ok(matches!(
         (ops.read()?, ops.read()?),
@@ -360,7 +374,6 @@ mod tests {
     use wasmparser::{BinaryReader, ValType};
 
     use super::*;
-    use crate::codegen::GlobalInfo;
     // Constant expressions are built from raw bytes, bypassing validation, so the
     // evaluator's own defences (type mismatch, underflow, leftovers) are reachable.
     const I32_NEG1: [u8; 2] = [0x41, 0x7f];

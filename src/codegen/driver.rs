@@ -492,6 +492,15 @@ pub(crate) struct ModuleParts<'a> {
     /// host function import (see [`ModuleCtx::reentrant_imports`]).
     pub(crate) reentrant_imports: bool,
 }
+impl ModuleParts<'_> {
+    /// Whether some global initializer or element item converts between `extern`
+    /// and `any`, so the constructor itself uses `extern_box`.
+    pub(crate) fn consts_bridge_extern(&self) -> bool {
+        self.globals.iter().any(|g| g.bridges_extern)
+            || self.elements.iter().any(|e| e.bridges_extern)
+    }
+}
+
 /// Derive the translation context from a module's raw parts.
 ///
 /// Returns the [`ModuleCtx`] plus whether the module is *stateful* — i.e.
@@ -605,9 +614,7 @@ pub(crate) fn build_ctx<'a>(
         scan_bodies(funcs, parts.opts.jobs)
     })?;
     // A constant expression may convert between `extern` and `any` too.
-    let uses_extern_box = scan.uses_extern_box
-        || globals.iter().any(|g| g.bridges_extern)
-        || elements.iter().any(|e| e.bridges_extern);
+    let uses_extern_box = scan.uses_extern_box || parts.consts_bridge_extern();
     // Continuations carry per-instance state (the `conts` handle table), so any
     // module that creates one is stateful even without other mutable state.
     let cont_bodies = scan.cont_bodies;

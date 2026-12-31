@@ -6,8 +6,7 @@ use crate::TranspileError;
 use crate::codegen::helpers::{checked_place, table_accessor};
 use crate::codegen::{
     DataSegment, ElemSegment, MemInfo, ModuleCtx, ModuleParts, SegOffset, TableFill,
-    WASM_PAGE_SIZE, bound_local, index_u32, is_gc_table_element, rust_type, table_elem_rust,
-    table_null,
+    WASM_PAGE_SIZE, bound_local, index_u32, rust_type, table_elem_rust, table_null,
 };
 
 /// Open a block that reads a runtime segment offset once, as `off`. `host` names
@@ -322,12 +321,6 @@ impl<'a> CtorPlan<'a> {
                 format!("{ind}let _ = &{target}[{range}];")
             });
         }
-        let gc_table = self
-            .ctx
-            .table
-            .elements
-            .get(seg.table as usize)
-            .is_some_and(|e| is_gc_table_element(*e, self.ctx.type_kinds));
         for (k, f) in seg.funcs.iter().enumerate() {
             let idx = if runtime.is_some() {
                 format!("off.saturating_add({k})")
@@ -343,8 +336,8 @@ impl<'a> CtorPlan<'a> {
                         Some(items) if items.get(k).is_some_and(Option::is_some) => {
                             format!("__e{e}[{k}].clone()")
                         }
-                        _ if gc_table => "GcRef::Null".to_string(),
-                        _ => format!("{f}u32"),
+                        Some(_) => "GcRef::Null".to_string(),
+                        None => format!("{f}u32"),
                     },
                     |(_, global)| format!("{imports}.get_global{global}()"),
                 );
@@ -418,17 +411,10 @@ impl<'a> CtorPlan<'a> {
         Ok(())
     }
 
-    /// Whether some global initializer or element item boxes into `extern_box`,
-    /// which then has to exist before the struct literal.
-    fn binds_extern_box(&self) -> bool {
-        self.parts.globals.iter().any(|g| g.bridges_extern)
-            || self.parts.elements.iter().any(|e| e.bridges_extern)
-    }
-
     /// The locals constant expressions read (see [`GlobalInfo::is_bound`]),
     /// evaluated in global order before the struct literal.
     fn const_binding_lines(&self, lines: &mut Vec<String>) -> Result<(), TranspileError> {
-        if self.binds_extern_box() {
+        if self.parts.consts_bridge_extern() {
             lines.push("    let mut extern_box: Vec<GcRef> = Vec::new();".to_string());
         }
         let imported = self.layout.global_base;
@@ -524,7 +510,7 @@ impl<'a> CtorPlan<'a> {
         self.wasi_init_lines(inner);
         self.passive_init_lines(inner);
         if self.ctx.uses_extern_box {
-            inner.push(if self.binds_extern_box() {
+            inner.push(if self.parts.consts_bridge_extern() {
                 "        extern_box,".to_string()
             } else {
                 "        extern_box: Vec::new(),".to_string()
