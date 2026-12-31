@@ -92,6 +92,20 @@ make it pass, then refactor.
 - Add the test to the matching module under `tests/it/` (or add a module and register
   it in `tests/it/main.rs`).
 
+### Codegen snapshots
+
+`tests/snapshots/` holds the whole generated Rust of a few small modules, compared
+byte for byte by `tests/it/snapshot.rs`, so that a codegen change can be read as a
+diff in review. After an intended change (including one to a runtime helper), update
+the files and commit them with it:
+
+```bash
+UPDATE_SNAPSHOTS=1 cargo test --release --test it snapshot::
+```
+
+After rebasing onto a `main` that changed the codegen, run the command again rather
+than resolving conflicts in the snapshot files by hand.
+
 ### Spec testsuite
 
 `tests/spec/` holds a vendored subset of the official
