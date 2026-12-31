@@ -298,9 +298,9 @@ checkpoints are:
 **A continuation that traps is not resumable.** An unwind out of a step function (an
 out-of-fuel or epoch trap at a loop header inside it, or any other trap) drops the object
 that `cont_step` had taken out of its slot, so a later resume of that handle traps as a
-consumed continuation. With `--fuel`/`--epoch` `cont_step` catches the unwind, frees the
-slot (so repeated traps cannot exhaust the continuation table) and re-raises it. Only a
-trap at the `cont_step` entry charge leaves the continuation intact and resumable.
+consumed continuation. `cont_step` catches the unwind (in every build, metered or not),
+frees the slot (so repeated traps cannot exhaust the continuation table) and re-raises it.
+Only a trap at the `cont_step` entry charge leaves the continuation intact and resumable.
 
 The argument above depends on two restrictions the transpiler enforces today: a step
 function never contains `resume` (or `try`/`return_call` across a continuation), and the
