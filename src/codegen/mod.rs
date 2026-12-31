@@ -274,7 +274,7 @@ pub(crate) const COLD_OPT_ATTRS: [&str; 2] = [
 ];
 /// The attribute of a function whose name (from the `name` section or an export) holds a `__`
 /// that `rustc` does not take for snake case.
-pub(crate) const ALLOW_NAME: &str = "#[allow(non_snake_case)]";
+const ALLOW_NAME: &str = "#[allow(non_snake_case)]";
 /// [`ALLOW_NAME`] when the function identifier `ident` needs it: `rustc` takes a `__` for
 /// snake case only at its start or end.
 pub(crate) fn name_lint_attr(ident: &str) -> Option<&'static str> {
