@@ -71,6 +71,7 @@ pub(super) fn pthread_create_js_lines(layout: &Layout, typed_trap_type: bool) ->
 /// `ok_err` is the (success, failure) value the import returns. With
 /// `typed_trap_type` (typed traps, so the output defines `Wasm2RsTrap`) a typed payload, which
 /// bypasses the panic hook, has its `Display` printed ahead of `trap_msg`.
+/// The sibling instance is named `t`, which `split_crates` reads its calls by.
 fn spawn_thread_lines(
     layout: &Layout,
     typed_trap_type: bool,

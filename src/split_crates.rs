@@ -9,7 +9,7 @@
 //!
 //! - `wasm2rs_core`: the `Imports` trait, `Instance` with its fields and memory/table helpers,
 //!   and `trait Funcs<H>` with one associated function per function of the module and per
-//!   `call_ref_tN` dispatcher (and per step function and `cont_step` of continuations).
+//!   `call_ref_tN` dispatcher, per step function of continuations and per method of `ROUTED`.
 //! - `wasm2rs_part{k}`: a share of the functions, each with one more parameter
 //!   `F: Funcs<H>`; a call to another function is `F::funcN(__inst, ..)`.
 //! - `wasm2rs_top`: `struct Top` implementing `Funcs<H>` (it names the part of each function and
@@ -70,13 +70,19 @@ const HOST: Generics = Generics {
     args: "<H>",
     full: "<H: Imports>",
 };
+/// A host of a module that spawns threads: each thread gets a clone of it.
+const THREAD_HOST: Generics = Generics {
+    decl: "H: Imports + Clone + Send + 'static, ",
+    args: "<H>",
+    full: "<H: Imports + Clone + Send + 'static>",
+};
 const NO_HOST: Generics = Generics {
     decl: "",
     args: "",
     full: "",
 };
 
-/// A `call_ref_tN` method: its name, parameters after `&mut self`, what follows them, the item.
+/// A method of `Funcs` that is not a function (`call_ref_tN` or one of `ROUTED`): its name, parameters after `&mut self`, what follows them, the item.
 type Dispatcher<'a> = (&'a str, &'a str, &'a str, &'a Item<'a>);
 
 /// A function of the module: its `fn` line parsed, and its text.
@@ -134,16 +140,16 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
             deps: Vec::new(),
         }]);
     };
-    let generics = if lines.get(inst).is_some_and(|l| l.contains("<H: Imports>")) {
-        &HOST
-    } else if lines
-        .get(inst)
-        .is_some_and(|l| l.starts_with("pub struct Instance {"))
-    {
-        &NO_HOST
-    } else {
-        return Err(fail("`Instance` has generics this does not know"));
-    };
+    let generics = [&HOST, &THREAD_HOST]
+        .into_iter()
+        .find(|g| lines.get(inst).is_some_and(|l| l.contains(g.full)))
+        .or_else(|| {
+            lines
+                .get(inst)
+                .is_some_and(|l| l.starts_with("pub struct Instance {"))
+                .then_some(&NO_HOST)
+        })
+        .ok_or_else(|| fail("`Instance` has generics this does not know"))?;
     let hdr_end = if inst > 0 && lines.get(inst - 1).is_some_and(|l| l.starts_with("#[")) {
         inst - 1
     } else {
@@ -186,17 +192,24 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
                 || item.lines.iter().any(|l| calls_function(l))
         })
         .collect();
-    // the methods each item calls on `self`, found once
+    // the methods each item calls on `self`, or on the sibling instance `t` of a new thread,
+    // found once
     let callees: Vec<Vec<&str>> = items
         .iter()
         .map(|item| {
             let mut names = Vec::new();
             for l in item.lines {
-                for (at, _) in l.match_indices("self.") {
-                    let rest = l.get(at + 5..).unwrap_or_default();
-                    let len = rest.bytes().take_while(|&b| is_ident_byte(b)).count();
-                    if rest.get(len..).is_some_and(|r| r.starts_with('(')) {
-                        names.push(rest.get(..len).unwrap_or_default());
+                for recv in ["self.", "t."] {
+                    for (at, _) in l.match_indices(recv) {
+                        let before = l.get(..at).unwrap_or_default();
+                        if before.bytes().last().is_some_and(is_ident_byte) {
+                            continue;
+                        }
+                        let rest = l.get(at + recv.len()..).unwrap_or_default();
+                        let len = rest.bytes().take_while(|&b| is_ident_byte(b)).count();
+                        if rest.get(len..).is_some_and(|r| r.starts_with('(')) {
+                            names.push(rest.get(..len).unwrap_or_default());
+                        }
                     }
                 }
             }
@@ -232,15 +245,12 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
     }
 
     let mut dispatchers: Vec<Dispatcher> = Vec::new();
-    for item in top_items
-        .iter()
-        .filter(|i| i.name.starts_with("call_ref_t"))
-    {
+    for item in top_items.iter().filter(|i| is_in_funcs(i.name)) {
         let fn_line = item
             .lines
             .iter()
             .find(|l| l.contains("fn "))
-            .ok_or_else(|| fail("a dispatcher without a `fn` line"))?;
+            .ok_or_else(|| fail("a method of `Funcs` without a `fn` line"))?;
         let h = Header::parse(fn_line.trim_start())
             .ok_or_else(|| fail(format!("cannot read the signature `{fn_line}`")))?;
         dispatchers.push((h.name, h.params, h.after, item));
@@ -268,7 +278,6 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
         externs: slice(impl_end + 1, first_cgu.saturating_sub(1)),
         funcs: &funcs,
         dispatchers: &dispatchers,
-        steps: has_cont_step(&top_items),
     };
     let (core, part_texts, top) = std::thread::scope(|scope| {
         let core = scope.spawn(|| render_core(&core_text, generics));
@@ -476,26 +485,24 @@ fn ends_literal(line: &str) -> bool {
     slashes % 2 == 0
 }
 
-/// Whether `name`, called as a method of the instance, needs the functions of the module:
-/// `funcN`, `call_ref_tN`, a step function or `cont_step`, which drives them.
+/// The other methods of `Instance` that need the functions and that the functions call: what a
+/// `resume` calls, and the imports that run exports. They are in `Api`, and in `Funcs` for the
+/// parts. No export can take these names (see `export_names`).
+const ROUTED: [&str; 4] = [
+    "cont_step",
+    "wasi_thread_spawn",
+    "emscripten_pthread_create_js",
+    "emscripten_init_main_thread_js",
+];
+
+/// Whether the method `name` of an `impl Instance` in the top crate is also one of `Funcs`.
+fn is_in_funcs(name: &str) -> bool {
+    name.starts_with("call_ref_t") || ROUTED.contains(&name)
+}
+
+/// Whether `name`, called as a method of the instance, goes through `Funcs`.
 fn is_routed_method(name: &str) -> bool {
-    is_free_function(name) || name.starts_with("call_ref_t") || name == CONT_STEP
-}
-
-/// The method a `resume` calls. It is in `Api` for the host, and in `Funcs` for the parts.
-const CONT_STEP: &str = "cont_step";
-
-/// The signature of `cont_step` in `Funcs`, as `render_cont` writes the method.
-fn cont_step_sig(g: &Generics) -> String {
-    format!(
-        "fn {CONT_STEP}(__inst: &mut Instance{}, __h: u32, __args: &[i64]) -> StepResult",
-        g.args
-    )
-}
-
-/// Whether the module drives continuations (an export cannot take the name: `cont_` is reserved).
-fn has_cont_step(top_items: &[&Item]) -> bool {
-    top_items.iter().any(|i| i.name == CONT_STEP)
+    is_free_function(name) || is_in_funcs(name)
 }
 
 /// Whether the line calls a function of the module on `self`: `self.funcN(`,
@@ -738,8 +745,6 @@ struct CoreText<'a> {
     externs: &'a [&'a str],
     funcs: &'a [Func<'a>],
     dispatchers: &'a [Dispatcher<'a>],
-    /// Whether `Funcs` has `cont_step`.
-    steps: bool,
 }
 
 fn render_core(c: &CoreText, g: &Generics) -> String {
@@ -751,7 +756,6 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
         externs,
         funcs,
         dispatchers,
-        steps,
     } = *c;
     let mut s = String::from("#![allow(warnings)]\n");
     publicize(header, &mut s);
@@ -776,14 +780,7 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
     }
     s.push_str("}\n");
     publicize(externs, &mut s);
-    s.push_str(&format!(
-        "pub trait Funcs{}: Sized {{\n",
-        if g.full.is_empty() {
-            ""
-        } else {
-            "<H: Imports>"
-        }
-    ));
+    s.push_str(&format!("pub trait Funcs{}: Sized {{\n", g.full));
     for f in funcs {
         s.push_str(&format!(
             "    fn {}(__inst: &mut Instance{}{}){};\n",
@@ -801,9 +798,6 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
             params_of(&sub_self(params, g)),
             ret_text(&sub_self(ret, g))
         ));
-    }
-    if steps {
-        s.push_str(&format!("    {};\n", cont_step_sig(g)));
     }
     s.push_str("}\n");
     s
@@ -944,7 +938,8 @@ fn render_api(top_items: &[&Item], qual: &str) -> Result<(String, String), Trans
     Ok((sigs, bodies))
 }
 
-/// The dispatchers (`call_ref_tN`) as methods of `Top`.
+/// The methods of `Funcs` that are not functions, as `Top` implements them: a dispatcher
+/// (`call_ref_tN`) with its body, a method of `ROUTED` by calling the one of `Api`.
 fn render_dispatchers(
     dispatchers: &[Dispatcher],
     g: &Generics,
@@ -953,6 +948,17 @@ fn render_dispatchers(
     let mut s = String::new();
     for (name, params, after, item) in dispatchers {
         let ret = after.trim_end().trim_end_matches('{').trim_end();
+        if ROUTED.contains(name) {
+            let args = args_of(params);
+            s.push_str(&format!(
+                "    fn {name}(__inst: &mut Instance{}{}){} {{ __inst.{name}({}) }}\n",
+                g.args,
+                params_of(params),
+                ret_text(ret),
+                args.strip_prefix(", ").unwrap_or_default()
+            ));
+            continue;
+        }
         let fi = item
             .lines
             .iter()
@@ -1008,13 +1014,6 @@ fn render_top(
     let panicked = || fail("a render thread panicked");
     s.push_str(&funcs_text.map_err(|_| panicked())??);
     s.push_str(&dispatchers_text?);
-    if has_cont_step(top_items) {
-        // the method of `Api`
-        s.push_str(&format!(
-            "    {} {{ __inst.{CONT_STEP}(__h, __args) }}\n",
-            cont_step_sig(g)
-        ));
-    }
     s.push_str("}\n");
 
     let (sigs, bodies) = api.map_err(|_| panicked())??;
