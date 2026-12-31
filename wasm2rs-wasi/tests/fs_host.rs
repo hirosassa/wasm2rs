@@ -1349,3 +1349,111 @@ fn set_times_at_follows_links_up_to_the_sandbox_limit() {
     assert_eq!(set_times_bounded(&root, FOLLOW, "d/back"), Ok(()));
     assert_eq!(times_of(&root), (1_000, 2_000));
 }
+
+// `/dev/null` is writable by all and owned by root: the OS lets a non-owner set its times to
+// "now" (`UTIME_NOW`) but not to an explicit time. Both set-times calls must keep that apart.
+#[cfg(unix)]
+#[test]
+fn set_times_to_now_needs_no_ownership() {
+    use std::os::unix::fs::MetadataExt;
+    // checked up front, so that root does not rewrite the system's `/dev/null`
+    let me = std::fs::metadata(scratch("times-now-owner")).unwrap().uid();
+    if me == 0 || me == std::fs::metadata("/dev/null").unwrap().uid() {
+        return; // nothing to tell apart
+    }
+    let mut host = host_over(Path::new("/dev"), Access::ReadWrite);
+    let explicit = host.wasi_filesystem_types_method_descriptor_set_times_at(
+        ROOT,
+        FOLLOW,
+        "null".into(),
+        timestamp(1_000, 0),
+        timestamp(2_000, 0),
+    );
+    assert_eq!(explicit, Err(Fs::Access));
+    for path_flags in [FOLLOW, PathFlags(0)] {
+        assert_eq!(
+            host.wasi_filesystem_types_method_descriptor_set_times_at(
+                ROOT,
+                path_flags,
+                "null".into(),
+                NewTimestamp::Now,
+                NewTimestamp::Now,
+            ),
+            Ok(())
+        );
+    }
+    let null = open(&mut host, "null", OpenFlags(0), RW).unwrap();
+    // macOS `futimens` refuses `UTIME_NOW` from a non-owner, unlike its `utimensat`
+    let expected = if cfg!(target_os = "macos") {
+        Err(Fs::Access)
+    } else {
+        Ok(())
+    };
+    assert_eq!(
+        host.wasi_filesystem_types_method_descriptor_set_times(
+            null,
+            NewTimestamp::Now,
+            NewTimestamp::Now,
+        ),
+        expected
+    );
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+// Like a file, a directory's times are set by its owner without read permission.
+#[cfg(unix)]
+#[test]
+fn set_times_at_needs_no_read_permission_on_a_directory() {
+    let root = scratch("times-unreadable-dir");
+    std::fs::create_dir(root.join("d")).unwrap();
+    std::os::unix::fs::symlink("d", root.join("l")).unwrap();
+    for (path_flags, path) in [
+        (FOLLOW, "d"),
+        (PathFlags(0), "d"),
+        (FOLLOW, "d/"),
+        (FOLLOW, "d/."),
+        (FOLLOW, "l"),
+        (FOLLOW, "l/"),
+    ] {
+        set_mode(&root.join("d"), 0o000);
+        let result = set_times_bounded(&root, path_flags, path);
+        set_mode(&root.join("d"), 0o755);
+        assert_eq!(result, Ok(()), "{path:?}");
+        assert_eq!(times_of(&root.join("d")).1, 2_000, "{path:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn set_times_on_a_directory_descriptor_needs_no_read_permission() {
+    let root = scratch("times-unreadable-dir-descriptor");
+    std::fs::create_dir(root.join("d")).unwrap();
+    let mut host = host_over(&root, Access::ReadWrite);
+    let d = open(&mut host, "d", OpenFlags(0), DescriptorFlags::READ).unwrap();
+    // search permission stays: the directory is looked up as "." below itself
+    set_mode(&root.join("d"), 0o300);
+    let result = host.wasi_filesystem_types_method_descriptor_set_times(
+        d,
+        timestamp(1_000, 0),
+        timestamp(2_000, 0),
+    );
+    set_mode(&root.join("d"), 0o755);
+    assert_eq!(result, Ok(()));
+    assert_eq!(times_of(&root.join("d")).1, 2_000);
+}
+
+#[cfg(unix)]
+#[test]
+fn set_times_at_reports_a_symlink_loop_in_an_intermediate_component() {
+    let root = scratch("times-middle-loop");
+    std::os::unix::fs::symlink("b", root.join("a")).unwrap();
+    std::os::unix::fs::symlink("a", root.join("b")).unwrap();
+    for path_flags in [FOLLOW, PathFlags(0)] {
+        assert_eq!(set_times_bounded(&root, path_flags, "a/x"), Err(Fs::Loop));
+    }
+}

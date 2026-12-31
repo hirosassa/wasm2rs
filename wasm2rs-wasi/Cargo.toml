@@ -26,9 +26,15 @@ getrandom = { version = "0.4", optional = true }
 # swapped in after a check cannot lead out of a preopen.
 cap-std = "4"
 cap-fs-ext = "4"
+# Times of an open file, with the OS's "now" (already used by cap-std).
+fs-set-times = "0.20"
 # `gzip` is left out: the guest must see the body as it came (with its `content-encoding`),
 # not decoded.
 ureq = { version = "3.4.3", optional = true, default-features = false, features = ["rustls"] }
+
+# The ELOOP errno (already used by cap-std).
+[target.'cfg(unix)'.dependencies]
+rustix = "1"
 
 # Windows gives a file's volume serial and index only for an open handle; this reads them
 # through a safe wrapper (`unsafe_code` is denied here).

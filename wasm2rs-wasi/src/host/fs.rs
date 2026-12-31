@@ -99,6 +99,11 @@ pub(super) enum Fs {
 
 pub(super) fn io_error_code(e: std::io::Error) -> Fs {
     use std::io::ErrorKind::*;
+    // `std` has no stable `ErrorKind` for ELOOP
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
+        return Fs::Loop;
+    }
     match e.kind() {
         NotFound => Fs::NoEntry,
         PermissionDenied => Fs::Access,
@@ -403,9 +408,9 @@ impl WasiHost {
 /// `set-times-at`: sets the times of the entry `path` names below `dir`, following symlinks
 /// if `follow`. A symlink that is not followed is `unsupported`.
 ///
-/// Only a directory is opened: opening a FIFO with no writer blocks, and opening a file needs
-/// read permission. Everything else is set by name (`utimensat`, which never follows), so the
-/// links are followed here.
+/// Nothing is opened: opening a FIFO with no writer blocks, and opening a file or a directory
+/// needs read permission. The times are set by name (`utimensat`, which never follows), so
+/// the links are followed here.
 #[cfg(unix)]
 pub(super) fn set_times_below(
     dir: &Dir,
@@ -413,22 +418,19 @@ pub(super) fn set_times_below(
     follow: FollowSymlinks,
     times: RequestedTimes,
 ) -> Result<(), Fs> {
-    let spec = |t: Option<std::time::SystemTime>| {
-        t.map(|t| SystemTimeSpec::Absolute(cap_std::time::SystemTime::from_std(t)))
-    };
     let mut path = path.to_path_buf();
+    let mut names_dir = false;
     // as many links as the sandbox itself follows in one path, and the entry they lead to
     for _ in 0..=40 {
-        // A trailing `/` names a directory, through a symlink too; the sandbox's own `lstat`
-        // refuses that for a link, so the open decides.
+        // A trailing `/` names a directory, through a symlink too. It is dropped, as the
+        // sandbox would otherwise open the directory.
         let name = path.as_os_str().as_encoded_bytes();
-        let names_dir = name.ends_with(b"/") || name.ends_with(b"/.");
-        let meta = if names_dir {
-            None
-        } else {
-            Some(dir.symlink_metadata(&path).map_err(sandbox_error)?)
-        };
-        if meta.as_ref().is_some_and(|m| m.is_symlink()) {
+        if name.ends_with(b"/") || name.ends_with(b"/.") {
+            names_dir = true;
+            path = path.components().collect();
+        }
+        let meta = dir.symlink_metadata(&path).map_err(sandbox_error)?;
+        if meta.is_symlink() {
             if follow == FollowSymlinks::No {
                 return Err(Fs::Unsupported);
             }
@@ -437,16 +439,27 @@ pub(super) fn set_times_below(
                 return Err(Fs::NotPermitted);
             }
             path = path.parent().unwrap_or(Path::new("")).join(target);
-        } else if meta.is_none_or(|m| m.is_dir()) {
-            let file = open_for_set_times(dir, &path, follow).map_err(sandbox_error)?;
-            return file.set_times(times.into()).map_err(io_error_code);
+        } else if names_dir && !meta.is_dir() {
+            return Err(Fs::NotDirectory);
         } else {
-            return dir
-                .set_symlink_times(&path, spec(times.access), spec(times.modification))
-                .map_err(sandbox_error);
+            return set_entry_times(dir, &path, times).map_err(sandbox_error);
         }
     }
     Err(Fs::Loop)
+}
+
+/// Sets the times of `path` itself (a symlink is not followed) without opening it.
+#[cfg(unix)]
+pub(super) fn set_entry_times(
+    dir: &Dir,
+    path: &Path,
+    times: RequestedTimes,
+) -> std::io::Result<()> {
+    let spec = |t: RequestedTime| match t {
+        RequestedTime::Now => SystemTimeSpec::SymbolicNow,
+        RequestedTime::At(t) => SystemTimeSpec::Absolute(cap_std::time::SystemTime::from_std(t)),
+    };
+    dir.set_symlink_times(path, times.access.map(spec), times.modification.map(spec))
 }
 
 /// `set-times-at`: without `utimensat`, the entry is opened.
@@ -466,11 +479,12 @@ pub(super) fn set_times_below(
         return Err(Fs::Unsupported);
     }
     let file = open_for_set_times(dir, path, follow).map_err(sandbox_error)?;
-    file.set_times(times.into()).map_err(io_error_code)
+    set_file_times(&file, times).map_err(io_error_code)
 }
 
 /// Opens `path` below `dir` for `set-times`: a file or a directory, with the access to set
 /// its times.
+#[cfg(not(unix))]
 pub(super) fn open_for_set_times(
     dir: &Dir,
     path: &Path,
@@ -478,12 +492,6 @@ pub(super) fn open_for_set_times(
 ) -> std::io::Result<std::fs::File> {
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).follow(follow);
-    // a FIFO swapped in for the directory that was checked must not block the open
-    #[cfg(unix)]
-    {
-        use cap_fs_ext::OpenOptionsSyncExt as _;
-        options.nonblock(true);
-    }
     // Windows refuses SetFileTime on a handle without write-attributes access, which a
     // read-only open lacks; backup semantics lets the same open reach a directory.
     #[cfg(windows)]
@@ -498,24 +506,29 @@ pub(super) fn open_for_set_times(
     dir.open_with(path, &options).map(|f| f.into_std())
 }
 
+/// Sets the times of an open file.
+pub(super) fn set_file_times(file: &std::fs::File, times: RequestedTimes) -> std::io::Result<()> {
+    use fs_set_times::{SetTimes, SystemTimeSpec as FileSpec};
+    let spec = |t: RequestedTime| match t {
+        RequestedTime::Now => FileSpec::SymbolicNow,
+        RequestedTime::At(t) => FileSpec::Absolute(t),
+    };
+    SetTimes::set_times(file, times.access.map(spec), times.modification.map(spec))
+}
+
+/// A time to set: the OS's "now" or an explicit one. The OS asks only for write access if
+/// both times are "now", and for ownership otherwise.
+#[derive(Clone, Copy)]
+pub(super) enum RequestedTime {
+    Now,
+    At(std::time::SystemTime),
+}
+
 /// The times of a `set-times` call; `None` leaves that time as it is.
 #[derive(Clone, Copy)]
 pub(super) struct RequestedTimes {
-    access: Option<std::time::SystemTime>,
-    modification: Option<std::time::SystemTime>,
-}
-
-impl From<RequestedTimes> for std::fs::FileTimes {
-    fn from(requested: RequestedTimes) -> Self {
-        let mut times = Self::new();
-        if let Some(t) = requested.access {
-            times = times.set_accessed(t);
-        }
-        if let Some(t) = requested.modification {
-            times = times.set_modified(t);
-        }
-        times
-    }
+    access: Option<RequestedTime>,
+    modification: Option<RequestedTime>,
 }
 
 /// Reads the timestamps of a `set-times` call. Nanoseconds of a second or more, or a time too
@@ -524,16 +537,19 @@ pub(super) fn requested_times(
     access: NewTimestamp,
     modification: NewTimestamp,
 ) -> Result<RequestedTimes, Fs> {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
     let time = |t: NewTimestamp| match t {
         NewTimestamp::NoChange => Ok(None),
-        NewTimestamp::Now => Ok(Some(SystemTime::now())),
+        NewTimestamp::Now => Ok(Some(RequestedTime::Now)),
         NewTimestamp::Timestamp(Datetime {
             seconds,
             nanoseconds,
         }) if nanoseconds < 1_000_000_000 => {
             let since = Duration::new(seconds, nanoseconds);
-            UNIX_EPOCH.checked_add(since).map(Some).ok_or(Fs::Invalid)
+            UNIX_EPOCH
+                .checked_add(since)
+                .map(|t| Some(RequestedTime::At(t)))
+                .ok_or(Fs::Invalid)
         }
         NewTimestamp::Timestamp(_) => Err(Fs::Invalid),
     };
