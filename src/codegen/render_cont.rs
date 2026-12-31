@@ -257,8 +257,8 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         "    if __s.epoch <= CONT_REUSE_LIMIT { self.cont_free.push(__i as u32); }".to_string(),
         "}".to_string(),
         String::new(),
-        // The handle of the continuation that resuming `__h` just parked: the same
-        // slot at the generation parking left it at.
+        // The handle that replaces `__h` once a park or a `cont.bind` consumed it: the
+        // same slot at its current generation.
         "#[allow(dead_code)]".to_string(),
         "pub fn cont_next(&self, __h: u32) -> u32 {".to_string(),
         "    let __i = __h & CONT_IDX_MASK;".to_string(),
@@ -320,30 +320,37 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
     );
     lines.extend([
         // Both a suspend and a switch park the continuation, a return consumes it and
-        // recycles the slot. Parking advances the generation: the handle just resumed is
-        // consumed, and the caller reads the new one with `cont_next`. Retiring the slot
-        // at the end of the range would exhaust the table in a long-running generator, so
-        // it wraps, but only back to `base`: generations below that belong to earlier
-        // occupants. A stale handle of this continuation is accepted again after a whole
-        // cycle, at least `CONT_REUSE_LIMIT` parks.
+        // recycles the slot. Parking consumes the handle just resumed; the caller reads
+        // the new one with `cont_next`.
         "    if let StepResult::Suspend { .. } | StepResult::Switch { .. } = __r {".to_string(),
-        "        let __s = &mut self.conts[__i];".to_string(),
-        "        __s.obj = Some(__obj);".to_string(),
-        "        __s.epoch = if __s.epoch & CONT_GEN_MASK == CONT_GEN_MASK {".to_string(),
-        "            CONT_WRAPPED | __s.base".to_string(),
-        "        } else {".to_string(),
-        "            __s.epoch + 1".to_string(),
-        "        };".to_string(),
+        "        self.conts[__i].obj = Some(__obj);".to_string(),
+        "        self.cont_advance(__i);".to_string(),
         "    } else {".to_string(),
         "        self.cont_release(__i);".to_string(),
         "    }".to_string(),
         "    __r".to_string(),
         "}".to_string(),
         String::new(),
+        // Consume the outstanding handles of the live continuation in slot `__i`.
+        // Retiring the slot at the end of the range would exhaust the table in a
+        // long-running generator, so the generation wraps, but only back to `base`:
+        // generations below that belong to earlier occupants. A stale handle of this
+        // continuation is accepted again after a whole cycle, at least
+        // `CONT_REUSE_LIMIT` advances.
+        "#[allow(dead_code)]".to_string(),
+        "fn cont_advance(&mut self, __i: usize) {".to_string(),
+        "    let __s = &mut self.conts[__i];".to_string(),
+        "    __s.epoch = if __s.epoch & CONT_GEN_MASK == CONT_GEN_MASK {".to_string(),
+        "        CONT_WRAPPED | __s.base".to_string(),
+        "    } else {".to_string(),
+        "        __s.epoch + 1".to_string(),
+        "    };".to_string(),
+        "}".to_string(),
+        String::new(),
         // `cont.bind` appends its already-`i64`-erased leading arguments to the
-        // continuation's `bound` prefix and hands the (same, in this backend)
-        // handle back typed as the partially-applied continuation. The next
-        // resume prepends the prefix to its own arguments (see `cont_step`).
+        // continuation's `bound` prefix, consumes the handle and returns a new one,
+        // typed as the partially-applied continuation. The next resume prepends the
+        // prefix to its own arguments (see `cont_step`).
         "#[allow(dead_code)]".to_string(),
         "pub fn cont_bind(&mut self, __h: u32, __prefix: &[i64]) -> u32 {".to_string(),
         format!("    let __i = {};", cont_slot_call(ctx, "cont.bind")),
@@ -355,7 +362,12 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
             "        ContObj::C{n}(__f) => __f.bound.extend_from_slice(__prefix),"
         ));
     }
-    lines.extend(["    }".to_string(), "    __h".to_string(), "}".to_string()]);
+    lines.extend([
+        "    }".to_string(),
+        "    self.cont_advance(__i);".to_string(),
+        "    self.cont_next(__h)".to_string(),
+        "}".to_string(),
+    ]);
     lines
 }
 
