@@ -1154,3 +1154,17 @@ fn function_and_tag_imports_report_a_cycle_a_wrong_provider_or_a_missing_host() 
     );
     assert!(host.contains("host import (tag 0)"), "{host}");
 }
+
+#[test]
+fn a_linked_table_initialised_to_null_needs_no_initializer() {
+    let main = r#"(module (func (export "_start")))"#;
+    let lib = r#"(module
+        (table $t 2 anyref (ref.null any))
+        (func (export "is_null") (result i32) (ref.is_null (table.get $t (i32.const 1)))))"#;
+    link_and_run(
+        "null_gc_table",
+        &[wasm(main), wasm(lib)],
+        vec![ImportSources::default(), ImportSources::default()],
+        "let _ = Instance::new();",
+    );
+}

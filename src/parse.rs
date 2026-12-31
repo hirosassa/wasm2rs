@@ -830,7 +830,9 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
                     &self.imported_globals,
                     &self.globals,
                 )?;
-                table.init = Some(codegen::TableFill::Expr(init));
+                // A null is every slot's default already, and the linker takes no
+                // expression from an appended module.
+                table.init = (init != "GcRef::Null").then_some(codegen::TableFill::Expr(init));
                 continue;
             }
             let init = eval_ref_const(
