@@ -55,7 +55,7 @@ Authoritative text: `wasm2rs --help` and [cli-reference.md](cli-reference.md).
 
 | Flag | Related feature |
 |---|---|
-| `--simd-intrinsics` | SIMD: NEON/SSE2 bodies for integer lane ops (generated code contains `unsafe`) |
+| `--simd-intrinsics` | SIMD: NEON/SSE2 bodies for integer and some float lane ops (generated code contains `unsafe`) |
 | `--unsafe-memory` | Unchecked linear-memory access (not applied to shared memory) |
 | `--typed-traps` / `--no-typed-traps` | Traps as `Wasm2RsTrap` payloads (default) or string panics |
 | `--call-depth-limit=N`, `--fuel`, `--epoch` | Stack-depth, instruction-budget and wall-clock bounds |

@@ -2653,7 +2653,7 @@ typed_spec_test! {
 
 /// Replay a vendored SIMD `tests/spec/<file>.wast` with `simd_intrinsics` on, so the
 /// NEON/SSE2 lane helpers are checked against the same assertions as the scalar
-/// loops. Only the integer files are listed: the float helpers have no intrinsic path.
+/// loops. The float files listed are those with ops that have an intrinsic path.
 macro_rules! simd_intrinsics_spec_test {
     ($($name:ident => $file:literal),+ $(,)?) => {$(
         #[test]
@@ -2680,6 +2680,12 @@ simd_intrinsics_spec_test! {
     simd_intrinsics_spec_i64x2_arith => "simd_i64x2_arith",
     simd_intrinsics_spec_i64x2_arith2 => "simd_i64x2_arith2",
     simd_intrinsics_spec_i64x2_cmp => "simd_i64x2_cmp",
+    simd_intrinsics_spec_f32x4 => "simd_f32x4",
+    simd_intrinsics_spec_f32x4_arith => "simd_f32x4_arith",
+    simd_intrinsics_spec_f32x4_rounding => "simd_f32x4_rounding",
+    simd_intrinsics_spec_f64x2 => "simd_f64x2",
+    simd_intrinsics_spec_f64x2_arith => "simd_f64x2_arith",
+    simd_intrinsics_spec_f64x2_rounding => "simd_f64x2_rounding",
 }
 
 /// The threads-proposal files vendored under `tests/spec/threads/` (their names clash

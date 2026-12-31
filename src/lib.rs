@@ -336,11 +336,13 @@ pub struct TranspileOptions {
 
     /// Emit `core::arch` (NEON on aarch64, SSE2 on x86_64) bodies for the
     /// integer SIMD lane helpers (add/sub/mul/neg/abs, saturating add/sub,
-    /// `avgr_u`, integer compares) instead of the scalar per-lane loop, which
+    /// `avgr_u`, integer compares) and the float ops LLVM leaves scalar
+    /// (`f32x4`/`f64x2` min and max; `f64x2.sqrt` on aarch64; rounding on x86_64
+    /// without SSE4.1) instead of the scalar per-lane loop, which
     /// stays as the fallback on every other target. Results are bit-identical;
     /// the generated code gains `unsafe` blocks (a same-size `transmute` and
     /// intrinsic calls whose target feature the `cfg` guarantees), so it is off
-    /// by default. Float, shift and widening lane ops are unchanged.
+    /// by default. Other float, shift and widening lane ops are unchanged.
     pub simd_intrinsics: bool,
 
     /// Count the activations of the module's defined functions and trap with
