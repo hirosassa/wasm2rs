@@ -925,7 +925,7 @@ fn generate_module_pieces_with(
 
     // Free-function runtime helpers live at module scope, above the functions
     // (or the `struct Instance`) that call them, in both module shapes.
-    let rt_helpers = render_rt_helpers(&deps.rt, ctx.typed_traps);
+    let rt_helpers = render_rt_helpers(&deps.rt, ctx.typed_traps, deps.uses_eh);
     let simd_helpers = render_simd_helpers(&deps.simd, ctx.simd_intrinsics);
 
     // The exception type, then the runtime helpers, precede the module body.
@@ -981,7 +981,7 @@ fn generate_module_pieces_with(
             &ctx,
             &deps.helpers,
             &deps.dispatch_sigs,
-            super::runtime::defines_trap_type(&deps.rt, ctx.typed_traps),
+            ctx.typed_traps,
             side,
         )?;
         let mut tail = String::new();
@@ -1256,6 +1256,7 @@ pub(crate) fn generate_module_split(
     // The root is emitted last, once the used-helper/dispatch sets are complete.
     let root_deps = render::RootDeps {
         helpers: &deps.helpers,
+        uses_eh: deps.uses_eh,
         rt: &deps.rt,
         simd: &deps.simd,
         dispatch_sigs: &deps.dispatch_sigs,

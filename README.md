@@ -64,7 +64,7 @@ Main flags (all of them are described in [docs/cli-reference.md](docs/cli-refere
 | `--component` | Transpile a WebAssembly component (e.g. `wasm32-wasip2` output) in one step. |
 | `--dump` | Print a summary of the module and generate no code. |
 
-Also available: `--named-exports`, `--named-imports`, `--import-memory`, `--reentrant-imports`, `--split-dispatch=N`, `--hot-funcs=<file>`, `--profile-funcs`, `--outline=N`, `--cgu=N`, `--split-crates=N`, `--call-depth-limit=N`, `--fuel`, `--epoch`, `--time`, `--data-files`, `--no-data-files`, `--no-typed-traps` (traps are typed `Wasm2RsTrap` payloads by default, which print nothing to stderr; this keeps the string panics), `--typed-traps` (the default), `--extract-core`, `--wit-host`, `--glue`, `--external-types`.
+Also available: `--named-exports`, `--named-imports`, `--import-memory`, `--reentrant-imports`, `--split-dispatch=N`, `--hot-funcs=<file>`, `--profile-funcs`, `--outline=N`, `--cgu=N`, `--split-crates=N`, `--call-depth-limit=N`, `--fuel`, `--epoch`, `--time`, `--data-files`, `--no-data-files`, `--no-typed-traps` (traps are typed `Wasm2RsTrap` payloads by default, which print nothing to stderr; this keeps the string panics), `--typed-traps` (the default; `wasm2rs_catch(|| instance.func0())` returns a trap as a `Result`, see [Handling traps](docs/library-api.md#handling-traps)), `--extract-core`, `--wit-host`, `--glue`, `--external-types`.
 
 ### Examples
 

@@ -4,7 +4,7 @@ use super::exports::entry_point_lines;
 use super::imports::host_generics;
 use super::render_module;
 use crate::TranspileError;
-use crate::codegen::runtime::{defines_trap_type, render_rt_helpers};
+use crate::codegen::runtime::render_rt_helpers;
 use crate::codegen::{ALLOW, DataFiles, Helper, ModuleCtx, ModuleParts};
 use std::collections::HashSet;
 
@@ -123,6 +123,7 @@ pub(in crate::codegen) fn chunk_impl_open(parts: &ModuleParts<'_>) -> String {
 /// reference instead of four separate arguments.
 pub(in crate::codegen) struct RootDeps<'a> {
     pub(in crate::codegen) helpers: &'a HashSet<(Helper, u32)>,
+    pub(in crate::codegen) uses_eh: bool,
     pub(in crate::codegen) rt: &'a HashSet<crate::codegen::Rt>,
     pub(in crate::codegen) simd: &'a HashSet<&'static str>,
     pub(in crate::codegen) dispatch_sigs: &'a HashSet<u32>,
@@ -137,7 +138,7 @@ pub(in crate::codegen) fn render_lib_root(
     side: Option<&mut DataFiles>,
 ) -> Result<String, TranspileError> {
     let mut out = String::new();
-    let rt_helpers = render_rt_helpers(deps.rt, ctx.typed_traps);
+    let rt_helpers = render_rt_helpers(deps.rt, ctx.typed_traps, deps.uses_eh);
     if !rt_helpers.is_empty() {
         out.push_str(&rt_helpers);
         out.push('\n');
@@ -163,7 +164,7 @@ pub(in crate::codegen) fn render_lib_root(
             &[],
             deps.helpers,
             deps.dispatch_sigs,
-            defines_trap_type(deps.rt, ctx.typed_traps),
+            ctx.typed_traps,
             side,
         )?;
         out.push('\n');

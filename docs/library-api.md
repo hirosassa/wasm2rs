@@ -47,6 +47,45 @@ Code generation is configured through `TranspileOptions` (`unsafe_memory`, `simd
 
 Streaming/split transpilation is available via `transpile_split` / `transpile_split_with_options`, which take a `SplitOptions` (`SplitOptions::single_file()` for one file) and call a sink with each `SourceFile`. `transpile_split_files` / `transpile_split_files_with_options` (wrappers of `Transpiler::with_data_files(true)` with a split; the CLI itself builds a `Transpiler` / `ComponentTranspiler` and calls `with_data_files`, on unless `--no-data-files` is given) call the sink with an `OutputFile` whose `FileContent` is `Text` or `Bytes`: the bytes of each data segment of 4 KiB or more go to a `data_{n}.bin` side file that `lib.rs` pulls in with `include_bytes!`, so write every file next to `lib.rs`. `transpile_component_split` / `transpile_component_split_files` do the same for a component (the glue and `Exports` are appended to `lib.rs`, which is emitted last; both also return the lifted `Vec<WitExport>`). Errors are reported as `TranspileError`. `cargo_manifest` produces the recommended `Cargo.toml` for split output.
 
+## Handling traps
+
+With typed traps (the default) the generated code defines a helper that turns a
+failed call into a `Result`:
+
+```rust,ignore
+let mut instance = wasm2rs_catch(|| Instance::new(host))?;
+match wasm2rs_catch(|| instance.func1(3)) {
+    Ok(value) => println!("{value}"),
+    Err(Wasm2RsError::Trap(trap)) => eprintln!("trap: {trap}"),
+    // present when the module uses exception handling
+    Err(Wasm2RsError::Exception { tag }) => eprintln!("uncaught exception, tag {tag}"),
+}
+```
+
+Only a `Wasm2RsTrap` and a wasm exception nothing caught become `Err`. Every other
+panic resumes unwinding: one of a host function, a `wasm2rs_wasi::WasiTrap`, the
+component glue's `Wasm2RsGlueTrap`, and a host import called while another is
+running under `--reentrant-imports` (#608). The signatures of the exports are
+unchanged, `--no-typed-traps` output has no helper, and with a split output or
+`--split-crates` it is defined next to `Wasm2RsTrap` (the root file, or the core
+crate).
+
+What the helper does not do for you:
+
+- **Drop an `Instance` after a failed call.** The guest's state is not rolled back:
+  globals (the shadow stack pointer among them) and memory stay as the trap left
+  them, so later calls may misbehave.
+- **Pass `--call-depth-limit=N`** (`TranspileOptions::call_depth_limit`) if the guest
+  is not trusted or may recurse deeply. Without it a stack overflow aborts the
+  process, which nothing can catch. It stays opt-in.
+- **Do not pass `--unsafe-memory`** (`TranspileOptions::unsafe_memory`) for such a
+  guest: an out-of-bounds memory access is then undefined behavior, not an `Err`.
+- `proc_exit` ends the process (#602), and so does a trap on a `wasi-threads` child
+  thread (#603).
+- A trap during a continuation `resume` leaks its slot in a module built without
+  `--fuel` / `--epoch` (#604).
+- Under `panic = "abort"` nothing is caught.
+
 ## Using from `build.rs`
 
 Add `wasm2rs` as a build-dependency (`default-features = false`), transpile in `build.rs`, and `include!` the result:

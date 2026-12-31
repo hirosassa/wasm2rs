@@ -44,6 +44,7 @@ fn main() {
     println!("{}", m.glob());
     std::panic::set_hook(Box::new(|_| {}));
     println!("{}", std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.oob())).is_err());
+    println!("{}", wasm2rs_catch(|| m.oob()).is_err());
 }
 "#;
 

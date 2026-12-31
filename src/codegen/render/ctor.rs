@@ -709,7 +709,8 @@ pub(super) fn constructor_lines(
 /// `with_host`: lend the host out of `imports` for one call, handing it the
 /// instance, and put it back, also when the call unwinds (a wasm exception thrown
 /// through the host, or a trap the embedder catches). A host call reached from
-/// inside another one finds no host and traps. The host is boxed so lending it
+/// inside another one finds no host and panics: a plain Rust panic, not a
+/// `Wasm2RsTrap`, so `wasm2rs_catch` re-raises it. The host is boxed so lending it
 /// moves a pointer, not the whole `H`.
 pub(super) fn with_host_lines() -> Vec<String> {
     [

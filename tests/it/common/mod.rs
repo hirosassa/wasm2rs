@@ -542,7 +542,7 @@ pub fn compile_run_raw_both_modes(name: &str, wat: &str, trailer: impl Fn(bool) 
     }
 }
 
-fn run_raw(name: &str, generated: &str, trailer: &str) {
+pub fn run_raw(name: &str, generated: &str, trailer: &str) {
     let program = format!("{generated}\n{trailer}\n");
     let bin = build(name, &program);
     let run = Command::new(&bin).status().expect("run generated binary");

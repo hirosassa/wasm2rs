@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- With typed traps (the default), the generated code defines `wasm2rs_catch(f) -> Result<R, Wasm2RsError>`, which returns a `Wasm2RsTrap` or an uncaught wasm exception as `Err`. Export signatures are unchanged and `--no-typed-traps` output has no helper. `Wasm2RsTrap` is now defined in every typed output, and an export named `wasm2rs_catch` is renamed `wasm2rs_catch_` (with `--no-typed-traps` too, so that names do not depend on the flag). See "Handling traps" in `docs/library-api.md`.
+
 ### Fixed
 - With typed traps (the default), an out-of-range pointer handed to a native WASI preview1 import is `Wasm2RsTrap::OutOfBoundsMemoryAccess` instead of a plain Rust panic (a slice index, or the `panic!` of `wasi_span` / `wasi_usize`). The `--no-typed-traps` output is unchanged.
 - With typed traps, an active data or element segment that does not fit at instantiation (`Instance::new`) is `OutOfBoundsMemoryAccess` / `OutOfBoundsTableAccess` instead of a plain Rust panic.
