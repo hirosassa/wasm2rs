@@ -8,7 +8,7 @@ use std::process::Command;
 use crate::common;
 use crate::split_dispatch::switch_body;
 
-const COLD: &str = "#[cfg_attr(wasm2rs_cold_opt, optimize(size))]";
+pub(crate) const COLD: &str = "#[cfg_attr(wasm2rs_cold_opt, optimize(size))]";
 
 /// Three exported functions over a mutable global, so they are `&mut self` methods.
 const STATEFUL: &str = r#"(module (global $g (mut i32) (i32.const 0))

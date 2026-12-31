@@ -86,6 +86,8 @@ struct Func<'a> {
     params: &'a str,
     /// ` -> i32` or empty
     ret: &'a str,
+    /// The attribute lines above the `fn` (the cold ones of `--hot-funcs` among them).
+    attrs: &'a [&'a str],
     lines: &'a [&'a str],
 }
 
@@ -161,13 +163,7 @@ pub fn split_crates(source: &str, parts: usize) -> Result<Vec<CrateSource>, Tran
         }
         None => (impl_end + 1, impl_end + 1),
     };
-    while tail_start > first_cgu
-        && lines
-            .get(tail_start - 1)
-            .is_some_and(|l| l.starts_with("#["))
-    {
-        tail_start -= 1;
-    }
+    tail_start -= attrs_at_end(lines.get(first_cgu..tail_start).unwrap_or_default()).len();
     let slice = |a: usize, b: usize| lines.get(a..b).unwrap_or_default();
     let is_attr = |i: usize| lines.get(i).is_some_and(|l| l.starts_with("#["));
     if !is_attr(impl_line.saturating_sub(1)) {
@@ -590,6 +586,14 @@ fn impl_items<'a>(body: &'a [&'a str]) -> Result<Vec<Item<'a>>, TranspileError> 
     Ok(items)
 }
 
+/// The attribute lines `lines` ends with.
+fn attrs_at_end<'a>(lines: &'a [&'a str]) -> &'a [&'a str] {
+    lines
+        .rsplit(|l| !l.starts_with("#["))
+        .next()
+        .unwrap_or_default()
+}
+
 /// The functions of the `mod cgu_k` blocks: every item at column 0 that starts with `fn`.
 fn functions<'a>(
     region: &'a [&'a str],
@@ -636,6 +640,7 @@ fn functions<'a>(
             .get(start..=i)
             .ok_or_else(|| fail("a function ends"))?;
         funcs.push(Func {
+            attrs: attrs_at_end(region.get(..start).unwrap_or_default()),
             name,
             params,
             ret,
@@ -806,6 +811,10 @@ fn render_core(c: &CoreText, g: &Generics) -> String {
 
 fn render_func(f: &Func, g: &Generics, out: &mut String) -> Result<(), TranspileError> {
     let rest = f.lines.get(1..).ok_or_else(|| fail("an empty function"))?;
+    for attr in f.attrs {
+        out.push_str(attr);
+        out.push('\n');
+    }
     out.push_str(&format!(
         "pub fn {}<{}F: Funcs{}>(__inst: &mut Instance{}{}){} {{\n",
         f.name,
