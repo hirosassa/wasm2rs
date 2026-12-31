@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `ref.cast`, `ref.as_non_null`, `br_on_cast*`, `br_on_null` and `br_on_non_null` applied directly to a `global.get` or `local.get` of a GC reference, and a `return` of one out of a `try_table` body, produced Rust that did not compile (the global or local was moved: E0507, E0382).
+- The WASI preview1 path functions work below a search-only (not readable) directory, including a search-only preopen (#628): the walk opens directories with `O_PATH` (Linux) or `O_SEARCH` (macOS) instead of for reading, still with `O_NOFOLLOW` on every component. Unix output only.
 - `--named-exports`: an export name with a `__` inside it (`a__b`, or a setter `set__x` of a global `_x`) no longer makes the generated code warn `non_snake_case`, which failed a `-D warnings` build (#627). Such a method gets `#[allow(non_snake_case)]`; the names are unchanged.
 - The WASI preview1 `path_open` honours the `NONBLOCK` fdflag (#614), so a non-blocking open of a FIFO no longer blocks the host until the other end appears. `fd_fdstat_get` reports the flag, `fd_fdstat_set_flags` can set and clear it on an opened file, and a read or write that would block is `EAGAIN` instead of `EIO`. Unix output only; the other fdflags are still not applied by `path_open`.
 - `ref.test`, `ref.cast` and `br_on_cast*` treat equivalent struct and array types (the same type under another index) as one (#629): an object of `$a` failed a cast to an identical `$b`.
