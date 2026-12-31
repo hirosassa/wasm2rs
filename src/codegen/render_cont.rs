@@ -6,7 +6,7 @@
 //! per-function `cont_step_func{N}` state machines that these types feed are
 //! lowered separately (in the `func` submodule).
 
-use super::func::{EPOCH_CHECK, FUEL_CHARGE};
+use super::func::{EPOCH_CHECK, EPOCH_REACHED, FUEL_CHARGE, FUEL_EXHAUSTED};
 use super::runtime::rt_name;
 use super::{ModuleCtx, Rt, default_value, rust_type};
 use crate::TranspileError;
@@ -225,8 +225,17 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         "    (__epoch << CONT_IDX_BITS) | __i".to_string(),
         "}".to_string(),
         String::new(),
-        // The live slot behind `__h`: it must still hold its continuation and carry
+        // Whether `__h` names a live continuation: its slot must still hold one and carry
         // the handle's generation (a recycled slot has moved on).
+        "fn cont_live(&self, __h: u32) -> bool {".to_string(),
+        "    match self.conts.get((__h & CONT_IDX_MASK) as usize) {".to_string(),
+        "        Some(__s) => __s.obj.is_some() && (__s.epoch & CONT_GEN_MASK) == ((__h >> CONT_IDX_BITS) & CONT_GEN_MASK),"
+            .to_string(),
+        "        None => false,".to_string(),
+        "    }".to_string(),
+        "}".to_string(),
+        String::new(),
+        // The slot behind `__h`, trapping unless it is live.
         cont_slot_sig.to_string(),
     ]);
     // A null handle is a null reference when typed (untyped keeps its message).
@@ -237,12 +246,8 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         ));
     }
     lines.extend([
-        "    let __i = (__h & CONT_IDX_MASK) as usize;".to_string(),
-        "    match self.conts.get(__i) {".to_string(),
-        "        Some(__s) if __s.obj.is_some() && (__s.epoch & CONT_GEN_MASK) == ((__h >> CONT_IDX_BITS) & CONT_GEN_MASK) => __i,"
-            .to_string(),
-        format!("        _ => {cont_slot_miss},"),
-        "    }".to_string(),
+        format!("    if !self.cont_live(__h) {{ {cont_slot_miss}; }}"),
+        "    (__h & CONT_IDX_MASK) as usize".to_string(),
         "}".to_string(),
         String::new(),
         // A returned (or discarded) continuation frees its slot for reuse; the
@@ -275,15 +280,31 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         // continuation's first step they are the body's parameters; a
         // parameter-less body simply ignores the (empty) slice.
         "pub fn cont_step(&mut self, __h: u32, __args: &[i64]) -> StepResult {".to_string(),
+        "    self.cont_step_from(__h, __args, u32::MAX)".to_string(),
+        "}".to_string(),
+        String::new(),
+        // A switch passes the handle of the parked switcher as `__parked`, which only
+        // the target is about to receive. A trap before the target runs frees its slot.
+        "fn cont_abandon(&mut self, __parked: u32) {".to_string(),
+        "    if __parked != u32::MAX { self.cont_discard(__parked); }".to_string(),
+        "}".to_string(),
+        String::new(),
+        // `pub` like the other methods a generated `resume` calls.
+        "#[doc(hidden)]".to_string(),
+        "pub fn cont_step_from(&mut self, __h: u32, __args: &[i64], __parked: u32) -> StepResult {"
+            .to_string(),
+        "    if !self.cont_live(__h) { self.cont_abandon(__parked); }".to_string(),
         format!("    let __i = {};", cont_slot_call(ctx, "resume")),
     ]);
     // One checkpoint per step, before the object is taken out of its slot: a trap
     // here leaves the continuation parked, so it can be resumed after a refuel.
-    if ctx.fuel {
-        lines.push(format!("    {FUEL_CHARGE}"));
-    }
-    if ctx.epoch {
-        lines.push(format!("    {EPOCH_CHECK}"));
+    let checkpoints = [
+        (ctx.fuel, FUEL_EXHAUSTED, FUEL_CHARGE),
+        (ctx.epoch, EPOCH_REACHED, EPOCH_CHECK),
+    ];
+    for (_, traps, check) in checkpoints.iter().filter(|c| c.0) {
+        lines.push(format!("    if {traps} {{ self.cont_abandon(__parked); }}"));
+        lines.push(format!("    {check}"));
     }
     lines.push(
         "    let mut __obj = self.conts[__i].obj.take().expect(\"resume of a consumed continuation\");"

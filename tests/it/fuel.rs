@@ -464,6 +464,50 @@ fn a_trap_at_the_resume_entry_leaves_the_continuation_resumable_after_a_refuel()
     );
 }
 
+#[test]
+fn a_trap_at_the_entry_of_a_switch_target_frees_the_switcher() {
+    // The resuming function, `$a` and `$b` pay one unit each, so a budget of 2 runs
+    // dry as `$b` is entered. `$b` never runs and stays resumable; nothing else holds
+    // a reference to `$a`.
+    run(
+        "fuel_switch_entry",
+        r#"(module
+    (elem declare func $b $a)
+    (type $ht (func (result i32)))
+    (tag $t (type $ht))
+    (type $fa (func (result i32)))
+    (type $ca (cont $fa))
+    (rec
+      (type $fb (func (param i32) (param (ref $ca2)) (result i32)))
+      (type $cb (cont $fb))
+      (type $fa2 (func (param i32) (param (ref $cb)) (result i32)))
+      (type $ca2 (cont $fa2)))
+    (global $target (mut (ref null $cb)) (ref.null $cb))
+    (func $a (type $fa)
+      i32.const 10
+      global.get $target
+      switch $cb $t
+      drop)
+    (func $b (type $fb)
+      local.get 0)
+    (func (export "init")
+      ref.func $b cont.new $cb
+      global.set $target)
+    (func (export "run") (type $fa)
+      ref.func $a cont.new $ca
+      resume $ca (on $t switch)))"#,
+        "let mut m = Instance::new();
+         m.init();
+         for _ in 0..1_000 {
+             m.set_fuel(2);
+             expect_out_of_fuel(|| m.run());
+         }
+         assert!(m.conts.len() <= 64, \"table grew to {}\", m.conts.len());
+         m.set_fuel(3);
+         assert_eq!(m.run(), 10);",
+    );
+}
+
 /// Functions whose body is `<call-free prefix> if .. else .. end` with exactly one arm free
 /// of calls and loops: the entry charge moves into the other arm, so the free arm costs 0.
 const PATH_MODULE: &str = r#"(module

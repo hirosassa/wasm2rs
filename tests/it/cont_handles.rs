@@ -536,3 +536,129 @@ fn handles_minted_by_cont_bind_keep_the_alias_guarantees() {
          }",
     );
 }
+
+/// `$a` switches to whatever `$target` holds; `$b` returns at once, so the second
+/// switch to it finds a consumed continuation.
+const SWITCH_TO_GLOBAL: &str = r#"(module
+    (elem declare func $b $a)
+    (type $ht (func (result i32)))
+    (tag $t (type $ht))
+    (type $fa (func (result i32)))
+    (type $ca (cont $fa))
+    (rec
+      (type $fb (func (param i32) (param (ref $ca2)) (result i32)))
+      (type $cb (cont $fb))
+      (type $fa2 (func (param i32) (param (ref $cb)) (result i32)))
+      (type $ca2 (cont $fa2)))
+    (global $target (mut (ref null $cb)) (ref.null $cb))
+    (func $a (type $fa)
+      i32.const 10
+      global.get $target
+      switch $cb $t
+      drop)
+    (func $b (type $fb)
+      local.get 0)
+    (func (export "init")
+      ref.func $b cont.new $cb
+      global.set $target)
+    (func (export "run") (type $fa)
+      ref.func $a cont.new $ca
+      resume $ca (on $t switch)))"#;
+
+#[test]
+fn a_switch_to_a_consumed_target_does_not_grow_the_handle_table() {
+    // The target never runs, so nothing else holds a reference to the switcher.
+    compile_run(
+        "cont_handles_switch_consumed_target",
+        SWITCH_TO_GLOBAL,
+        "let mut inst = Instance::new(); inst.func2(); assert_eq!(inst.func3(), 10); \
+         for _ in 0..1_000 { \
+             let r = wasm2rs_catch(|| inst.func3()); \
+             assert!(matches!(r, Err(Wasm2RsError::Trap(Wasm2RsTrap::ConsumedContinuation)))); \
+         } \
+         assert!(inst.conts.len() <= 64, \"table grew to {}\", inst.conts.len());",
+    );
+}
+
+#[test]
+fn a_switch_to_a_null_target_does_not_grow_the_handle_table() {
+    compile_run(
+        "cont_handles_switch_null_target",
+        SWITCH_TO_GLOBAL,
+        "let mut inst = Instance::new(); \
+         for _ in 0..1_000 { \
+             let r = wasm2rs_catch(|| inst.func3()); \
+             assert!(matches!(r, Err(Wasm2RsError::Trap(Wasm2RsTrap::NullReference)))); \
+         } \
+         assert!(inst.conts.len() <= 64, \"table grew to {}\", inst.conts.len());",
+    );
+}
+
+/// `$a` switches to `$b`, which keeps `$a`'s reference and then fails as `$fail`
+/// says; `revive` raises an exception in that reference to show it is still live.
+fn switch_to_a_target_that_saves_and_fails(fail: &str) -> String {
+    format!(
+        r#"(module
+          (elem declare func $b $a)
+          (type $ht (func (result i32)))
+          (tag $t (type $ht))
+          (tag $y)
+          (type $fa (func (result i32)))
+          (type $ca (cont $fa))
+          (rec
+            (type $fb (func (param i32) (param (ref $ca2)) (result i32)))
+            (type $cb (cont $fb))
+            (type $fa2 (func (param i32) (param (ref $cb)) (result i32)))
+            (type $ca2 (cont $fa2)))
+          (global $saved (mut (ref null $ca2)) (ref.null $ca2))
+          (global $gone (mut (ref null $cb)) (ref.null $cb))
+          (func $a (type $fa)
+            i32.const 10
+            ref.func $b cont.new $cb
+            switch $cb $t
+            drop)
+          (func $b (type $fb)
+            local.get 1
+            global.set $saved
+            {fail}
+            local.get 0)
+          (func (export "run") (type $fa)
+            ref.func $a cont.new $ca
+            resume $ca (on $t switch))
+          (func (export "revive") (type $fa)
+            global.get $saved
+            resume_throw $ca2 $y))"#
+    )
+}
+
+#[test]
+fn a_switch_target_that_traps_leaves_the_switcher_reference_live() {
+    // `$b` holds the only reference to `$a`, so its slot must not be freed.
+    compile_run(
+        "cont_handles_switch_target_traps",
+        &switch_to_a_target_that_saves_and_fails("i32.const 1 i32.const 0 i32.div_u drop"),
+        "let mut inst = Instance::new(); \
+         assert!(wasm2rs_catch(|| inst.func2()).is_err()); \
+         let r = wasm2rs_catch(|| inst.func3()); \
+         assert!(matches!(r, Err(Wasm2RsError::Exception { .. })), \"$a was freed\");",
+    );
+}
+
+#[test]
+fn a_failed_later_switch_frees_only_the_last_switcher() {
+    // `$b` switches on to a null target: nobody receives `$b`'s reference, while
+    // `$a`'s was delivered to `$b` and stays live.
+    compile_run(
+        "cont_handles_switch_chain",
+        &switch_to_a_target_that_saves_and_fails(
+            "i32.const 1 global.get $gone switch $cb $t drop drop",
+        ),
+        "let mut inst = Instance::new(); \
+         for _ in 0..1_000 { \
+             assert!(wasm2rs_catch(|| inst.func2()).is_err()); \
+         } \
+         assert!(inst.conts.len() <= 1_064, \"table grew to {}\", inst.conts.len()); \
+         let r = wasm2rs_catch(|| inst.func3()); \
+         assert!(matches!(r, Err(Wasm2RsError::Exception { .. })), \"$a was freed\");",
+    );
+}

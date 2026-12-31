@@ -64,10 +64,15 @@ impl RmwOp {
 /// The budget check of `TranspileOptions::fuel`: one unit per function entry and loop
 /// iteration, trapping before the budget would go negative.
 pub(super) const FUEL_CHARGE: &str = "if self.fuel == 0 { trap_out_of_fuel(); } self.fuel -= 1;";
+/// The condition under which [`FUEL_CHARGE`] traps.
+pub(super) const FUEL_EXHAUSTED: &str = "self.fuel == 0";
 
 /// The deadline check of `TranspileOptions::epoch` at the same checkpoints: a relaxed load
 /// of the shared word, no store.
 pub(super) const EPOCH_CHECK: &str = "if self.epoch.load(std::sync::atomic::Ordering::Relaxed) >= self.epoch_deadline { trap_epoch_deadline(); }";
+/// The condition under which [`EPOCH_CHECK`] traps.
+pub(super) const EPOCH_REACHED: &str =
+    "self.epoch.load(std::sync::atomic::Ordering::Relaxed) >= self.epoch_deadline";
 
 /// The value type and access width of an atomic RMW/cmpxchg, the single choice
 /// that fixes its load helper, store helper, result type, and (for a narrow
