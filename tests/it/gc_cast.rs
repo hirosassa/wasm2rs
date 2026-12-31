@@ -336,3 +336,77 @@ fn a_cast_accepts_an_equivalent_type_of_another_index() {
         "assert_eq!((func0(), func1(), func2(), func3()), (1, 1, 1, 0));",
     );
 }
+
+#[test]
+fn reference_operators_take_a_global_without_moving_it_out() {
+    // A `GcRef` global is a field of the instance: consuming it has to clone.
+    for (name, body) in [
+        (
+            "ref_cast",
+            "(ref.is_null (ref.cast (ref null $s) (global.get $g)))",
+        ),
+        (
+            "ref_as_non_null",
+            "(ref.is_null (ref.as_non_null (global.get $g)))",
+        ),
+        (
+            "br_on_cast",
+            "(ref.is_null (block $l (result anyref)
+               (br_on_cast $l anyref (ref null $s) (global.get $g))))",
+        ),
+        (
+            "br_on_cast_fail",
+            "(ref.is_null (block $l (result anyref)
+               (br_on_cast_fail $l anyref (ref null $s) (global.get $g))))",
+        ),
+        (
+            "br_on_null",
+            "(block $l (result i32)
+               (drop (br_on_null $l (i32.const 0) (global.get $g))) (drop) (i32.const 0))",
+        ),
+        (
+            "br_on_non_null",
+            "(ref.is_null (block $l (result (ref any))
+               (br_on_non_null $l (global.get $g)) (unreachable)))",
+        ),
+    ] {
+        compile_run(
+            &format!("gc_global_by_value_{name}"),
+            &format!(
+                r#"(module
+                    (type $s (struct))
+                    (global $g (mut anyref) (ref.null any))
+                    (func (export "set") (global.set $g (struct.new $s)))
+                    (func (export "f") (result i32) {body}))"#
+            ),
+            "let mut inst = Instance::new(); inst.func0(); \
+             assert_eq!(inst.func1(), 0); assert_eq!(inst.func1(), 0);",
+        );
+    }
+}
+
+#[test]
+fn a_return_out_of_a_try_body_does_not_move_a_reference_out() {
+    // The try body is a closure: it may borrow a global or a local, not move it.
+    compile_run(
+        "gc_return_escape_by_value",
+        r#"(module
+            (type $s (struct))
+            (tag $t)
+            (global $g (mut anyref) (ref.null any))
+            (func (export "set") (global.set $g (struct.new $s)))
+            (func (export "global") (result anyref)
+                (block $h (try_table (catch_all $h) (return (global.get $g))))
+                (ref.null any))
+            (func (export "local") (param i32) (result anyref)
+                (local $x anyref)
+                (local.set $x (global.get $g))
+                (block $h (try_table (catch_all $h)
+                    (if (local.get 0) (then (return (local.get $x))))))
+                (local.get $x)))"#,
+        "let mut inst = Instance::new(); inst.func0(); \
+         assert!(!matches!(inst.func1(), GcRef::Null)); \
+         assert!(!matches!(inst.func2(1), GcRef::Null)); \
+         assert!(!matches!(inst.func2(0), GcRef::Null));",
+    );
+}
