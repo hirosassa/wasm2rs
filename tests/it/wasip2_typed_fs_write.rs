@@ -679,8 +679,25 @@ fn link_at_between_two_directory_descriptors_links_inside_the_new_one() {
     assert!(!root.join("s.txt").exists());
 }
 
+// The access times the tests set are in the future (2096), newer than any modification time
+// they pair with. An access time older than the modification or change time is moved to now by
+// the next read (APFS, Linux `relatime`), and Spotlight or a virus scanner may read a scratch
+// file at any moment (#637). Not a nearer date: the tests would fail once it had passed.
+
+/// Reads a file or lists a directory, as Spotlight or a virus scanner may at any moment:
+/// the times a test sets must survive that. Refusals are ignored.
+fn read_like_a_bystander(path: &Path) {
+    let meta = std::fs::metadata(path).unwrap();
+    if meta.is_file() {
+        let _ = std::fs::read(path);
+    } else if meta.is_dir() {
+        let _ = std::fs::read_dir(path).map(|entries| entries.count());
+    }
+}
+
 /// The access and modification times of `path` in whole seconds since the epoch.
 fn times(path: &Path) -> (u64, u64) {
+    read_like_a_bystander(path);
     let meta = std::fs::metadata(path).unwrap();
     let secs =
         |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
@@ -698,11 +715,11 @@ fn set_times_sets_the_times_of_a_descriptor() {
         "assert_eq!(inst.fs_open({F}, 0, 2), 0);
          let f = inst.fs_last();
          // timestamp 2 for both
-         assert_eq!(inst.fs_set_times(f, 2, 1_000_000_000, 5, 2, 1_500_000_000, 7), 0);
+         assert_eq!(inst.fs_set_times(f, 2, 4_000_000_000, 5, 2, 1_500_000_000, 7), 0);
          // no-change 0 keeps the access time, now 1 moves the modification time to now
          assert_eq!(inst.fs_set_times(f, 0, 0, 0, 1, 0, 0), 0);
          // a directory (the preopen) takes times too
-         assert_eq!(inst.fs_set_times(0, 2, 1_100_000_000, 0, 2, 1_200_000_000, 0), 0);
+         assert_eq!(inst.fs_set_times(0, 2, 4_100_000_000, 0, 2, 1_200_000_000, 0), 0);
          // a file not opened for write is bad-descriptor 3; nanoseconds of a second or more
          // and a time too far ahead are invalid 12
          assert_eq!(inst.fs_open({F}, 0, 1), 0);
@@ -713,9 +730,9 @@ fn set_times_sets_the_times_of_a_descriptor() {
     );
     assert_succeeded(&run(&root, true, &body));
     let (access, modified) = times(&root.join("f.txt"));
-    assert_eq!(access, 1_000_000_000);
+    assert_eq!(access, 4_000_000_000);
     assert!(modified > 1_600_000_000, "{modified}");
-    assert_eq!(times(&root), (1_100_000_000, 1_200_000_000));
+    assert_eq!(times(&root), (4_100_000_000, 1_200_000_000));
 }
 
 #[test]
@@ -726,10 +743,10 @@ fn set_times_sets_the_times_of_an_opened_directory() {
     let body = format!(
         "assert_eq!(inst.fs_open({D}, 2, 1), 0);
          let d = inst.fs_last();
-         assert_eq!(inst.fs_set_times(d, 2, 1_100_000_000, 0, 2, 1_200_000_000, 0), 0);"
+         assert_eq!(inst.fs_set_times(d, 2, 4_100_000_000, 0, 2, 1_200_000_000, 0), 0);"
     );
     assert_succeeded(&run(&root, true, &body));
-    assert_eq!(times(&root.join("d")), (1_100_000_000, 1_200_000_000));
+    assert_eq!(times(&root.join("d")), (4_100_000_000, 1_200_000_000));
 }
 
 #[test]
@@ -738,15 +755,15 @@ fn set_times_at_sets_the_times_of_a_path() {
     std::fs::write(root.join("f.txt"), "one").unwrap();
     let body = format!(
         "// symlink-follow is bit 0 of the path flags
-         assert_eq!(inst.fs_set_times_at(1, {F}, 2, 1_000_000_000, 0, 2, 1_500_000_000, 0), 0);
-         assert_eq!(inst.fs_set_times_at(0, {F}, 2, 1_100_000_000, 0, 2, 1_600_000_000, 0), 0);
+         assert_eq!(inst.fs_set_times_at(1, {F}, 2, 4_000_000_000, 0, 2, 1_500_000_000, 0), 0);
+         assert_eq!(inst.fs_set_times_at(0, {F}, 2, 4_100_000_000, 0, 2, 1_600_000_000, 0), 0);
          assert_eq!(inst.fs_set_times_at(0, {G}, 0, 0, 0, 1, 0, 0), 100 + 20);
          assert_eq!(inst.fs_set_times_at(0, {PARENT_S}, 0, 0, 0, 1, 0, 0), 100 + 31);
          assert_eq!(inst.fs_set_times_at(1, {ABS}, 0, 0, 0, 1, 0, 0), 100 + 31);
          assert_eq!(inst.fs_set_times_at(0, {F}, 2, 0, 1_000_000_000, 0, 0, 0), 100 + 12);"
     );
     assert_succeeded(&run(&root, true, &body));
-    assert_eq!(times(&root.join("f.txt")), (1_100_000_000, 1_600_000_000));
+    assert_eq!(times(&root.join("f.txt")), (4_100_000_000, 1_600_000_000));
 }
 
 #[cfg(unix)]
@@ -758,10 +775,10 @@ fn set_times_at_follows_a_symlink_only_when_asked() {
     let body = format!(
         "// std cannot set the times of a symlink itself: unsupported 27
          assert_eq!(inst.fs_set_times_at(0, {LN}, 2, 1_000_000_000, 0, 2, 1_500_000_000, 0), 100 + 27);
-         assert_eq!(inst.fs_set_times_at(1, {LN}, 2, 1_000_000_000, 0, 2, 1_500_000_000, 0), 0);"
+         assert_eq!(inst.fs_set_times_at(1, {LN}, 2, 4_000_000_000, 0, 2, 1_500_000_000, 0), 0);"
     );
     assert_succeeded(&run(&root, true, &body));
-    assert_eq!(times(&root.join("f.txt")), (1_000_000_000, 1_500_000_000));
+    assert_eq!(times(&root.join("f.txt")), (4_000_000_000, 1_500_000_000));
 }
 
 #[test]

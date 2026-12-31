@@ -16,6 +16,12 @@ use wasm2rs_wasi::wasi_filesystem_types::{
 use wasm2rs_wasi::wasi_io_streams::StreamError;
 use wasm2rs_wasi::{Access, Host, WasiHost};
 
+// The access times the tests set are in the future (2096), newer than any modification time
+// they pair with. An access time older than the modification or change time is moved to now by
+// the next read (APFS, Linux `relatime`), and Spotlight or a virus scanner may read a scratch
+// file at any moment (#637). Not a nearer date: the tests would fail once it had passed.
+const ACCESS: u64 = 4_000_000_000;
+
 const ROOT: Descriptor = Descriptor(0);
 const FOLLOW: PathFlags = PathFlags::SYMLINK_FOLLOW;
 const RW: DescriptorFlags = DescriptorFlags(DescriptorFlags::READ.0 | DescriptorFlags::WRITE.0);
@@ -688,14 +694,24 @@ fn set_times_sets_exactly_what_was_asked_and_leaves_no_change_alone() {
     let f = open(&mut host, "f", OpenFlags(0), RW).unwrap();
     host.wasi_filesystem_types_method_descriptor_set_times(
         f,
-        timestamp(1_000, 500),
+        timestamp(ACCESS, 500),
         timestamp(2_000, 700), // NTFS keeps 100ns ticks, so not a finer value
     )
     .unwrap();
+    #[cfg(unix)]
+    read_like_a_bystander(&root.join("f"));
     let stat = host
         .wasi_filesystem_types_method_descriptor_stat(f)
         .unwrap();
-    // (the access time is not asserted: the OS may update it on its own, as macOS does)
+    // (the access time is asserted on Unix only: NTFS maintains it on its own terms)
+    #[cfg(unix)]
+    assert_eq!(
+        stat.data_access_timestamp,
+        Some(Datetime {
+            seconds: ACCESS,
+            nanoseconds: 500
+        })
+    );
     assert_eq!(
         stat.data_modification_timestamp,
         Some(Datetime {
@@ -1243,7 +1259,7 @@ fn set_times_bounded(root: &Path, path_flags: PathFlags, path: &str) -> Result<(
             ROOT,
             path_flags,
             path,
-            timestamp(1_000, 0),
+            timestamp(ACCESS, 0),
             timestamp(2_000, 0),
         ))
     });
@@ -1251,8 +1267,21 @@ fn set_times_bounded(root: &Path, path_flags: PathFlags, path: &str) -> Result<(
         .expect("set-times-at blocked")
 }
 
+/// Reads a file or lists a directory, as Spotlight or a virus scanner may at any moment:
+/// the times a test sets must survive that. Refusals are ignored.
+#[cfg(unix)]
+fn read_like_a_bystander(path: &Path) {
+    let meta = std::fs::metadata(path).unwrap();
+    if meta.is_file() {
+        let _ = std::fs::read(path);
+    } else if meta.is_dir() {
+        let _ = std::fs::read_dir(path).map(|entries| entries.count());
+    }
+}
+
 #[cfg(unix)]
 fn times_of(path: &Path) -> (u64, u64) {
+    read_like_a_bystander(path);
     let meta = std::fs::metadata(path).unwrap();
     let secs = |t: std::time::SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_secs();
     (
@@ -1277,7 +1306,7 @@ fn set_times_at_does_not_block_on_a_fifo() {
         assert!(made.unwrap().success(), "mkfifo failed");
         std::os::unix::fs::symlink("p", root.join("l")).unwrap();
         assert_eq!(set_times_bounded(&root, path_flags, path), Ok(()), "{name}");
-        assert_eq!(times_of(&root.join("p")), (1_000, 2_000), "{name}");
+        assert_eq!(times_of(&root.join("p")), (ACCESS, 2_000), "{name}");
         // named as a directory it is refused, without blocking
         assert_eq!(
             set_times_bounded(&root, FOLLOW, "p/"),
@@ -1295,7 +1324,7 @@ fn set_times_at_needs_no_read_permission_on_a_file() {
     std::fs::write(root.join("f"), b"1").unwrap();
     std::fs::set_permissions(root.join("f"), std::fs::Permissions::from_mode(0o000)).unwrap();
     assert_eq!(set_times_bounded(&root, FOLLOW, "f"), Ok(()));
-    assert_eq!(times_of(&root.join("f")), (1_000, 2_000));
+    assert_eq!(times_of(&root.join("f")), (ACCESS, 2_000));
 }
 
 // What following a symlink and naming a directory mean for `set-times-at`.
@@ -1316,12 +1345,12 @@ fn set_times_at_resolves_links_and_directory_names() {
     let set = |path: &str| set_times_bounded(&root, FOLLOW, path);
 
     assert_eq!(set("chain"), Ok(()));
-    assert_eq!(times_of(&root.join("d/f")), (1_000, 2_000));
+    assert_eq!(times_of(&root.join("d/f")), (ACCESS, 2_000));
     for dir in ["d/e", "d/e/", "d/e/.", "dl", "dl/", "dl/.", ""] {
         assert_eq!(set(dir), Ok(()), "{dir:?}");
     }
-    assert_eq!(times_of(&root.join("d/e")), (1_000, 2_000));
-    assert_eq!(times_of(&root), (1_000, 2_000));
+    assert_eq!(times_of(&root.join("d/e")), (ACCESS, 2_000));
+    assert_eq!(times_of(&root), (ACCESS, 2_000));
     assert_eq!(set("d/f/"), Err(Fs::NotDirectory));
     assert_eq!(set("missing"), Err(Fs::NoEntry));
     assert_eq!(set("dangling"), Err(Fs::NoEntry));
@@ -1344,10 +1373,10 @@ fn set_times_at_follows_links_up_to_the_sandbox_limit() {
     }
     symlink("..", root.join("d/back")).unwrap();
     assert_eq!(set_times_bounded(&root, FOLLOW, "l40"), Ok(()));
-    assert_eq!(times_of(&root.join("l0")), (1_000, 2_000));
+    assert_eq!(times_of(&root.join("l0")), (ACCESS, 2_000));
     assert_eq!(set_times_bounded(&root, FOLLOW, "l41"), Err(Fs::Loop));
     assert_eq!(set_times_bounded(&root, FOLLOW, "d/back"), Ok(()));
-    assert_eq!(times_of(&root), (1_000, 2_000));
+    assert_eq!(times_of(&root), (ACCESS, 2_000));
 }
 
 // `/dev/null` is writable by all and owned by root: the OS lets a non-owner set its times to
@@ -1424,7 +1453,7 @@ fn set_times_at_needs_no_read_permission_on_a_directory() {
         let result = set_times_bounded(&root, path_flags, path);
         set_mode(&root.join("d"), 0o755);
         assert_eq!(result, Ok(()), "{path:?}");
-        assert_eq!(times_of(&root.join("d")).1, 2_000, "{path:?}");
+        assert_eq!(times_of(&root.join("d")), (ACCESS, 2_000), "{path:?}");
     }
 }
 
@@ -1439,12 +1468,12 @@ fn set_times_on_a_directory_descriptor_needs_no_read_permission() {
     set_mode(&root.join("d"), 0o300);
     let result = host.wasi_filesystem_types_method_descriptor_set_times(
         d,
-        timestamp(1_000, 0),
+        timestamp(ACCESS, 0),
         timestamp(2_000, 0),
     );
     set_mode(&root.join("d"), 0o755);
     assert_eq!(result, Ok(()));
-    assert_eq!(times_of(&root.join("d")).1, 2_000);
+    assert_eq!(times_of(&root.join("d")), (ACCESS, 2_000));
 }
 
 #[cfg(unix)]
