@@ -73,8 +73,8 @@ fn a_stale_handle_still_traps_after_its_slot_is_reused() {
 
 #[test]
 fn a_stale_handle_still_traps_after_the_slot_generation_wraps() {
-    // Cycling a slot through more than one full generation range must not let the
-    // original `$k1` match a live continuation again: the wrapped slot is retired.
+    // Far more occupants than one slot's generations allow must not let the original
+    // `$k1` match a live continuation again: a used-up slot is retired.
     let wat = format!(
         r#"(module {PRELUDE}
           (func (export "run") (result i32)
@@ -453,7 +453,8 @@ fn a_returned_handle_still_traps_when_its_slot_comes_round() {
               (local.set $k)
               (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
             (resume $ct (local.get $old))))"#,
-        // `$old` carries generation 1; the slot reaches it again after 2047 steps.
+        // `$old` carries generation 1, which a slot wrapping to 0 would reach again
+        // after 2047 steps.
         "let mut inst = Instance::new(); inst.func2(2047);",
         "consumed continuation",
     );

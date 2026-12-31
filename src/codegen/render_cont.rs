@@ -260,7 +260,7 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         // The handle of the continuation that resuming `__h` just parked: the same
         // slot at the generation parking left it at.
         "#[allow(dead_code)]".to_string(),
-        "fn cont_next(&self, __h: u32) -> u32 {".to_string(),
+        "pub fn cont_next(&self, __h: u32) -> u32 {".to_string(),
         "    let __i = __h & CONT_IDX_MASK;".to_string(),
         "    Self::cont_handle(__i, self.conts[__i as usize].epoch & CONT_GEN_MASK)".to_string(),
         "}".to_string(),
