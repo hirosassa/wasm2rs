@@ -84,6 +84,26 @@ What the helper does not do for you:
   thread (#603).
 - Under `panic = "abort"` nothing is caught.
 
+## Continuation handles
+
+A continuation reference is a handle into a table on the `Instance`: 20 bits of slot
+index and 11 bits of generation. `resume`, `resume_throw` and every suspend or switch
+consume a handle, and using a consumed one traps (`ConsumedContinuation`), with two
+limits:
+
+- **A continuation's own old handle can match again.** The generation of a live
+  continuation cycles, so that a long-running generator never runs out. A stale handle
+  of *that same continuation* is accepted again after a whole cycle, which is at least
+  1024 suspensions or switches (up to 2048). It never matches another continuation,
+  and a handle of a returned one never matches a later one.
+- **The table is finite.** A slot is retired once it has used up about 1024
+  generations, or when a continuation whose generation wrapped finishes. After at
+  least about 2^30 (a billion) suspensions, switches and completions in total,
+  `cont.new` can trap with `ContinuationTableExhausted`. A single continuation may
+  suspend any number of times.
+
+`cont.bind` does not consume its source reference yet (#632).
+
 ## Using from `build.rs`
 
 Add `wasm2rs` as a build-dependency (`default-features = false`), transpile in `build.rs`, and `include!` the result:

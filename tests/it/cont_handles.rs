@@ -17,8 +17,9 @@ const PRELUDE: &str = r#"
 #[test]
 fn consumed_continuations_do_not_grow_the_handle_table() {
     // Each iteration creates a continuation, suspends it once and runs it to
-    // completion. 50_000 of them must reuse the same slot rather than push 50_000
-    // table entries (a slot is retired once its generation wraps, so a few more).
+    // completion. 50_000 of them must reuse slots rather than push 50_000 table
+    // entries. Each takes two generations and a slot is retired after about 1024,
+    // so about 100 slots are used.
     let wat = format!(
         r#"(module {PRELUDE}
           (func (export "run") (param $n i32) (result i32)
@@ -40,7 +41,7 @@ fn consumed_continuations_do_not_grow_the_handle_table() {
         &wat,
         "let mut inst = Instance::new(); \
          assert_eq!(inst.func1(50_000), 100_000); \
-         assert!(inst.conts.len() <= 64, \"table grew to {}\", inst.conts.len());",
+         assert!(inst.conts.len() <= 128, \"table grew to {}\", inst.conts.len());",
     );
 }
 
@@ -262,5 +263,198 @@ fn an_unhandled_suspend_after_a_switch_frees_only_the_stepped_continuation() {
          assert!(r.is_err()); \
          let r = wasm2rs_catch(|| inst.func4()); \
          assert!(matches!(r, Err(Wasm2RsError::Exception { .. })), \"$a was freed\");",
+    );
+}
+
+#[test]
+fn a_reference_consumed_by_a_suspending_resume_traps() {
+    // `resume` consumes `$k`; the suspension hands the handler a new reference.
+    expect_trap_with(
+        "cont_handles_stale_after_suspend",
+        r#"(module
+          (elem declare func $gen)
+          (type $ft (func))
+          (type $ct (cont $ft))
+          (tag $y)
+          (func $gen suspend $y)
+          (func (export "run")
+            (local $k (ref null $ct))
+            (local.set $k (cont.new $ct (ref.func $gen)))
+            (block $on (result (ref $ct))
+              (resume $ct (on $y $on) (local.get $k))
+              unreachable)
+            drop
+            (resume $ct (local.get $k))))"#,
+        "let mut inst = Instance::new(); inst.func1();",
+        "consumed continuation",
+    );
+}
+
+#[test]
+fn a_continuation_outlives_more_suspensions_than_one_generation_range() {
+    // Each suspension mints a new handle; the newest one must keep working after
+    // the generation field has wrapped several times.
+    compile_run(
+        "cont_handles_many_suspensions",
+        r#"(module
+          (elem declare func $gen)
+          (type $ft (func (param i32) (result i32)))
+          (type $ct (cont $ft))
+          (tag $y (result i32))
+          (func $gen (param i32) (result i32)
+            (loop $l
+              (br_if $l (suspend $y)))
+            i32.const 7)
+          (func (export "run") (param $i i32) (result i32)
+            (local $k (ref null $ct))
+            (local.set $k (cont.new $ct (ref.func $gen)))
+            (loop $again (result i32)
+              (block $on (result (ref $ct))
+                (return (resume $ct (on $y $on)
+                  (local.tee $i (i32.sub (local.get $i) (i32.const 1)))
+                  (local.get $k))))
+              local.set $k
+              (br $again))))"#,
+        "let mut inst = Instance::new(); \
+         assert_eq!(inst.func1(10_000), 7);",
+    );
+}
+
+#[test]
+fn a_reference_consumed_by_a_resume_that_switched_away_traps() {
+    // `$a` switches to `$b`, which receives a new reference to the parked `$a` and
+    // returns. The reference the original `resume` consumed must not work after that.
+    expect_trap_with(
+        "cont_handles_stale_after_switch",
+        r#"(module
+          (elem declare func $b $a)
+          (type $ht (func (result i32)))
+          (tag $t (type $ht))
+          (type $fa (func (result i32)))
+          (type $ca (cont $fa))
+          (rec
+            (type $fb (func (param i32) (param (ref $ca2)) (result i32)))
+            (type $cb (cont $fb))
+            (type $fa2 (func (param i32) (param (ref $cb)) (result i32)))
+            (type $ca2 (cont $fa2)))
+          (global $ka (mut (ref null $ca)) (ref.null $ca))
+          (func $a (type $fa)
+            i32.const 10
+            ref.func $b cont.new $cb
+            switch $cb $t
+            drop
+            i32.const 100 i32.add)
+          (func $b (type $fb)
+            local.get 0)
+          (func (export "run") (type $fa)
+            ref.func $a cont.new $ca
+            global.set $ka
+            global.get $ka
+            resume $ca (on $t switch)
+            drop
+            global.get $ka
+            resume $ca))"#,
+        "let mut inst = Instance::new(); inst.func2();",
+        "consumed continuation",
+    );
+}
+
+/// One generator body, driven from the host so that the handles can be recorded.
+/// A step with a non-zero argument suspends again and a zero one returns (the
+/// first step ignores it).
+const HOST_DRIVEN: &str = r#"(module
+    (elem declare func $gen)
+    (type $ft (func (param i32) (result i32)))
+    (type $ct (cont $ft))
+    (tag $y (result i32))
+    (func $gen (param i32) (result i32)
+      (loop $l (br_if $l (suspend $y)))
+      i32.const 7)
+    (func (export "run") (param i32)
+      (drop (cont.new $ct (ref.func $gen)))))"#;
+
+#[test]
+fn a_handle_never_matches_a_later_occupant_of_its_slot() {
+    // Occupants replace each other while the generation goes round many times.
+    // No handle ever issued for a dead continuation may be issued again.
+    compile_run(
+        "cont_handles_no_alias_across_occupants",
+        HOST_DRIVEN,
+        "let mut m = Instance::new(); \
+         let mut dead = std::collections::HashSet::new(); \
+         let lengths = [1, 0, 2, 1023, 1, 1024, 3, 2045, 2046, 2047, 2048, 1, 5000, 0, 700, 700, 700, 9000, 1]; \
+         for (occupant, &suspensions) in lengths.iter().cycle().take(200).enumerate() { \
+             let mut h = m.cont_new(0); \
+             let mut mine = vec![h]; \
+             assert!(!dead.contains(&h), \"occupant {occupant} got a dead handle at birth\"); \
+             for step in 0..suspensions { \
+                 m.cont_step(h, &[1]); \
+                 h = m.cont_next(h); \
+                 assert!(!dead.contains(&h), \"occupant {occupant} step {step} reissued {h:#x}\"); \
+                 mine.push(h); \
+             } \
+             m.cont_step(h, &[0]); \
+             dead.extend(mine); \
+         }",
+    );
+}
+
+#[test]
+fn a_live_continuation_does_not_reissue_a_handle_within_1024_suspensions() {
+    // Whatever generation its slot had when it started.
+    compile_run(
+        "cont_handles_period",
+        HOST_DRIVEN,
+        "let mut m = Instance::new(); \
+         for before in [0, 1, 511, 1022, 1023, 1024, 1025] { \
+             let mut h = m.cont_new(0); \
+             for _ in 0..before { m.cont_step(h, &[1]); h = m.cont_next(h); } \
+             m.cont_step(h, &[0]); \
+             let mut h = m.cont_new(0); \
+             let mut last = std::collections::HashMap::new(); \
+             for step in 0..10_000 { \
+                 if let Some(prev) = last.insert(h, step) { \
+                     assert!(step - prev >= 1024, \"period {} after {before}\", step - prev); \
+                 } \
+                 m.cont_step(h, &[1]); \
+                 h = m.cont_next(h); \
+             } \
+             m.cont_step(h, &[0]); \
+         }",
+    );
+}
+
+#[test]
+fn a_returned_handle_still_traps_when_its_slot_comes_round() {
+    // `$old` belongs to a continuation that returned. A later one reuses its slot
+    // and suspends until the generation would come back to `$old`'s value.
+    expect_trap_with(
+        "cont_handles_returned_vs_later",
+        r#"(module
+          (elem declare func $once $forever)
+          (type $ft (func))
+          (type $ct (cont $ft))
+          (tag $y)
+          (func $once suspend $y)
+          (func $forever (loop $l suspend $y br $l))
+          (func (export "run") (param $n i32)
+            (local $old (ref null $ct)) (local $k (ref null $ct))
+            (local.set $old (cont.new $ct (ref.func $once)))
+            (block $on (result (ref $ct))
+              (resume $ct (on $y $on) (local.get $old))
+              unreachable)
+            (local.set $old)
+            (resume $ct (local.get $old))
+            (local.set $k (cont.new $ct (ref.func $forever)))
+            (loop $again
+              (block $on2 (result (ref $ct))
+                (resume $ct (on $y $on2) (local.get $k))
+                unreachable)
+              (local.set $k)
+              (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+            (resume $ct (local.get $old))))"#,
+        // `$old` carries generation 1; the slot reaches it again after 2047 steps.
+        "let mut inst = Instance::new(); inst.func2(2047);",
+        "consumed continuation",
     );
 }
