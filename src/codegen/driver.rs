@@ -111,6 +111,8 @@ pub(crate) struct ModuleCtx<'a> {
     /// once so each `ref.test`/`ref.cast` site looks it up instead of walking
     /// the whole hierarchy.
     descendants: Vec<Vec<u32>>,
+    /// The canonical id of every type index (see [`TypeRel::canon`]).
+    canon: &'a [u32],
     /// Per type index, the full indices of the functions a `call_indirect`/`call_ref`
     /// or function-type `ref.test` of that type can reach, ascending (empty for a
     /// non-function type). Built once by [`index_func_targets`] so no call site
@@ -258,8 +260,9 @@ impl ModuleCtx<'_> {
     /// The whole type hierarchy is known statically, so a runtime downcast to a
     /// static `target` reduces to membership in this set of concrete type ids.
     pub(crate) fn concrete_descendants(&self, target: u32) -> &[u32] {
-        self.descendants
+        self.canon
             .get(target as usize)
+            .and_then(|&c| self.descendants.get(c as usize))
             .map_or(&[], Vec::as_slice)
     }
 
@@ -421,9 +424,6 @@ pub(crate) struct ModuleParts<'a> {
     pub(crate) live: &'a [bool],
     pub(crate) types: &'a [TypeSig],
     pub(crate) type_kinds: &'a [CompositeKind],
-    /// The declared direct supertype of every type index (`None` when none),
-    /// parallel to `type_kinds`. Drives the runtime subtype checks.
-    pub(crate) supers: &'a [Option<u32>],
     /// The declared type relation of the validated type section.
     pub(crate) type_rel: &'a TypeRel,
     pub(crate) globals: &'a [GlobalInfo],
@@ -472,7 +472,6 @@ pub(crate) fn build_ctx<'a>(
         funcs,
         types,
         type_kinds,
-        supers,
         type_rel,
         globals,
         memories,
@@ -731,7 +730,8 @@ pub(crate) fn build_ctx<'a>(
         funcs_by_sig,
         types,
         type_kinds,
-        descendants: index_descendants(type_kinds, supers),
+        descendants: index_descendants(type_kinds, type_rel),
+        canon: &type_rel.canon,
         func_targets,
         needs_gc_types,
         imported_globals: imported_globals.iter().map(|g| (g.ty, g.mutable)).collect(),
@@ -1505,16 +1505,17 @@ fn index_func_targets(
         .collect()
 }
 
-/// For every type index, the concrete struct/array types whose declared
-/// supertype chain reaches it (a type reaches itself), each list ascending.
+/// For every canonical type id, the concrete struct/array types whose declared
+/// supertype chain reaches it (a type reaches itself and every type equivalent to
+/// it), each list ascending.
 ///
 /// Each candidate walks its own chain once and registers itself with every
 /// ancestor, so the whole table costs O(types x chain depth) instead of a
 /// full-hierarchy scan per query. The walk is bounded by the type count, so a
 /// cycle (which a validated module cannot contain) still terminates; the
 /// `last()` check keeps a cycle from registering a type twice.
-fn index_descendants(type_kinds: &[CompositeKind], supers: &[Option<u32>]) -> Vec<Vec<u32>> {
-    let n = type_kinds.len();
+fn index_descendants(type_kinds: &[CompositeKind], type_rel: &TypeRel) -> Vec<Vec<u32>> {
+    let n = type_rel.canon_super.len();
     let mut index = vec![Vec::new(); n];
     for (i, kind) in type_kinds.iter().enumerate() {
         // A candidate must be a concrete struct/array type with a
@@ -1523,7 +1524,7 @@ fn index_descendants(type_kinds: &[CompositeKind], supers: &[Option<u32>]) -> Ve
             continue;
         }
         let Ok(t) = u32::try_from(i) else { continue };
-        let mut cur = Some(t);
+        let mut cur = type_rel.canon.get(i).copied();
         for _ in 0..=n {
             let Some(c) = cur else { break };
             if let Some(list) = index.get_mut(c as usize)
@@ -1531,7 +1532,7 @@ fn index_descendants(type_kinds: &[CompositeKind], supers: &[Option<u32>]) -> Ve
             {
                 list.push(t);
             }
-            cur = supers.get(c as usize).copied().flatten();
+            cur = type_rel.canon_super.get(c as usize).copied().flatten();
         }
     }
     index
@@ -1607,8 +1608,16 @@ mod tests {
             .collect()
     }
 
+    /// A relation in which no two types are equivalent.
+    fn distinct(supers: &[Option<u32>]) -> TypeRel {
+        TypeRel {
+            canon: (0u32..).take(supers.len()).collect(),
+            canon_super: supers.to_vec(),
+        }
+    }
+
     fn assert_matches_scan(kinds: &[CompositeKind], supers: &[Option<u32>]) {
-        let index = index_descendants(kinds, supers);
+        let index = index_descendants(kinds, &distinct(supers));
         assert_eq!(index.len(), kinds.len());
         for target in (0u32..).take(kinds.len()) {
             assert_eq!(
@@ -1655,7 +1664,26 @@ mod tests {
             None,
         ];
         assert_matches_scan(&kinds, &supers);
-        assert_eq!(index_descendants(&kinds, &supers)[0], vec![0, 1, 2, 3, 8]);
+        assert_eq!(
+            index_descendants(&kinds, &distinct(&supers))[0],
+            vec![0, 1, 2, 3, 8]
+        );
+    }
+
+    #[test]
+    fn index_descendants_counts_equivalent_types_together() {
+        // Types 0 and 1 are one type; 2 is declared under 1.
+        let kinds = [
+            CompositeKind::Struct(vec![]),
+            CompositeKind::Struct(vec![]),
+            CompositeKind::Struct(vec![]),
+        ];
+        let type_rel = TypeRel {
+            canon: vec![0, 0, 1],
+            canon_super: vec![None, Some(0)],
+        };
+        let index = index_descendants(&kinds, &type_rel);
+        assert_eq!(index, vec![vec![0, 1, 2], vec![2]]);
     }
 
     #[test]
@@ -1666,6 +1694,6 @@ mod tests {
         let kinds = [CompositeKind::Struct(vec![]), CompositeKind::Struct(vec![])];
         let supers = [Some(1), Some(0)];
         assert_matches_scan(&kinds, &supers);
-        assert_eq!(index_descendants(&kinds, &supers)[0], vec![0, 1]);
+        assert_eq!(index_descendants(&kinds, &distinct(&supers))[0], vec![0, 1]);
     }
 }
