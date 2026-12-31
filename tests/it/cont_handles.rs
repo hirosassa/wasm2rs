@@ -106,3 +106,52 @@ fn a_stale_handle_still_traps_after_the_slot_generation_wraps() {
         "consumed continuation",
     );
 }
+
+#[test]
+fn an_exception_leaving_a_step_does_not_grow_the_handle_table() {
+    // The guest itself catches the exception around `resume`, so no host is
+    // involved. Each of the 50_000 continuations is dead once it has thrown.
+    compile_run(
+        "cont_handles_throw",
+        r#"(module
+          (elem declare func $boom)
+          (type $ft (func (result i32)))
+          (type $ct (cont $ft))
+          (tag $oops)
+          (func $boom (result i32) throw $oops)
+          (func (export "run") (param $n i32) (result i32)
+            (local $acc i32)
+            (loop $again
+              (block $caught
+                (try_table (catch $oops $caught)
+                  (drop (resume $ct (cont.new $ct (ref.func $boom))))))
+              (local.set $acc (i32.add (local.get $acc) (i32.const 1)))
+              (local.tee $n (i32.sub (local.get $n) (i32.const 1)))
+              br_if $again)
+            local.get $acc))"#,
+        "let mut inst = Instance::new(); \
+         assert_eq!(inst.func1(50_000), 50_000); \
+         assert!(inst.conts.len() <= 64, \"table grew to {}\", inst.conts.len());",
+    );
+}
+
+#[test]
+fn a_host_caught_trap_does_not_grow_the_handle_table() {
+    // An embedder catches the trap and keeps using the instance.
+    compile_run(
+        "cont_handles_trap",
+        r#"(module
+          (elem declare func $boom)
+          (type $ft (func (result i32)))
+          (type $ct (cont $ft))
+          (func $boom (result i32) i32.const 1 i32.const 0 i32.div_u)
+          (func (export "run") (result i32)
+            (resume $ct (cont.new $ct (ref.func $boom)))))"#,
+        "let mut inst = Instance::new(); \
+         for _ in 0..1_000 { \
+             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.func1())); \
+             assert!(r.is_err()); \
+         } \
+         assert!(inst.conts.len() <= 64, \"table grew to {}\", inst.conts.len());",
+    );
+}

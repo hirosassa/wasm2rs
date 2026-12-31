@@ -272,16 +272,14 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         "    let mut __obj = self.conts[__i].obj.take().expect(\"resume of a consumed continuation\");"
             .to_string(),
     );
-    // A trap inside the step unwinds past the re-parking below, which would leak the
-    // slot (the object is already taken), and fuel/epoch make such traps routine. Free it
-    // on the way out; the handle is then a consumed continuation.
-    let metered = ctx.fuel || ctx.epoch;
-    lines.push(if metered {
+    // A trap, or an exception leaving the step, unwinds past the re-parking below, which
+    // would leak the slot (the object is already taken). Free it on the way out; the handle
+    // is then a consumed continuation. A `Drop` guard borrowing `self` measured no faster,
+    // and would hide the step calls from `split_crates`, which tracks them by `self.`.
+    lines.push(
         "    let __r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut *__obj {"
-            .to_string()
-    } else {
-        "    let __r = match &mut *__obj {".to_string()
-    });
+            .to_string(),
+    );
     for n in &ctx.cont.bodies {
         // A continuation carrying `cont.bind`-supplied arguments delivers them
         // ahead of this resume's own `__args`; `bound` is non-empty only until the
@@ -299,12 +297,10 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         lines.push("            }".to_string());
         lines.push("        }".to_string());
     }
-    lines.push(if metered {
+    lines.push(
         "    })).unwrap_or_else(|__e| { self.cont_release(__i); std::panic::resume_unwind(__e) });"
-            .to_string()
-    } else {
-        "    };".to_string()
-    });
+            .to_string(),
+    );
     lines.extend([
         // A one-shot continuation is kept only while still live: both a suspend
         // and a switch park it (it may be resumed/switched-to again), while a
