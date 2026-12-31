@@ -4,7 +4,8 @@ use super::Layout;
 use super::threads::{pthread_create_js_lines, thread_spawn_lines};
 use crate::codegen::helpers::{HELPER_ORDER, helper_lines, shared_helper_lines};
 use crate::codegen::wasi::{
-    WasiAccess, confine_lines, guest_range_lines, iov_loop_lines, raises_typed_memory_trap,
+    WasiAccess, confine_lines, guest_range_lines, iov_loop_lines, poll_files_lines,
+    raises_typed_memory_trap,
 };
 use crate::codegen::{Helper, ImportInfo, WasiFn};
 use std::collections::HashSet;
@@ -46,6 +47,10 @@ pub(super) fn wasi_method_lines(
     {
         inner.push(String::new());
         inner.extend(iov_loop_lines(wasi_files, access));
+    }
+    if wasi_files && imports.iter().any(|im| im.wasi == Some(WasiFn::PollOneoff)) {
+        inner.push(String::new());
+        inner.extend(poll_files_lines());
     }
     for im in imports {
         if let Some(w) = im.wasi

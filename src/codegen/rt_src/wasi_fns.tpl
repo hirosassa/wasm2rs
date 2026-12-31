@@ -1220,11 +1220,13 @@ fn wasi_fd_fdstat_set_rights(&mut self, a0: i32, a1: i64, a2: i64) -> i32 {
 }
 
 // `poll_oneoff(in, out, nsubscriptions, nevents)` waits on clock and
-// fd subscriptions. Stdio and open files are always ready, an unopened
-// fd is an EBADF event. If any fd is ready the call returns at once
-// (with every clock that has already expired); otherwise it sleeps
-// until the earliest clock. The subscriptions are copied out first, so
-// no memory or fd-table lock is held while sleeping.
+// fd subscriptions. Stdio and the preopen are always ready (stdin is
+// buffered by `std`, so its descriptor says nothing), an opened file is
+// ready when the OS says so, and an unopened fd is an EBADF event. The
+// call returns once any fd is ready (with every clock that has expired by
+// then) or else at the earliest clock. The subscriptions are copied out
+// first and the files duplicated, so no memory or fd-table lock is held
+// while waiting.
 //# PollOneoff
 fn wasi_poll_oneoff(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
     let n = a2 as u32 as usize;
@@ -1239,6 +1241,7 @@ fn wasi_poll_oneoff(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
         .unwrap_or(0);
     let mut events: Vec<(u64, u8, u16)> = Vec::new();
     let mut clocks: Vec<(u64, std::time::Duration)> = Vec::new();
+    @watched()@
     for sub in subs.chunks_exact(48) {
         let userdata = u64::from_le_bytes(sub[0..8].try_into().unwrap());
         let tag = sub[8];
@@ -1256,20 +1259,16 @@ fn wasi_poll_oneoff(&mut self, a0: i32, a1: i32, a2: i32, a3: i32) -> i32 {
             }
             1 | 2 => {
                 let fd = u32::from_le_bytes(sub[16..20].try_into().unwrap()) as i32;
-                let open = @open(fd)@;
-                events.push((userdata, tag, if open { 0 } else { 8 }));
+                if @open(fd)@ {
+                    @watch()@
+                } else {
+                    events.push((userdata, tag, 8));
+                }
             }
             _ => events.push((userdata, tag, 28)),
         }
     }
-    let wait = if events.is_empty() {
-        clocks.iter().map(|c| c.1).min().unwrap_or_default()
-    } else {
-        std::time::Duration::ZERO
-    };
-    if !wait.is_zero() {
-        @SLEEP@
-    }
+    @wait()@
     for (userdata, due) in clocks {
         if due <= wait {
             events.push((userdata, 0, 0));

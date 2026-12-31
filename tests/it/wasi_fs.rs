@@ -1513,6 +1513,161 @@ fn main() {
     });
 }
 
+/// `poll_oneoff` subscriptions as WAT string bytes: `(userdata, tag, value)`, where `value`
+/// is the fd of an `fd_read` (1) / `fd_write` (2) one, or the timeout in ms of a clock (0).
+fn poll_subs(subs: &[(u8, u8, u64)]) -> String {
+    let mut out = String::new();
+    for &(userdata, tag, value) in subs {
+        let mut sub = [0u8; 48];
+        sub[0] = userdata;
+        sub[8] = tag;
+        if tag == 0 {
+            sub[16] = 1; // the monotonic clock
+            sub[24..32].copy_from_slice(&(value * 1_000_000).to_le_bytes());
+        } else {
+            sub[16..20].copy_from_slice(&(value as u32).to_le_bytes());
+        }
+        out.extend(sub.iter().map(|b| format!("\\{b:02x}")));
+    }
+    out
+}
+
+/// A module over the FIFO "f.txt", opened (NONBLOCK) as fd 4. `poll(ptr, n)` returns the
+/// event count (or minus the errno) and `first()` the first event's userdata.
+fn poll_fifo_module() -> String {
+    let timed_read = poll_subs(&[(1, 0, 100), (2, 1, 4)]);
+    let read_only = poll_subs(&[(2, 1, 4)]);
+    let timed_write = poll_subs(&[(1, 0, 100), (3, 2, 4)]);
+    fs_module(
+        r#"(import "wasi_snapshot_preview1" "poll_oneoff"
+             (func $poll (param i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_read" (func $rd (param i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_write" (func $wr (param i32 i32 i32 i32) (result i32)))"#,
+        &format!(
+            r#"(data (i32.const 0) "\c8\00\00\00\00\10\00\00")
+               (data (i32.const 1000) "{timed_read}")
+               (data (i32.const 1200) "{read_only}")
+               (data (i32.const 1300) "{timed_write}")
+               (func $open (param $rights i64) (result i32)
+                 (call $po (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5)
+                           (i32.const 0) (local.get $rights) (i64.const 0) (i32.const 4) (i32.const 300)))
+               (func (export "open_reader") (result i32) (call $open (i64.const 2)))
+               (func (export "open_both") (result i32) (call $open (i64.const 66)))
+               (func (export "poll") (param i32 i32) (result i32) (local $e i32)
+                 (local.set $e (call $poll (local.get 0) (i32.const 2000) (local.get 1) (i32.const 9000)))
+                 (if (result i32) (local.get $e)
+                   (then (i32.sub (i32.const 0) (local.get $e)))
+                   (else (i32.load (i32.const 9000)))))
+               (func (export "first") (result i32) (i32.load8_u (i32.const 2000)))
+               (func (export "read") (result i32)
+                 (call $rd (i32.const 4) (i32.const 0) (i32.const 1) (i32.const 8)))
+               (func (export "write") (result i32)
+                 (call $wr (i32.const 4) (i32.const 0) (i32.const 1) (i32.const 8)))"#
+        ),
+    )
+}
+
+// poll_oneoff waits on the descriptor itself: a FIFO with nothing to read (or no room) is
+// not ready, so the clock fires; with no clock the call blocks until data arrives.
+#[test]
+fn poll_oneoff_waits_until_an_opened_fifo_is_ready() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    let wait = std::time::Duration::from_millis(100);
+    assert_eq!(i.func6(), 0, "open");
+    let start = std::time::Instant::now();
+    assert_eq!(i.func7(1000, 2), 1);
+    assert_eq!(i.func8(), 1, "no data: the clock fires");
+    assert!(start.elapsed() >= wait);
+
+    assert_eq!(i.func10(), 0);
+    assert_eq!(i.func7(1000, 2), 1);
+    assert_eq!(i.func8(), 2, "data: the read is ready");
+    assert_eq!(i.func9(), 0);
+
+    let start = std::time::Instant::now();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        std::fs::write("f.txt", b"z").unwrap();
+    });
+    assert_eq!(i.func7(1200, 1), 1, "no clock: blocks until data arrives");
+    assert_eq!(i.func8(), 2);
+    assert!(start.elapsed() >= wait);
+    writer.join().unwrap();
+    assert_eq!(i.func9(), 0);
+
+    assert_eq!(i.func7(1300, 2), 1);
+    assert_eq!(i.func8(), 3, "room: the write is ready");
+    while i.func10() == 0 {}
+    assert_eq!(i.func7(1300, 2), 1);
+    assert_eq!(i.func8(), 1, "a full FIFO: the clock fires");
+}
+"#;
+    exec_bounded("poll_fifo", &poll_fifo_module(), extra, |d| {
+        seed_fifo(&d.join("f.txt"))
+    });
+}
+
+// The host's descriptor limit does not bound the number of subscriptions on one file.
+#[test]
+fn poll_oneoff_takes_more_subscriptions_than_the_descriptor_limit() {
+    let extra = r#"
+#[repr(C)]
+struct Limit {
+    cur: u64,
+    max: u64,
+}
+unsafe extern "C" {
+    fn getrlimit(resource: i32, limit: *mut Limit) -> i32;
+    fn setrlimit(resource: i32, limit: *const Limit) -> i32;
+}
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func6(), 0, "open");
+    let nofile = if cfg!(target_os = "linux") { 7 } else { 8 };
+    let mut limit = Limit { cur: 0, max: 0 };
+    assert_eq!(unsafe { getrlimit(nofile, &mut limit) }, 0);
+    limit.cur = 32;
+    assert_eq!(unsafe { setrlimit(nofile, &limit) }, 0);
+    for sub in i.mem_mut()[10_000..10_000 + 64 * 48].chunks_exact_mut(48) {
+        sub[8] = 2; // fd_write
+        sub[16] = 4;
+    }
+    assert_eq!(i.func7(10_000, 64), 64);
+    for (n, event) in i.mem()[2000..2000 + 64 * 32].chunks_exact(32).enumerate() {
+        assert!(event[8..10] == [0, 0], "event {n}: errno {}", event[8]);
+    }
+}
+"#;
+    exec_bounded("poll_many_subs", &poll_fifo_module(), extra, |d| {
+        seed_fifo(&d.join("f.txt"))
+    });
+}
+
+// A read end whose writer has come and gone is ready (the read reports end of file), also
+// once nothing is left to read; one that never had a writer is not.
+#[test]
+fn poll_oneoff_reports_a_fifo_whose_writer_closed() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func5(), 0, "open");
+    assert_eq!(i.func7(1000, 2), 1);
+    assert_eq!(i.func8(), 1, "never had a writer: the clock fires");
+    drop(std::fs::File::options().write(true).open("f.txt").unwrap());
+    assert_eq!(i.func7(1200, 1), 1);
+    assert_eq!(i.func8(), 2);
+    i.mem_mut()[8] = 0xff;
+    assert_eq!(i.func9(), 0);
+    assert_eq!(i.mem()[8], 0, "end of file");
+}
+"#;
+    exec_bounded("poll_fifo_closed", &poll_fifo_module(), extra, |d| {
+        seed_fifo(&d.join("f.txt"))
+    });
+}
+
 // Looking a name up needs search permission on a directory, not read permission, so neither
 // may the walk: the preopen itself, `d` and `d/e` are all search-only (or write and search).
 #[test]

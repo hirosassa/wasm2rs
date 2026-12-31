@@ -311,6 +311,54 @@ fn a_bump_interrupts_a_blocked_poll_oneoff() {
     );
 }
 
+// With no clock subscription, only the descriptor or the deadline can end the wait.
+#[cfg(unix)]
+#[test]
+fn a_bump_interrupts_a_poll_oneoff_waiting_on_a_descriptor() {
+    let mut sub = [0u8; 48];
+    sub[8] = 1; // fd_read
+    sub[16..20].copy_from_slice(&4u32.to_le_bytes());
+    let bytes: String = sub.iter().map(|b| format!("\\{b:02x}")).collect();
+    let wat = format!(
+        r#"(module
+            (import "wasi_snapshot_preview1" "path_open"
+              (func $po (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "poll_oneoff"
+              (func $poll (param i32 i32 i32 i32) (result i32)))
+            (memory 1)
+            (data (i32.const 0) "{bytes}")
+            (data (i32.const 100) "p")
+            (func (export "open") (result i32)
+              (call $po (i32.const 3) (i32.const 0) (i32.const 100) (i32.const 1)
+                        (i32.const 0) (i64.const 66) (i64.const 0) (i32.const 4) (i32.const 300)))
+            (func (export "run") (result i32)
+              i32.const 0 i32.const 512 i32.const 1 i32.const 1024
+              call $poll))"#
+    );
+    let dir = common::scratch_dir("epoch_blocked_fd_poll");
+    run(
+        "epoch_blocked_fd_poll",
+        &wat,
+        &format!(
+            r#"std::env::set_current_dir({dir:?}).unwrap();
+         let _ = std::fs::remove_file("p");
+         assert!(std::process::Command::new("mkfifo").arg("p").status().unwrap().success());
+         // a missed bump would block forever
+         std::thread::spawn(|| {{
+             std::thread::sleep(std::time::Duration::from_secs(30));
+             std::process::abort();
+         }});
+         let mut m = Instance::new();
+         assert_eq!(m.open(), 0);
+         m.set_epoch_deadline(1);
+         {BUMP_AFTER_50MS}
+         expect_epoch_trap(|| m.run());
+         assert!(start.elapsed() >= std::time::Duration::from_millis(50));
+         timer.join().unwrap();"#
+        ),
+    );
+}
+
 #[test]
 fn a_bump_interrupts_a_blocked_atomic_wait() {
     let wat = r#"(module
