@@ -459,3 +459,80 @@ fn a_returned_handle_still_traps_when_its_slot_comes_round() {
         "consumed continuation",
     );
 }
+
+/// `$f` adds its two parameters; `$ct1` and `$ct0` are what is left after `cont.bind`
+/// supplied one or both of them.
+const BIND_PRELUDE: &str = r#"
+    (elem declare func $f)
+    (type $ft (func (param i32 i32) (result i32)))
+    (type $ct (cont $ft))
+    (type $ft1 (func (param i32) (result i32)))
+    (type $ct1 (cont $ft1))
+    (func $f (param i32 i32) (result i32)
+      local.get 0 local.get 1 i32.add)
+"#;
+
+#[test]
+fn a_reference_consumed_by_cont_bind_traps_on_resume() {
+    let wat = format!(
+        r#"(module {BIND_PRELUDE}
+          (func (export "run") (result i32)
+            (local $k (ref null $ct))
+            (local.set $k (cont.new $ct (ref.func $f)))
+            (drop (cont.bind $ct $ct1 (i32.const 1) (local.get $k)))
+            (resume $ct (i32.const 2) (i32.const 3) (local.get $k))))"#
+    );
+    expect_trap_with(
+        "cont_handles_stale_after_bind",
+        &wat,
+        "let mut inst = Instance::new(); inst.func1();",
+        "consumed continuation",
+    );
+}
+
+#[test]
+fn a_reference_consumed_by_cont_bind_cannot_be_bound_again() {
+    let wat = format!(
+        r#"(module {BIND_PRELUDE}
+          (func (export "run")
+            (local $k (ref null $ct))
+            (local.set $k (cont.new $ct (ref.func $f)))
+            (drop (cont.bind $ct $ct1 (i32.const 1) (local.get $k)))
+            (drop (cont.bind $ct $ct1 (i32.const 2) (local.get $k)))))"#
+    );
+    expect_trap_with(
+        "cont_handles_bind_twice",
+        &wat,
+        "let mut inst = Instance::new(); inst.func1();",
+        "consumed continuation",
+    );
+}
+
+#[test]
+fn handles_minted_by_cont_bind_keep_the_alias_guarantees() {
+    // Binds share the generation range with suspensions: going round it must not
+    // reissue a dead continuation's handle, nor a live one's within 1024.
+    compile_run(
+        "cont_handles_bind_generations",
+        HOST_DRIVEN,
+        "let mut m = Instance::new(); \
+         let mut dead = std::collections::HashSet::new(); \
+         let lengths = [1, 0, 2, 1023, 1, 1024, 2047, 2048, 1, 5000, 0, 700, 700, 9000, 1]; \
+         for (occupant, &binds) in lengths.iter().cycle().take(150).enumerate() { \
+             let mut h = m.cont_new(0); \
+             let mut mine = vec![h]; \
+             let mut last = std::collections::HashMap::new(); \
+             assert!(!dead.contains(&h), \"occupant {occupant} got a dead handle at birth\"); \
+             for step in 0..binds { \
+                 h = m.cont_bind(h, &[]); \
+                 assert!(!dead.contains(&h), \"occupant {occupant} bind {step} reissued {h:#x}\"); \
+                 if let Some(prev) = last.insert(h, step) { \
+                     assert!(step - prev >= 1024, \"period {}\", step - prev); \
+                 } \
+                 mine.push(h); \
+             } \
+             m.cont_step(h, &[0]); \
+             dead.extend(mine); \
+         }",
+    );
+}

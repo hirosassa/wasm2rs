@@ -584,8 +584,8 @@ impl<'a> super::FuncGen<'a> {
     /// parameters. The `(ref $before)` continuation on top of the stack sits above
     /// the arguments to bind (`$before`'s leading parameters, the ones `$after`
     /// drops); pop them, `i64`-encode them, append them to the continuation's
-    /// `bound` prefix, and push the same handle typed as `(ref $after)`. The next
-    /// `resume` delivers the prefix ahead of its own arguments.
+    /// `bound` prefix, and push a new handle typed as `(ref $after)`; the source one is
+    /// consumed. The next `resume` delivers the prefix ahead of its own arguments.
     pub(super) fn cont_bind(
         &mut self,
         before_index: u32,
