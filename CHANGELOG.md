@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The WASI preview1 `path_open` honours the `APPEND` fdflag (#645): writes went to the cursor, so appending to an existing file overwrote it from the start. `fd_fdstat_get` reports the flag and `fd_fdstat_set_flags` can set and clear it on an opened file. `DSYNC`, `RSYNC` and `SYNC` are still not applied. As on the host, `fd_pwrite` on such a descriptor appends on Linux and writes at the offset on macOS. Unix output only.
+- `--split-crates` keeps the attributes of each function in the part crates (#633): with `--hot-funcs`, a build with `--cfg wasm2rs_cold_opt` again optimizes the unlisted functions for size.
 - `ref.cast`, `ref.as_non_null`, `br_on_cast*`, `br_on_null` and `br_on_non_null` applied directly to a `global.get` or `local.get` of a GC reference, and a `return` of one out of a `try_table` body, produced Rust that did not compile (the global or local was moved: E0507, E0382).
 - The WASI preview1 path functions work below a search-only (not readable) directory, including a search-only preopen (#628): the walk opens directories with `O_PATH` (Linux) or `O_SEARCH` (macOS) instead of for reading, still with `O_NOFOLLOW` on every component. Unix output only.
 - `--split-crates` output compiles for a module with continuations (#631): the step functions and `cont_step` are reached through `Funcs`, the fields of the continuation structs are `pub`, and a step function is no longer cut at a loop's closing brace (its lines are now all indented).

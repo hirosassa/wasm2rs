@@ -7,6 +7,7 @@ use std::process::Command;
 use wasm2rs::{CORE_CRATE, TOP_CRATE, TranspileOptions, part_crate};
 
 use crate::common;
+use crate::hot_funcs::COLD;
 
 /// Memory, a global, direct and indirect calls, a loop and a recursion, and a trap.
 const MIXED: &str = r#"(module
@@ -68,12 +69,24 @@ fn options() -> TranspileOptions {
 /// Build the crates of `source` split in `parts` in a scratch directory (the core, each part
 /// with the core only, the top with all of them and `main`), and run the program.
 fn run_split(name: &str, source: &str, parts: usize, main: &str) -> String {
+    run_split_with(name, source, parts, main, &[])
+}
+
+/// [`run_split`] with further `rustc` flags for every crate.
+fn run_split_with(name: &str, source: &str, parts: usize, main: &str, flags: &[&str]) -> String {
     let crates = wasm2rs::split_crates(source, parts).expect("split");
     assert_eq!(crates.len(), parts + 2, "core, the parts, the top");
     let dir = common::scratch_dir(name);
     let rustc = |args: &[String]| {
-        let out = Command::new("rustc")
+        let mut cmd = Command::new("rustc");
+        // lets `flags` turn a feature gate on where the attribute is still unstable; only
+        // then, so that the other builds still reject a gate in the output
+        if !flags.is_empty() {
+            cmd.env("RUSTC_BOOTSTRAP", "1");
+        }
+        let out = cmd
             .current_dir(&dir)
+            .args(flags)
             .args([
                 "--edition",
                 "2024",
@@ -562,4 +575,56 @@ fn a_step_function_with_loops_is_not_cut_at_a_brace_of_its_body() {
     let want = unsplit("split_cont_loop_plain", &source, main);
     assert_eq!(want, "54\n");
     assert_eq!(run_split("split_cont_loop", &source, 2, main), want);
+}
+
+/// The lines of attributes above the definition of `name` in the part that holds it.
+fn attributes_of<'a>(crates: &'a [wasm2rs::CrateSource], name: &str) -> Vec<&'a str> {
+    let def = format!("pub fn {name}<");
+    let lines: Vec<&str> = crates
+        .iter()
+        .map(|c| c.source.lines().collect::<Vec<_>>())
+        .find(|lines| lines.iter().any(|l| l.starts_with(&def)))
+        .unwrap_or_else(|| panic!("no part defines {name}"));
+    lines
+        .split(|l| l.starts_with(&def))
+        .next()
+        .and_then(|above| above.rsplit(|l| !l.starts_with("#[")).next())
+        .unwrap_or_default()
+        .to_vec()
+}
+
+#[test]
+fn the_parts_keep_the_cold_attributes_of_hot_funcs() {
+    // `f` (func2) and its callee `func0` are hot, `func1` and the dispatch of `func3` are not
+    let wat = format!(
+        r#"(module (global $g (mut i32) (i32.const 0))
+            (func $set (global.set $g (i32.const 1)))
+            (func $add (global.set $g (i32.add (global.get $g) (i32.const 1))))
+            (func (export "f") (result i32) (call $set) (call $add) (global.get $g))
+            (func (export "s") (param $sel i32) (result i32) (local $r i32)
+              {}(local.get $r)))"#,
+        crate::split_dispatch::switch_body(45)
+    );
+    let opts = options()
+        .with_split_dispatch(8)
+        .with_hot_funcs(Some(vec![0, 2]));
+    let source = transpile(&wat, &opts);
+    let crates = wasm2rs::split_crates(&source, 2).expect("split");
+    for (name, cold) in [
+        ("func0", false),
+        ("func1", true),
+        ("func2", false),
+        ("func3", true),
+        ("func3_part0", true),
+    ] {
+        assert_eq!(attributes_of(&crates, name).contains(&COLD), cold, "{name}");
+    }
+    let main = r#"fn main() { let mut m = Instance::new(); println!("{} {}", m.f(), m.s(3)); }"#;
+    let want = unsplit("split_cold_plain", &source, main);
+    let flags = [
+        "--cfg",
+        "wasm2rs_cold_opt",
+        "-Zcrate-attr=feature(optimize_attribute)",
+    ];
+    assert_eq!(run_split_with("split_cold", &source, 2, main, &flags), want);
 }
