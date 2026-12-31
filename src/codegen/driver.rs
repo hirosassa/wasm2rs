@@ -106,7 +106,7 @@ pub(crate) struct ModuleCtx<'a> {
     /// reference and the struct/array operators can resolve field/element
     /// storage and pick the right value lowering.
     pub(crate) type_kinds: &'a [CompositeKind],
-    /// Per type index, every concrete struct/array type whose super chain
+    /// Per canonical type id, every concrete struct/array type whose super chain
     /// reaches it (see [`ModuleCtx::concrete_descendants`]), ascending. Built
     /// once so each `ref.test`/`ref.cast` site looks it up instead of walking
     /// the whole hierarchy.
@@ -254,8 +254,8 @@ impl ModuleCtx<'_> {
     }
 
     /// Every concrete struct/array type index whose declared supertype chain
-    /// reaches `target` (including `target` itself when it is a struct/array),
-    /// ascending; empty for an unknown `target`.
+    /// reaches `target` or a type equivalent to it (those included, when they are
+    /// structs/arrays), ascending; empty for an unknown `target`.
     ///
     /// The whole type hierarchy is known statically, so a runtime downcast to a
     /// static `target` reduces to membership in this set of concrete type ids.

@@ -2,7 +2,7 @@
 //! `ref.test` reports whether a reference's runtime type is a subtype of the
 //! target; `ref.cast` narrows or traps; `br_on_cast`/`br_on_cast_fail` branch on
 //! the outcome. Each heap object carries its concrete type id at runtime, and a
-//! type's declared supertype chain drives the check.
+//! type's declared supertype chain, over canonical type ids, drives the check.
 
 use crate::common;
 
