@@ -2,7 +2,7 @@
 //! `ref.test` reports whether a reference's runtime type is a subtype of the
 //! target; `ref.cast` narrows or traps; `br_on_cast`/`br_on_cast_fail` branch on
 //! the outcome. Each heap object carries its concrete type id at runtime, and a
-//! type's declared supertype chain drives the check.
+//! type's declared supertype chain, over canonical type ids, drives the check.
 
 use crate::common;
 
@@ -316,5 +316,23 @@ fn ref_cast_traps_when_the_value_is_not_of_the_abstract_target() {
         "gc_cast_non_null_struct_from_null",
         "(ref struct)",
         "(ref.null any)",
+    );
+}
+
+#[test]
+fn a_cast_accepts_an_equivalent_type_of_another_index() {
+    // `$a` and `$b` are the same type, as are their subtypes `$c` and `$d`.
+    compile_run(
+        "gc_cast_equivalent_types",
+        r#"(module
+            (type $a (sub (struct)))
+            (type $b (sub (struct)))
+            (type $c (sub $a (struct (field i32))))
+            (type $d (sub $b (struct (field i32))))
+            (func (export "same") (result i32) (ref.test (ref $b) (struct.new_default $a)))
+            (func (export "sub") (result i32) (ref.test (ref $a) (struct.new_default $d)))
+            (func (export "equivalent_sub") (result i32) (ref.test (ref $c) (struct.new_default $d)))
+            (func (export "not_sub") (result i32) (ref.test (ref $c) (struct.new_default $b))))"#,
+        "assert_eq!((func0(), func1(), func2(), func3()), (1, 1, 1, 0));",
     );
 }

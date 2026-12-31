@@ -47,7 +47,7 @@ pub(crate) struct TypeSpace {
     /// The kind (function / struct / array / cont) of every type index, so a
     /// concrete reference can resolve its lowering.
     pub(crate) kinds: Vec<codegen::CompositeKind>,
-    /// Drives the runtime subtype checks emitted for `ref.test`/`ref.cast`/`br_on_cast`.
+    /// The declared direct supertype of every type index, as read from the type section.
     pub(crate) supers: Vec<Option<u32>>,
 }
 
@@ -111,10 +111,6 @@ pub(crate) struct ModuleIr<'a> {
 impl<'a> ModuleIr<'a> {
     pub(crate) fn type_kinds(&self) -> &[codegen::CompositeKind] {
         &self.types.kinds
-    }
-
-    pub(crate) fn supers(&self) -> &[Option<u32>] {
-        &self.types.supers
     }
 
     /// Resolve each function body against its declared signature.

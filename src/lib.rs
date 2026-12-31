@@ -1127,7 +1127,6 @@ fn generate_from_ir<R>(
         live: &live,
         types: &ir.type_sigs,
         type_kinds: ir.type_kinds(),
-        supers: ir.supers(),
         type_rel: &ir.type_rel,
         globals: &ir.globals,
         memories: &ir.memories,
