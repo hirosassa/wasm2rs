@@ -1430,6 +1430,82 @@ fn main() {
     });
 }
 
+// Looking a name up needs search permission on a directory, not read permission, so neither
+// may the walk: the preopen itself, `d` and `d/e` are all search-only (or write and search).
+#[test]
+fn path_functions_work_below_search_only_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let wat = fs_module(
+        r#"(import "wasi_snapshot_preview1" "path_filestat_get"
+             (func $stat (param i32 i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "path_create_directory"
+             (func $mkdir (param i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "path_remove_directory"
+             (func $rmdir (param i32 i32 i32) (result i32)))"#,
+        r#"(data (i32.const 160) "d/e/f")
+           (data (i32.const 170) "d/e/new")
+           (data (i32.const 180) "d/link")
+           (data (i32.const 190) "d/out/x")
+           (data (i32.const 200) "d/back")
+           (func $st (param $path i32) (param $len i32) (result i32)
+             (call $stat (i32.const 3) (i32.const 1) (local.get $path) (local.get $len) (i32.const 400)))
+           (func (export "stat") (result i32) (call $st (i32.const 160) (i32.const 5)))
+           (func (export "through_link") (result i32) (call $st (i32.const 180) (i32.const 6)))
+           (func (export "open") (result i32)
+             (call $po (i32.const 3) (i32.const 1) (i32.const 160) (i32.const 5)
+                       (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 300)))
+           (func (export "mkdir") (result i32)
+             (call $mkdir (i32.const 3) (i32.const 170) (i32.const 7)))
+           (func (export "rmdir") (result i32)
+             (call $rmdir (i32.const 3) (i32.const 170) (i32.const 7)))
+           (func (export "escape") (result i32) (call $st (i32.const 190) (i32.const 7)))
+           (func (export "back") (result i32) (call $st (i32.const 200) (i32.const 6)))"#,
+    );
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func5(), 0, "stat");
+    assert_eq!(i.func6(), 0, "a symlink in a search-only directory is followed");
+    assert_eq!(i.func7(), 0, "open");
+    assert_eq!(i.func8(), 0, "mkdir");
+    assert_eq!(i.func9(), 0, "rmdir");
+    assert_eq!(i.func10(), 76, "a symlink still cannot leave the preopen");
+    assert_eq!(i.func11(), 2, "`..` out of an unsearchable directory is refused");
+}
+"#;
+    let set_mode = |path: std::path::PathBuf, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for dir in ["", "d", "d/e", "d/locked"] {
+                let mode = std::fs::Permissions::from_mode(0o755);
+                let _ = std::fs::set_permissions(self.0.join(dir), mode);
+            }
+        }
+    }
+    let mut restore = None;
+    exec_bounded("search_only", &wat, extra, |d| {
+        // A scratch directory may be left from an earlier run.
+        drop(Restore(d.to_path_buf()));
+        std::fs::create_dir_all(d.join("d/e")).expect("seed dirs");
+        std::fs::write(d.join("d/e/f"), b"x").expect("seed");
+        std::fs::create_dir_all(d.join("d/locked")).expect("seed locked");
+        let _ = std::fs::remove_file(d.join("d/back"));
+        std::os::unix::fs::symlink("locked/..", d.join("d/back")).expect("symlink");
+        let _ = std::fs::remove_file(d.join("d/link"));
+        std::os::unix::fs::symlink("e/f", d.join("d/link")).expect("symlink");
+        let _ = std::fs::remove_file(d.join("d/out"));
+        std::os::unix::fs::symlink("../..", d.join("d/out")).expect("symlink");
+        restore = Some(Restore(d.to_path_buf()));
+        set_mode(d.join("d/locked"), 0o000);
+        set_mode(d.join("d/e"), 0o333);
+        set_mode(d.join("d"), 0o111);
+        set_mode(d.to_path_buf(), 0o111);
+    });
+}
+
 #[test]
 fn path_readlink_returns_the_target_and_truncates() {
     let wat = fs_module(

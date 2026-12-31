@@ -6,8 +6,8 @@
 // open-flag values are not listed, `WASI_AT` is false and every path function fails with
 // ENOTSUP instead of falling back to a racy check.
 // The open-flag values of a target, in the order: O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC, O_CREAT,
-// O_EXCL, O_TRUNC, the flag that lets `fstat` work on an unreadable file (Linux `O_PATH`;
-// unused on macOS, which stats by name), AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW; then the
+// O_EXCL, O_TRUNC, the flag for a handle that needs no read permission (Linux `O_PATH`; macOS
+// `O_EXEC`, which with O_DIRECTORY is `O_SEARCH`), AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW; then the
 // `utimensat` `tv_nsec` markers UTIME_NOW and UTIME_OMIT. Only the targets whose values and
 // `dirent` layout were checked are listed (64-bit Linux and arm64 macOS).
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "riscv64")))]
@@ -15,7 +15,7 @@ const WASI_FLAGS: [i32; 11] = [0o200000, 0o400000, 0o2000000, 0o100, 0o200, 0o10
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const WASI_FLAGS: [i32; 11] = [0o40000, 0o100000, 0o2000000, 0o100, 0o200, 0o1000, 0o10000000, 0x200, 0x100, 0x3fff_ffff, 0x3fff_fffe];
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const WASI_FLAGS: [i32; 11] = [0x100000, 0x100, 0x1000000, 0x200, 0x800, 0x400, 0x4, 0x80, 0x20, -1, -2];
+const WASI_FLAGS: [i32; 11] = [0x100000, 0x100, 0x1000000, 0x200, 0x800, 0x400, 0x40000000, 0x80, 0x20, -1, -2];
 #[cfg(not(any(
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "riscv64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
@@ -29,8 +29,7 @@ const WASI_O_CLOEXEC: i32 = Self::WASI_FLAGS[2];
 const WASI_O_CREAT: i32 = Self::WASI_FLAGS[3];
 const WASI_O_EXCL: i32 = Self::WASI_FLAGS[4];
 const WASI_O_TRUNC: i32 = Self::WASI_FLAGS[5];
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-const WASI_O_STAT: i32 = Self::WASI_FLAGS[6];
+const WASI_O_SEARCH: i32 = Self::WASI_FLAGS[6];
 const WASI_AT_REMOVEDIR: i32 = Self::WASI_FLAGS[7];
 const WASI_AT_SYMLINK_NOFOLLOW: i32 = Self::WASI_FLAGS[8];
 const WASI_UTIME_NOW: i32 = Self::WASI_FLAGS[9];
@@ -48,8 +47,11 @@ fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::
     if !Self::WASI_AT {
         return Err(58);
     }
-    // `dir` is the handle the walk is in; `parents` are the ones above it, popped by `..`.
-    let mut dir = std::fs::File::open(&self.wasi_preopen).map_err(|e| Self::wasi_errno(&e))?;
+    // `dir` is the handle the walk is in; `parents` are the ones above it, popped by `..`. None
+    // of them is read, and a lookup needs search permission only, so neither does opening them.
+    use std::os::unix::fs::OpenOptionsExt;
+    let search = Self::WASI_O_DIRECTORY | Self::WASI_O_SEARCH;
+    let mut dir = std::fs::OpenOptions::new().read(true).custom_flags(search).open(&self.wasi_preopen).map_err(|e| Self::wasi_errno(&e))?;
     // Kept for absolute symlink targets, so the restart is the directory the walk began in even if the
     // preopen path is renamed or the cwd changes meanwhile.
     let root = dir.try_clone().map_err(|e| Self::wasi_errno(&e))?;
@@ -61,7 +63,11 @@ fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::
             continue;
         }
         if name == b".." {
-            dir = parents.pop().ok_or(76)?;
+            let parent = parents.pop().ok_or(76)?;
+            // Linux `O_PATH` opens a directory without search permission, so ask for it before
+            // leaving: `locked/..` must not pass.
+            Self::wasi_openat(&dir, c".", search, 0).map_err(|e| Self::wasi_errno(&e))?;
+            dir = parent;
             continue;
         }
         let cname = std::ffi::CString::new(name).map_err(|_| 28)?;
@@ -75,7 +81,7 @@ fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::
                 Err(_) => return Ok((dir, cname)),
             }
         } else {
-            match Self::wasi_openat(&dir, &cname, Self::WASI_O_DIRECTORY | Self::WASI_O_NOFOLLOW, 0) {
+            match Self::wasi_openat(&dir, &cname, search, 0) {
                 Ok(sub) => {
                     parents.push(std::mem::replace(&mut dir, sub));
                     continue;
@@ -208,7 +214,7 @@ fn wasi_readlinkat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Resul
 /// file: Linux opens it with `O_PATH`.
 #[cfg(all(unix, not(all(target_os = "macos", target_arch = "aarch64"))))]
 fn wasi_statat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<(u8, u64)> {
-    let meta = Self::wasi_openat(dir, leaf, Self::WASI_O_STAT, 0)?.metadata()?;
+    let meta = Self::wasi_openat(dir, leaf, Self::WASI_O_SEARCH, 0)?.metadata()?;
     let filetype = if meta.is_dir() { 3u8 } else if meta.is_file() { 4u8 } else { 0u8 };
     Ok((filetype, meta.len()))
 }
