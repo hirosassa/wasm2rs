@@ -211,9 +211,6 @@ pub(crate) enum Rt {
     TrapCastFailure,
     /// The out-of-line `out of bounds array access` trap (typed traps only).
     TrapArrayOob,
-    /// The out-of-line `invalid externref` trap of `any.convert_extern` (typed traps
-    /// only).
-    TrapInvalidExternRef,
     /// The out-of-line trap of a resume/`cont.bind` of a consumed or stale
     /// continuation handle (typed traps only).
     TrapConsumedContinuation,
@@ -341,7 +338,8 @@ fn wasm2rs_exn_unpack(exns: &[Option<std::sync::Arc<dyn std::any::Any + Send + S
 /// reference. Reference cycles leak, since there is no tracing collector; that
 /// is acceptable for this phase. A `GcSlot` is two words: `v128` is boxed and
 /// `Exn` is a thin `Arc<Arc<dyn ..>>`, because each otherwise forces every slot
-/// (every struct field and array element) up to 32 bytes. Emitted at module
+/// (every struct field and array element) up to 32 bytes. `Host` is a host
+/// `externref` converted to `anyref`: of no kind but `any`. Emitted at module
 /// scope only when the module declares at least one struct/array type.
 const GCREF_DEF: &str = "\
 #[derive(Clone)]
@@ -351,6 +349,7 @@ pub enum GcRef {
     I31(i32),
     Obj { ty: u32, slots: std::rc::Rc<std::cell::RefCell<Vec<GcSlot>>> },
     Exn(std::sync::Arc<std::sync::Arc<dyn std::any::Any + Send + Sync>>),
+    Host(u32),
 }
 
 #[derive(Clone)]
@@ -370,7 +369,7 @@ impl GcRef {
     fn obj(&self) -> &std::cell::RefCell<Vec<GcSlot>> {
         match self {
             GcRef::Obj { slots, .. } => slots,
-            GcRef::Null | GcRef::I31(_) | GcRef::Exn(_) => panic!(\"null reference\"),
+            GcRef::Null | GcRef::I31(_) | GcRef::Exn(_) | GcRef::Host(_) => panic!(\"null reference\"),
         }
     }
 }";

@@ -73,7 +73,6 @@ Authoritative text: `wasm2rs --help` and [cli-reference.md](cli-reference.md).
 | Item | Where it is refused | Issue |
 |---|---|---|
 | GC-typed tables, GC global initializers, GC element items | parse / const-expr | #547 |
-| `any.convert_extern` of a host `externref` traps or returns an unrelated boxed object | generated code, at run time | #615 |
 | Spec harness: cross-module tables and exception tags are replayed only by linking the modules into one instance; the rest of #556 (imported-memory limits, instances that must stay separate) is open | tests | #556 |
 | Linked lifts with several `realloc` functions | `--component` | #314 |
 | WASI 0.2.x `@unstable` items in `Host` | `wasm2rs-wasi` | #342 |

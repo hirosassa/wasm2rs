@@ -1397,8 +1397,8 @@ fn array_new_widens_its_size_as_unsigned() {
     );
 }
 
-/// `call_ref` of a null funcref and `any.convert_extern` of a host-supplied
-/// externref that is not a handle `extern.convert_any` produced (#416).
+/// `call_ref` of a null funcref (#416) and `any.convert_extern`, which must not trap
+/// on a host-supplied externref (#615).
 const NULL_FUNCREF_AND_EXTERN: &str = r#"(module
     (type $ft (func (result i32)))
     (elem declare func $f)
@@ -1415,7 +1415,7 @@ const NULL_FUNCREF_AND_EXTERN: &str = r#"(module
       try (result i32) (ref.is_null (any.convert_extern (local.get 0))) catch_all i32.const 0 end))"#;
 
 #[test]
-fn call_ref_null_and_bad_externref_are_typed() {
+fn call_ref_null_is_typed() {
     compile_run_with(
         "typed_call_ref_null",
         NULL_FUNCREF_AND_EXTERN,
@@ -1431,17 +1431,15 @@ fn call_ref_null_and_bad_externref_are_typed() {
             assert!(matches!(trap_of(|| inst.tail_null()), Wasm2RsTrap::NullReference));
             assert!(matches!(trap_of(|| inst.c_null()), Wasm2RsTrap::NullReference));
             assert_eq!(inst.conv(u32::MAX), 1);
-            let t = trap_of(|| inst.conv(5));
-            assert!(matches!(t, Wasm2RsTrap::InvalidExternRef));
-            assert_eq!(t.to_string(), "invalid externref");
-            assert!(matches!(trap_of(|| inst.c_conv(5)), Wasm2RsTrap::InvalidExternRef));
+            assert_eq!(inst.conv(5), 0);
+            assert_eq!(inst.c_conv(5), 0);
             assert!(!HOOK_RAN.load(std::sync::atomic::Ordering::SeqCst));"#
         ),
     );
 }
 
 #[test]
-fn call_ref_null_and_bad_externref_are_string_panics_when_untyped() {
+fn call_ref_null_is_a_string_panic_when_untyped() {
     compile_run_with(
         "untyped_call_ref_null",
         NULL_FUNCREF_AND_EXTERN,
@@ -1456,8 +1454,8 @@ fn call_ref_null_and_bad_externref_are_string_panics_when_untyped() {
             assert_eq!(msg_of(|| inst.call_param(u32::MAX)), "null function reference");
             assert_eq!(msg_of(|| inst.tail_null()), "null function reference");
             assert_eq!(inst.conv(u32::MAX), 1);
-            assert_eq!(msg_of(|| inst.conv(5)), "invalid externref");
-            assert_eq!(msg_of(|| inst.c_conv(5)), "invalid externref");"#
+            assert_eq!(inst.conv(5), 0);
+            assert_eq!(inst.c_conv(5), 0);"#
         ),
     );
 }
@@ -1474,7 +1472,6 @@ fn call_ref_null_check_uses_the_typed_trap_only_when_typed() {
     assert!(untyped.contains("null function reference"), "{untyped}");
     assert!(!untyped.contains("Wasm2RsTrap"), "{untyped}");
     assert!(typed.contains("trap_null_reference"), "{typed}");
-    assert!(!typed.contains("InvalidExternRef"), "{typed}");
 }
 
 #[test]

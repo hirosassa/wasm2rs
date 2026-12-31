@@ -409,8 +409,7 @@ pub struct TranspileOptions {
     /// dereference, `ref.as_non_null`, `throw_ref`, `call_ref`), a failed `ref.cast`
     /// (`CastFailure`) and an out-of-range array access (`OutOfBoundsArrayAccess`;
     /// an overrun of a data/element segment by `array.new_data` and friends is the
-    /// memory/table trap), and an `InvalidExternRef` (`any.convert_extern` of a
-    /// host-supplied externref that is not a handle the module produced), and the
+    /// memory/table trap), and the
     /// continuation traps (`ConsumedContinuation`: a `resume`, `resume_throw` or
     /// `cont.bind` of a consumed or stale handle; `UnhandledSuspendTag`: a
     /// `suspend`/`switch` no `resume` handles; `ContinuationTableExhausted`: a full
