@@ -194,7 +194,7 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
             rt_name(Rt::TrapNullReference)
         ));
     }
-    lines.extend(["        _ => panic!(\"cont.new: not a continuation function\"),".to_string()]);
+    lines.push("        _ => panic!(\"cont.new: not a continuation function\"),".to_string());
     lines.extend(if bodiless {
         vec!["    }".to_string()]
     } else {
@@ -347,9 +347,7 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
     }
     // no object exists then, so `cont_slot` has trapped already
     if bodiless {
-        lines.push(
-            "        _ => None::<StepResult>.expect(\"no continuation exists\"),".to_string(),
-        );
+        lines.push("        _ => unreachable!(\"no continuation exists\"),".to_string());
     }
     lines.push(
         "    })).unwrap_or_else(|__e| { self.cont_release(__i); std::panic::resume_unwind(__e) });"
