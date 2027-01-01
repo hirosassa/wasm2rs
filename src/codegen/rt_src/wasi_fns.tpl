@@ -766,6 +766,11 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
     let directory = a4 & 0x2 != 0 || Self::wasi_names_dir(&full_s);
     let excl = a4 & 0x4 != 0;
     let trunc = a4 & 0x8 != 0;
+    // A final `.` is looked up whatever is asked of the file: only CREAT|DIRECTORY is refused
+    // ahead of the lookup.
+    if a4 & 0x3 != 0x3 {
+@search_dot(full)@
+    }
     let want_write = (a5 as u64) & (1 << 6) != 0;
     let mut flags = if want_write || creat || trunc { 2 } else { 0 };
     // EXCL only narrows CREAT: by itself it must not create anything.
@@ -1001,7 +1006,13 @@ fn wasi_path_link(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i3
     }
 @contain(old, a2, a3, a1 & 1 != 0 || Self::wasi_names_dir(&old_s))@
 @search_dot(old)@
-@require_dir(old)@
+    // Linux looks the old path up in full before it looks at the new one.
+    match Self::wasi_statat(&old.0, &old.1) {
+        Ok((3, _)) => {}
+        Ok(_) if Self::wasi_names_dir(&old_s) => return 54,
+        Ok(_) => {}
+        Err(e) => return Self::wasi_errno(&e),
+    }
 @contain(new, a5, a6, Self::wasi_ends_in_dot(&new_s))@
 @new_name(new)@
     match Self::wasi_linkat(&old, &new) {
