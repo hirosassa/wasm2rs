@@ -1,7 +1,7 @@
 use wasmparser::ValType;
 
 use super::super::{
-    Rt, Val, condition_code, i32_literal, i64_literal, rt_name, rust_type, unsigned_type,
+    Rt, TypedLet, Val, condition_code, i32_literal, i64_literal, rt_name, rust_type, unsigned_type,
 };
 use crate::TranspileError;
 
@@ -135,9 +135,10 @@ impl<'a> super::FuncGen<'a> {
     pub(super) fn materialize(&mut self, code: String, ty: ValType) -> Result<(), TranspileError> {
         self.freeze_trapping()?;
         let name = self.fresh_temp();
-        self.line(format!(
-            "let {name}: {} = {code};",
-            rust_type(ty, self.ctx.type_kinds)?
+        self.bind(TypedLet::new(
+            &name,
+            rust_type(ty, self.ctx.type_kinds)?,
+            &code,
         ));
         self.push(Val {
             code: name,
@@ -277,8 +278,8 @@ impl<'a> super::FuncGen<'a> {
         args.reverse();
         let args: Vec<&str> = args.iter().map(|a| a.code.as_str()).collect();
         self.used_rt.insert(rt);
-        let (prefix, temps) = self.result_binding(&[ValType::I64, ValType::I64])?;
-        self.line([prefix.as_str(), rt_name(rt), "(", &args.join(", "), ");"].concat());
+        let (vars, temps) = self.result_binding(&[ValType::I64, ValType::I64])?;
+        self.bind_results(vars, [rt_name(rt), "(", &args.join(", "), ")"].concat());
         self.push_temps(temps);
         Ok(())
     }

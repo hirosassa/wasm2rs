@@ -1,6 +1,8 @@
 use super::*;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use wasmparser::ValType;
 
@@ -137,6 +139,214 @@ impl Frame {
             .collect()
     }
 }
+/// One name bound by a [`TypedLet`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LetVar {
+    pub(crate) name: String,
+    pub(crate) ty: Cow<'static, str>,
+    pub(crate) mutable: bool,
+}
+impl LetVar {
+    pub(crate) fn new(name: impl Into<String>, ty: impl Into<Cow<'static, str>>) -> Self {
+        LetVar {
+            name: name.into(),
+            ty: ty.into(),
+            mutable: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mutable(mut self) -> Self {
+        self.mutable = true;
+        self
+    }
+}
+/// `let name: ty = init;`, or `let (a, b): (T, U) = init;` for several names.
+///
+/// Held as the one string of the statement plus where its parts are, recorded as
+/// it is written: a module can have hundreds of thousands of `let`s, too many for
+/// a string per part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TypedLet {
+    text: String,
+    vars: VarSpans,
+    init: Range<usize>,
+}
+/// Where one bound name and its type are in [`TypedLet::text`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct VarSpan {
+    name: Range<usize>,
+    ty: Range<usize>,
+    mutable: bool,
+}
+/// A lone span is held inline, sparing the usual `let` a second allocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum VarSpans {
+    One(VarSpan),
+    Tuple(Vec<VarSpan>),
+}
+impl VarSpans {
+    fn as_slice(&self) -> &[VarSpan] {
+        match self {
+            VarSpans::One(span) => std::slice::from_ref(span),
+            VarSpans::Tuple(spans) => spans,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [VarSpan] {
+        match self {
+            VarSpans::One(span) => std::slice::from_mut(span),
+            VarSpans::Tuple(spans) => spans,
+        }
+    }
+}
+/// One name a [`TypedLet`] binds, borrowed from its statement.
+#[derive(Clone, Copy)]
+pub(crate) struct Bound<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) ty: &'a str,
+    pub(crate) mutable: bool,
+}
+impl TypedLet {
+    /// `let name: ty = init;`.
+    pub(crate) fn new(name: &str, ty: &str, init: &str) -> Self {
+        Self::build(
+            &[Bound {
+                name,
+                ty,
+                mutable: false,
+            }],
+            init,
+        )
+    }
+
+    /// `let mut name: ty = init;`.
+    pub(crate) fn new_mut(name: &str, ty: &str, init: &str) -> Self {
+        Self::build(
+            &[Bound {
+                name,
+                ty,
+                mutable: true,
+            }],
+            init,
+        )
+    }
+
+    /// A `let` binding every one of `vars`.
+    pub(crate) fn of(vars: &[LetVar], init: &str) -> Self {
+        let vars: Vec<_> = vars
+            .iter()
+            .map(|v| Bound {
+                name: &v.name,
+                ty: &v.ty,
+                mutable: v.mutable,
+            })
+            .collect();
+        Self::build(&vars, init)
+    }
+
+    /// A `let` binding every one of `vars`, borrowed.
+    pub(crate) fn build(vars: &[Bound<'_>], init: &str) -> Self {
+        // Exactly the statement's length: spare capacity would be held until the
+        // function renders. A tuple adds parentheses and separators, twice.
+        let tuple = if vars.len() == 1 { 0 } else { 4 * vars.len() };
+        let named: usize = vars
+            .iter()
+            .map(|v| v.name.len() + v.ty.len() + if v.mutable { 4 } else { 0 })
+            .sum();
+        let len = "let : = ;".len() + 1 + tuple + named + init.len();
+        let mut text = String::with_capacity(len);
+        let mut var_spans = match vars.len() {
+            1 => VarSpans::One(VarSpan::default()),
+            n => VarSpans::Tuple(vec![VarSpan::default(); n]),
+        };
+        let spans = var_spans.as_mut_slice();
+        text.push_str("let ");
+        push_tuple(
+            &mut text,
+            vars.iter().zip(spans.iter_mut()),
+            |text, (var, span)| {
+                if var.mutable {
+                    text.push_str("mut ");
+                }
+                span.mutable = var.mutable;
+                span.name = push_span(text, var.name);
+            },
+        );
+        text.push_str(": ");
+        push_tuple(&mut text, vars.iter().zip(spans), |text, (var, span)| {
+            span.ty = push_span(text, var.ty);
+        });
+        text.push_str(" = ");
+        let init = push_span(&mut text, init);
+        text.push(';');
+        debug_assert_eq!(text.len(), len);
+        TypedLet {
+            text,
+            vars: var_spans,
+            init,
+        }
+    }
+
+    /// The Rust source of the statement.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// A part of the statement recorded by [`Self::build`], so always in range.
+    fn part(&self, span: &Range<usize>) -> &str {
+        let part = self.text.get(span.clone());
+        debug_assert!(part.is_some(), "span {span:?} outside `{}`", self.text);
+        part.unwrap_or_default()
+    }
+
+    /// The initialising expression, without the trailing `;`.
+    pub(crate) fn init(&self) -> &str {
+        self.part(&self.init)
+    }
+
+    /// The names bound, in source order.
+    pub(crate) fn vars(&self) -> impl ExactSizeIterator<Item = Bound<'_>> {
+        self.vars.as_slice().iter().map(|span| Bound {
+            name: self.part(&span.name),
+            ty: self.part(&span.ty),
+            mutable: span.mutable,
+        })
+    }
+}
+/// Append `part` to `out`, returning where it landed.
+fn push_span(out: &mut String, part: &str) -> Range<usize> {
+    let start = out.len();
+    out.push_str(part);
+    start..out.len()
+}
+/// Write a lone item as it is, several as a parenthesised tuple.
+pub(crate) fn push_tuple<T>(
+    out: &mut String,
+    items: impl ExactSizeIterator<Item = T>,
+    mut item: impl FnMut(&mut String, T),
+) {
+    let tuple = items.len() != 1;
+    if tuple {
+        out.push('(');
+    }
+    for (i, value) in items.enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        item(out, value);
+    }
+    if tuple {
+        out.push(')');
+    }
+}
+/// Whether `text` is a `let` with a type annotation and an initialiser, which has
+/// to be a [`TypedLet`] instead of opaque text.
+pub(crate) fn is_typed_let(text: &str) -> bool {
+    text.strip_prefix("let ")
+        .and_then(|rest| rest.split_once(" = "))
+        .is_some_and(|(pattern, _)| pattern.contains(':'))
+}
 /// One element of a function body, captured structurally so a whole function can
 /// be rendered lazily at `finish` time as either nested Rust (the default) or a
 /// flat dispatch loop. Rendering is deferred because the choice depends on the
@@ -146,6 +356,9 @@ pub(crate) enum Node {
     /// An opaque straight-line statement, already formatted at its region's own
     /// base indentation (region nesting is applied when rendered).
     Line(String),
+    /// A typed `let`, kept structured because the flattener splits it into a
+    /// hoisted declaration and an in-place assignment.
+    Let(TypedLet),
     /// A statement after which control does not fall through (`return`, a
     /// trapping `panic!`).
     Term(String),
@@ -297,6 +510,7 @@ pub(crate) fn render_nodes_into(
     for node in nodes {
         match node {
             Node::Line(text) | Node::Term(text) => push_body_line(out, &text, depth, line_prefix),
+            Node::Let(binding) => push_body_line(out, binding.text(), depth, line_prefix),
             Node::Br { label, is_loop } => {
                 let keyword = if is_loop { "continue" } else { "break" };
                 push_body_line(out, &format!("{keyword} 'l{label};"), depth, line_prefix);
@@ -722,6 +936,7 @@ pub(crate) fn estimate_body_len(nodes: &[Node]) -> usize {
         .iter()
         .map(|node| match node {
             Node::Line(text) | Node::Term(text) => text.len() + 5,
+            Node::Let(binding) => binding.text().len() + 5,
             Node::Br { .. } => 24,
             Node::BrIf { cond, assigns, .. } => {
                 cond.len()

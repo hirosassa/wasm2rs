@@ -3,7 +3,7 @@ use wasmparser::{MemArg, MemArgTarget, ValType};
 use super::super::helpers::{
     checked_place, helper_method_name, index_expr32, index_expr64, mem_accessor,
 };
-use super::super::{Helper, Rt, Val, WASM_PAGE_SIZE, memarg_offset, rust_type};
+use super::super::{Helper, Rt, TypedLet, Val, WASM_PAGE_SIZE, memarg_offset, rust_type};
 use crate::TranspileError;
 
 /// The Rust integer type an atomic load/RMW/cmpxchg result is cast to on the shared
@@ -630,10 +630,11 @@ impl<'a> super::FuncGen<'a> {
             let count = self.pop()?;
             let addr = self.pop()?;
             let name = self.fresh_temp();
-            self.line(format!(
-                "let {name}: i32 = self.memory.notify(({}) as u32 as u64 + {offset}u64, ({}) as u32) as i32;",
+            let init = format!(
+                "self.memory.notify(({}) as u32 as u64 + {offset}u64, ({}) as u32) as i32",
                 addr.code, count.code
-            ));
+            );
+            self.bind(TypedLet::new(&name, "i32", &init));
             self.push(Val {
                 code: name,
                 ty: ValType::I32,
@@ -692,21 +693,22 @@ impl<'a> super::FuncGen<'a> {
             let expected = self.pop()?;
             let addr = self.pop()?;
             let name = self.fresh_temp();
-            if self.ctx.epoch {
+            let init = if self.ctx.epoch {
                 // The park is sliced so that an epoch bump reaches a blocked thread, which
                 // then traps from inside `wait_epoch`.
                 self.used_rt.insert(Rt::TrapEpochDeadline);
-                self.line(format!(
-                    "let {name}: i32 = self.memory.wait_epoch(({}) as u32 as u64 + {offset}u64, ({}) as u64, {width}, ({}) as i64, \
-                     &|| self.epoch.load(std::sync::atomic::Ordering::Relaxed) >= self.epoch_deadline);",
+                format!(
+                    "self.memory.wait_epoch(({}) as u32 as u64 + {offset}u64, ({}) as u64, {width}, ({}) as i64, \
+                     &|| self.epoch.load(std::sync::atomic::Ordering::Relaxed) >= self.epoch_deadline)",
                     addr.code, expected.code, timeout.code
-                ));
+                )
             } else {
-                self.line(format!(
-                    "let {name}: i32 = self.memory.wait(({}) as u32 as u64 + {offset}u64, ({}) as u64, {width}, ({}) as i64);",
+                format!(
+                    "self.memory.wait(({}) as u32 as u64 + {offset}u64, ({}) as u64, {width}, ({}) as i64)",
                     addr.code, expected.code, timeout.code
-                ));
-            }
+                )
+            };
+            self.bind(TypedLet::new(&name, "i32", &init));
             self.push(Val {
                 code: name,
                 ty: ValType::I32,
@@ -754,7 +756,7 @@ impl<'a> super::FuncGen<'a> {
     ) -> String {
         let addr_ty = self.addr_rust_ty(mem);
         let addr_tmp = self.fresh_temp();
-        self.line(format!("let {addr_tmp}: {addr_ty} = {addr};"));
+        self.bind(TypedLet::new(&addr_tmp, addr_ty, addr));
         if width == 1 {
             return addr_tmp;
         }
@@ -782,17 +784,15 @@ impl<'a> super::FuncGen<'a> {
         // through the host).
         let name = self.fresh_temp();
         let addr_ty = self.addr_rust_ty(mem);
-        if self.ctx.memory.shared {
+        let bytes = if self.ctx.memory.shared {
             // A shared memory has no `mem()` accessor; measure the locked bytes.
-            self.line(format!(
-                "let {name}: {addr_ty} = (self.memory.bytes().len() / {WASM_PAGE_SIZE}) as {addr_ty};"
-            ));
+            "self.memory.bytes()".to_string()
         } else {
             let (get, _) = mem_accessor(mem);
-            self.line(format!(
-                "let {name}: {addr_ty} = (self.{get}().len() / {WASM_PAGE_SIZE}) as {addr_ty};"
-            ));
-        }
+            format!("self.{get}()")
+        };
+        let init = format!("({bytes}.len() / {WASM_PAGE_SIZE}) as {addr_ty}");
+        self.bind(TypedLet::new(&name, addr_ty, &init));
         self.push(Val {
             code: name,
             ty: self.addr_val_ty(mem),
@@ -809,12 +809,12 @@ impl<'a> super::FuncGen<'a> {
         let delta = self.pop()?;
         self.used_helpers.insert((Helper::Grow, mem));
         let name = self.fresh_temp();
-        self.line(format!(
-            "let {name}: {} = self.{}({});",
-            self.addr_rust_ty(mem),
+        let init = format!(
+            "self.{}({})",
             helper_method_name(Helper::Grow, mem),
             delta.code
-        ));
+        );
+        self.bind(TypedLet::new(&name, self.addr_rust_ty(mem), &init));
         self.push(Val {
             code: name,
             ty: self.addr_val_ty(mem),

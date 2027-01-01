@@ -4,8 +4,8 @@ use super::super::helpers::{
     checked_place, index_expr32, index_expr64, mem_accessor, table_accessor,
 };
 use super::super::{
-    CompositeKind, Helper, Rt, Val, gc_i31, is_bottom_u32_heap, is_cont_heap, is_gc_table_element,
-    table_elem_rust,
+    CompositeKind, Helper, Rt, TypedLet, Val, gc_i31, is_bottom_u32_heap, is_cont_heap,
+    is_gc_table_element, table_elem_rust,
 };
 use crate::TranspileError;
 
@@ -262,15 +262,16 @@ impl<'a> super::FuncGen<'a> {
         // overcommits can still succeed here and fail later, as for memory).
         // A 64-bit table is still capped at `u32::MAX` entries (an
         // implementation limit), so a larger delta fails with -1.
-        self.line(format!(
-            "let {name}: {rust_ty} = {{ let n = {}; let old = self.{get}().len(); \
+        let init = format!(
+            "{{ let n = {}; let old = self.{get}().len(); \
              match old.checked_add(n) {{ \
              Some(len) if len <= {limit}usize => {{ \
              if self.{get_mut}().try_reserve_exact(n).is_err() {{ -1 }} else {{ \
              self.{get_mut}().resize(len, {init_value}); old as {rust_ty} }} }} \
-             _ => -1, }} }};",
+             _ => -1, }} }}",
             self.table_index_expr(table, &delta.code),
-        ));
+        );
+        self.bind(TypedLet::new(&name, rust_ty, &init));
         self.push(Val {
             code: name,
             ty,
@@ -585,10 +586,8 @@ impl<'a> super::FuncGen<'a> {
         let packed = PackedIndex::from_module_index(cont_type_index)
             .ok_or_else(|| TranspileError::unsupported("cont.new: type index too large".into()))?;
         let tmp = self.fresh_temp();
-        self.line(format!(
-            "let {tmp}: u32 = self.{method}(({}) as u32);",
-            func.code
-        ));
+        let init = format!("self.{method}(({}) as u32)", func.code);
+        self.bind(TypedLet::new(&tmp, "u32", &init));
         self.push(Val {
             code: tmp,
             ty: ValType::Ref(RefType::concrete(false, packed)),
@@ -630,7 +629,7 @@ impl<'a> super::FuncGen<'a> {
 
         let handle = self.pop()?;
         let handle_var = self.fresh_temp();
-        self.line(format!("let {handle_var}: u32 = {};", handle.code));
+        self.bind(TypedLet::new(&handle_var, "u32", &handle.code));
 
         let bound_tys = &before[..bound];
         let mut args = Vec::with_capacity(bound);
@@ -644,10 +643,8 @@ impl<'a> super::FuncGen<'a> {
         }
 
         let result = self.fresh_temp();
-        self.line(format!(
-            "let {result}: u32 = self.cont_bind({handle_var}, &[{}]);",
-            encoded.join(", ")
-        ));
+        let init = format!("self.cont_bind({handle_var}, &[{}])", encoded.join(", "));
+        self.bind(TypedLet::new(&result, "u32", &init));
         self.push(Val {
             code: result,
             ty: ValType::Ref(RefType::concrete(false, after_packed)),
