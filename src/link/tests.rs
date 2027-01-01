@@ -1218,3 +1218,144 @@ fn a_modules_data_reaches_host_memory_before_a_later_modules_element_segment_tra
     assert_eq!(unsafe { &*mem }[0], b'a', "the first module's data was not written");"#;
     run_source("host_data_before_later_elem", &generated, main_body);
 }
+
+/// The second module imports the first one's memory.
+fn memory_of_a() -> Vec<ImportSources> {
+    vec![
+        ImportSources::default(),
+        ImportSources {
+            memory: Some(Source::Memory {
+                module: 0,
+                index: 0,
+            }),
+            ..ImportSources::default()
+        },
+    ]
+}
+
+/// The second module imports the first one's table.
+fn table_of_a() -> Vec<ImportSources> {
+    vec![
+        ImportSources::default(),
+        ImportSources {
+            tables: vec![Source::Table {
+                module: 0,
+                index: 0,
+            }],
+            ..ImportSources::default()
+        },
+    ]
+}
+
+#[test]
+fn a_modules_start_traps_before_a_later_modules_segment() {
+    let b = r#"(module (import "a" "memory" (memory 1)) (data (i32.const 65536) "b"))"#;
+    for (name, memory) in [("private", "1"), ("shared", "1 1 shared")] {
+        let a = format!(
+            r#"(module (memory (export "memory") {memory}) (func $s unreachable) (start $s))"#
+        );
+        link_and_run(
+            &format!("start_before_later_data_{name}"),
+            &[wasm(&a), wasm(b)],
+            memory_of_a(),
+            &expect_new_trap("Instance::new()", "unreachable"),
+        );
+    }
+}
+
+#[test]
+fn a_later_modules_data_overwrites_what_an_earlier_start_wrote() {
+    let b = r#"(module (import "a" "memory" (memory 1)) (data (i32.const 0) "b"))"#;
+    for (name, memory) in [("private", "1"), ("shared", "1 1 shared")] {
+        let a = format!(
+            r#"(module (memory (export "memory") {memory})
+                (func $s i32.const 0 i32.const 97 i32.store8)
+                (func (export "get") (result i32) i32.const 0 i32.load8_u)
+                (start $s))"#
+        );
+        link_and_run(
+            &format!("later_data_after_start_{name}"),
+            &[wasm(&a), wasm(b)],
+            memory_of_a(),
+            "let mut inst = Instance::new();\n    assert_eq!(inst.func1(), 98);",
+        );
+    }
+}
+
+#[test]
+fn each_start_runs_after_its_own_modules_segments_and_before_the_next() {
+    // a's start records the table b's element segment has not filled yet, then b's start runs.
+    // `with_memory` (a sibling instance on a shared memory) orders them the same way.
+    let a = r#"(module MEMORY
+        (table (export "t") 1 funcref)
+        (global $g (export "g") (mut i32) (i32.const 0))
+        (func $s i32.const 0 table.get 0 ref.is_null global.set $g)
+        (func (export "get") (result i32) global.get $g)
+        (start $s))"#;
+    let b = r#"(module
+        (import "a" "t" (table 1 funcref))
+        (import "a" "g" (global $g (mut i32)))
+        (func $s global.get $g i32.const 10 i32.add global.set $g)
+        (elem (i32.const 0) $s)
+        (start $s))"#;
+    let sources = || {
+        let mut sources = table_of_a();
+        sources[1].globals = vec![Source::Global {
+            module: 0,
+            index: 0,
+        }];
+        sources
+    };
+    for (name, memory, new) in [
+        ("private", "", "let mut inst = Instance::new();"),
+        (
+            "shared",
+            "(memory 1 1 shared)",
+            "let first = Instance::new();\n    \
+             let mut inst = Instance::with_memory(first.shared_memory());",
+        ),
+    ] {
+        link_and_run(
+            &format!("start_between_modules_{name}"),
+            &[wasm(&a.replace("MEMORY", memory)), wasm(b)],
+            sources(),
+            &format!("{new}\n    assert_eq!(inst.func1(), 11);"),
+        );
+    }
+}
+
+#[test]
+fn a_later_modules_zero_bytes_overwrite_what_an_earlier_start_wrote() {
+    let a = r#"(module (memory (export "memory") 1)
+        (func $s i32.const 0 i32.const 0x61616161 i32.store)
+        (func (export "get") (result i32) i32.const 0 i32.load)
+        (start $s))"#;
+    // Zero edges around a non-zero byte, and a segment of zeros only.
+    let b = r#"(module (import "a" "memory" (memory 1))
+        (data (i32.const 0) "\00b")
+        (data (i32.const 2) "\00\00"))"#;
+    link_and_run(
+        "later_zeros_after_start",
+        &[wasm(a), wasm(b)],
+        memory_of_a(),
+        "let mut inst = Instance::new();\n    assert_eq!(inst.func1(), 0x6200);",
+    );
+}
+
+#[test]
+fn with_memory_applies_the_elements_of_modules_without_a_start() {
+    // a's data reaches host memory before b's element segment traps, so the modules are
+    // instantiated one by one; `with_memory` must still apply both element segments.
+    let a = r#"(module (import "env" "memory" (memory 1 1 shared))
+        (table (export "t") 1 funcref) (func $f)
+        (elem (i32.const 0) $f)
+        (data (i32.const 0) "a"))"#;
+    let b = r#"(module (import "a" "t" (table 1 funcref)) (func $f)
+        (elem (i32.const 5) $f))"#;
+    link_and_run(
+        "with_memory_elements_by_module",
+        &[wasm(a), wasm(b)],
+        table_of_a(),
+        &expect_new_trap("Instance::with_memory(SharedMemory::new(65536))", "table"),
+    );
+}

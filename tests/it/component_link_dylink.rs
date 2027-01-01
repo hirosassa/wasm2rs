@@ -112,7 +112,12 @@ fn run(name: &str, component: &[u8], main: &str) -> String {
              {main}\n\
          }}\n"
     );
-    let bin = common::build(name, &program);
+    build_and_stdout(name, &program)
+}
+
+/// Compiles `program`, requires it to exit cleanly and returns its trimmed stdout.
+fn build_and_stdout(name: &str, program: &str) -> String {
+    let bin = common::build(name, program);
     let out = Command::new(bin).output().unwrap();
     assert!(
         out.status.success(),
@@ -315,4 +320,39 @@ fn an_unlifted_librarys_start_function_runs() {
         "println!(\"{}\", Exports::peek(&mut inst, 0));",
     );
     assert_eq!(out, "9");
+}
+
+/// A module instantiated before `main` has its segments applied before `main`'s start function
+/// calls into it, although `main` is the linked unit's first module.
+#[test]
+fn an_earlier_instances_elements_are_in_place_when_mains_start_runs() {
+    let component = wat::parse_str(
+        r#"(component
+    (core module $lib
+        (table 1 funcref)
+        (type $r (func (result i32)))
+        (func $f (result i32) (i32.const 42))
+        (func (export "dispatch") (result i32) (call_indirect (type $r) (i32.const 0)))
+        (elem (i32.const 0) $f))
+    (core module $main
+        (import "env" "dispatch" (func $dispatch (result i32)))
+        (memory 1)
+        (global $g (mut i32) (i32.const 0))
+        (func $s (global.set $g (call $dispatch)))
+        (func (export "got") (result i32) (global.get $g))
+        (start $s))
+    (core instance $l (instantiate $lib))
+    (alias core export $l "dispatch" (core func $dispatch))
+    (core instance $env (export "dispatch" (func $dispatch)))
+    (core instance $m (instantiate $main (with "env" (instance $env))))
+    (func $got (result s32) (canon lift (core func $m "got")))
+    (export "got" (func $got)))"#,
+    )
+    .unwrap();
+    let code = transpile_component(&component, &own_host()).unwrap();
+    let program = format!(
+        "{code}\nfn main() {{\n    let mut inst = Instance::new();\n    println!(\"{{}}\", Exports::got(&mut inst));\n}}\n"
+    );
+    let out = build_and_stdout("earlier_instance_elements_before_start", &program);
+    assert_eq!(out, "42");
 }

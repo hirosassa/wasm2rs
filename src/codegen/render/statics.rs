@@ -20,7 +20,9 @@ pub(super) struct TrimmedData<'a> {
 ///
 /// A segment's zeros are only unobservable when they land on the fresh,
 /// zero-filled buffer of a memory the module creates, so a host-owned
-/// (imported or shared) memory is never trimmed. The segment must also lie
+/// (imported or shared) memory is never trimmed, nor is a linked module's
+/// segment applied after an earlier module's start function, which may have
+/// written anywhere. The segment must also lie
 /// fully inside that buffer (a segment that overruns it has to keep trapping at
 /// instantiation, however many of its bytes are zero), have a constant offset,
 /// and no earlier segment of the same memory may overlap it or have an unknown
@@ -28,10 +30,18 @@ pub(super) struct TrimmedData<'a> {
 pub(super) fn trimmed_data<'a>(parts: &ModuleParts<'a>) -> Vec<Option<TrimmedData<'a>>> {
     let mut written: HashMap<u32, WrittenSpans> = HashMap::new();
     let mut unknown: HashSet<u32> = HashSet::new();
+    let after_start: Vec<_> = parts
+        .linked
+        .iter()
+        .skip_while(|part| part.start.is_none())
+        .skip(1)
+        .map(|part| &part.data)
+        .collect();
     parts
         .data
         .iter()
-        .map(|seg| {
+        .enumerate()
+        .map(|(d, seg)| {
             let base = match seg.offset.as_ref()? {
                 SegOffset::Const(value) => *value,
                 SegOffset::Runtime { .. } => {
@@ -51,6 +61,7 @@ pub(super) fn trimmed_data<'a>(parts: &ModuleParts<'a>) -> Vec<Option<TrimmedDat
                 || mem.shared
                 || overlaps
                 || unknown.contains(&seg.mem_index)
+                || after_start.iter().any(|data| data.contains(&d))
                 || end > buffer
             {
                 return None;

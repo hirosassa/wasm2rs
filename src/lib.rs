@@ -1157,7 +1157,7 @@ fn generate_from_ir<R>(
         table: ir.table.as_ref(),
         extra_tables: &ir.extra_tables,
         elements: &ir.elements,
-        segment_ends: &ir.segment_ends,
+        linked: &ir.linked,
         global_funcs: &ir.global_funcs,
         tags: &ir.tags,
         exports: &ir.exports,

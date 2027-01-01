@@ -211,7 +211,12 @@ pub(super) fn transpile_linked(
     plan.apply(&mut modules)?;
 
     let rewritten = crate::timing::time("link: rewrite_bodies", || rewrite_bodies(&modules))?;
-    let ir: ModuleIr<'_> = crate::timing::time("link: link", || link(modules, &rewritten))?;
+    let mut ir: ModuleIr<'_> = crate::timing::time("link: link", || link(modules, &rewritten))?;
+    // The program was moved to the front for its indices only: its segments and start
+    // function still run where the component instantiates it.
+    if let Some(parts) = ir.linked.get_mut(..=main) {
+        parts.rotate_left(1);
+    }
     transpile_ir_split_with_glue(
         ir,
         transpile,
