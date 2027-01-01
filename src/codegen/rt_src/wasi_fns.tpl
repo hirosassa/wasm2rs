@@ -754,12 +754,16 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
     if a0 != 3 {
         return 8;
     }
+    // lookupflags: only SYMLINK_FOLLOW is defined, and wasmtime refuses the rest with EINVAL.
+    if a1 & !1 != 0 {
+        return 28;
+    }
 // dirflags SYMLINK_FOLLOW: without it a final symlink is left to the open, which is ELOOP.
 // CREAT|EXCL never follows one (the name exists, dangling or not), and a trailing `/` always does.
-@contain(full, a2, a3, (a1 & 1 != 0 && a4 & 0x5 != 0x5) || full_s.ends_with('/') || full_s.ends_with("/."))@
+@contain(full, a2, a3, (a1 & 1 != 0 && a4 & 0x5 != 0x5) || Self::wasi_names_dir(&full_s))@
     let creat = a4 & 0x1 != 0;
     // `components()` drops a trailing `/`, which only a directory may carry.
-    let directory = a4 & 0x2 != 0 || full_s.ends_with('/') || full_s.ends_with("/.");
+    let directory = a4 & 0x2 != 0 || Self::wasi_names_dir(&full_s);
     let excl = a4 & 0x4 != 0;
     let trunc = a4 & 0x8 != 0;
     let want_write = (a5 as u64) & (1 << 6) != 0;
@@ -822,13 +826,17 @@ fn wasi_path_filestat_get(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32
     if a0 != 3 {
         return 8;
     }
-@contain(rel, a2, a3, a1 & 1 != 0 || rel_s.ends_with('/') || rel_s.ends_with("/."))@
+    // lookupflags: only SYMLINK_FOLLOW is defined, and wasmtime refuses the rest with EINVAL.
+    if a1 & !1 != 0 {
+        return 28;
+    }
+@contain(rel, a2, a3, a1 & 1 != 0 || Self::wasi_names_dir(&rel_s))@
     let (filetype, size) = match Self::wasi_statat(&rel.0, &rel.1) {
         Ok(s) => s,
         Err(e) => return Self::wasi_errno(&e),
     };
     // Not `require_dir`: checking this very stat leaves no room for a swap in between.
-    if filetype != 3 && (rel_s.ends_with('/') || rel_s.ends_with("/.")) {
+    if filetype != 3 && Self::wasi_names_dir(&rel_s) {
         return 54;
     }
     let mut st = [0u8; 64];
@@ -885,6 +893,15 @@ fn wasi_path_unlink_file(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
         return 8;
     }
 @contain(rel, a1, a2, false)@
+    // A trailing `/` names a directory, which is never unlinked (EISDIR). Answering from one
+    // stat leaves no room for a swap in between to have a file deleted through such a name.
+    if Self::wasi_names_dir(&rel_s) {
+        return match Self::wasi_statat(&rel.0, &rel.1) {
+            Ok((3, _)) => 31,
+            Ok(_) => 54,
+            Err(e) => Self::wasi_errno(&e),
+        };
+    }
     match Self::wasi_unlinkat(&rel.0, &rel.1, false) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
@@ -900,6 +917,14 @@ fn wasi_path_rename(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: 
     }
 @contain(old, a1, a2, false)@
 @contain(new, a4, a5, false)@
+    // A trailing `/` on either path: only a directory is renamed to or from such a name.
+    if Self::wasi_names_dir(&old_s) || Self::wasi_names_dir(&new_s) {
+        match Self::wasi_statat(&old.0, &old.1) {
+            Ok((3, _)) => {}
+            Ok(_) => return 54,
+            Err(e) => return Self::wasi_errno(&e),
+        }
+    }
     match Self::wasi_renameat(&old, &new) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
@@ -924,6 +949,7 @@ fn wasi_path_symlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> 
         return 76;
     }
 @contain(link, a3, a4, false)@
+@new_name(link)@
     let tc = match std::ffi::CString::new(target) { Ok(c) => c, Err(_) => return 28 };
     match Self::wasi_symlinkat(&tc, &link.0, &link.1) {
         Ok(()) => 0,
@@ -942,9 +968,14 @@ fn wasi_path_link(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i3
     if a0 != 3 || a4 != 3 {
         return 8;
     }
-@contain(old, a2, a3, a1 & 1 != 0 || old_s.ends_with('/') || old_s.ends_with("/."))@
+    // lookupflags: only SYMLINK_FOLLOW is defined, and wasmtime refuses the rest with EINVAL.
+    if a1 & !1 != 0 {
+        return 28;
+    }
+@contain(old, a2, a3, a1 & 1 != 0 || Self::wasi_names_dir(&old_s))@
 @require_dir(old)@
 @contain(new, a5, a6, false)@
+@new_name(new)@
     match Self::wasi_linkat(&old, &new) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
@@ -1125,8 +1156,12 @@ fn wasi_path_filestat_set_times(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a
     if a0 != 3 {
         return 8;
     }
+    // lookupflags: only SYMLINK_FOLLOW is defined, and wasmtime refuses the rest with EINVAL.
+    if a1 & !1 != 0 {
+        return 28;
+    }
 @fst_flags(a6)@
-@contain(p, a2, a3, a1 & 1 != 0 || p_s.ends_with('/') || p_s.ends_with("/."))@
+@contain(p, a2, a3, a1 & 1 != 0 || Self::wasi_names_dir(&p_s))@
 @require_dir(p)@
     // Also the existence check: Linux `utimensat` does not look the path up when both times are
     // `UTIME_OMIT`. EINVAL means the name exists and is not a symlink.
@@ -1140,13 +1175,15 @@ fn wasi_path_filestat_set_times(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a
 
 // `path_readlink(fd, path, path_len, buf, buf_len, bufused)` copies a
 // symlink's target (truncated to `buf_len`) into `buf` and stores the
-// byte count at `bufused`. A path that is not a symlink is EINVAL.
+// byte count at `bufused`. A path that is not a symlink is EINVAL. A trailing `/` follows a
+// final symlink and asks for a directory, so it is ENOTDIR or EINVAL, never a target.
 //# PathReadlink
 fn wasi_path_readlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32) -> i32 {
     if a0 != 3 {
         return 8;
     }
-@contain(p, a1, a2, false)@
+@contain(p, a1, a2, Self::wasi_names_dir(&p_s))@
+@require_dir(p)@
     let bytes = match Self::wasi_readlinkat(&p.0, &p.1) {
         Ok(t) => t,
         Err(e) => return Self::wasi_errno(&e),

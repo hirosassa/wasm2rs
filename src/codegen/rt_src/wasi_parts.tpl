@@ -31,12 +31,19 @@
 
 // After `contain(@1@, ..)`: a path with a trailing `/` must name a directory (ENOTDIR).
 //# require_dir
-    if @1@_s.ends_with('/') || @1@_s.ends_with("/.") {
+    if Self::wasi_names_dir(&@1@_s) {
         match Self::wasi_statat(&@1@.0, &@1@.1) {
             Ok((3, _)) => {}
             Ok(_) => return 54,
             Err(e) => return Self::wasi_errno(&e),
         }
+    }
+
+// After `contain(@1@, ..)` of a name about to be created: none is made with a trailing `/`,
+// which only a directory may carry (EEXIST if the name is taken, else why it is not there).
+//# new_name
+    if Self::wasi_names_dir(&@1@_s) {
+        return match Self::wasi_statat(&@1@.0, &@1@.1) { Ok(_) => 20, Err(e) => Self::wasi_errno(&e) };
     }
 
 // Bind `fl` to the `fst_flags` in `@1@` and validate them (bit 0 ATIM, 1 ATIM_NOW,
