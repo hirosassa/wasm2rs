@@ -57,8 +57,24 @@ fn wasi_ends_in_dot(path: &str) -> bool {
 fn wasi_dot_dir(at: &(std::fs::File, std::ffi::CString)) -> Result<(), i32> {
     let search = Self::WASI_O_DIRECTORY | Self::WASI_O_SEARCH;
     let dir = Self::wasi_openat(&at.0, &at.1, search, 0).map_err(|e| Self::wasi_errno(&e))?;
-    Self::wasi_openat(&dir, c".", search, 0).map_err(|e| Self::wasi_errno(&e))?;
+    Self::wasi_may_search(&dir)
+}
+
+/// Whether a name may be looked up in `dir`. Linux `O_PATH` opens a directory without search
+/// permission, so holding a handle does not answer this.
+#[cfg(unix)]
+fn wasi_may_search(dir: &std::fs::File) -> Result<(), i32> {
+    let search = Self::WASI_O_DIRECTORY | Self::WASI_O_SEARCH;
+    Self::wasi_openat(dir, c".", search, 0).map_err(|e| Self::wasi_errno(&e))?;
     Ok(())
+}
+
+/// Linux walks the first path of a two-path call as far as its final name before it looks at
+/// the second, which takes search permission on the directory holding that name (for a final
+/// `.`, the directory before it).
+#[cfg(unix)]
+fn wasi_walk_to_name(at: &(std::fs::File, std::ffi::CString), path: &str) -> Result<(), i32> {
+    if Self::wasi_ends_in_dot(path) { Self::wasi_dot_dir(at) } else { Self::wasi_may_search(&at.0) }
 }
 
 /// `rel` (already lexically contained: normal components only) below the preopen, as the
@@ -90,9 +106,8 @@ fn wasi_resolve(&self, rel: &std::path::Path, follow: bool) -> Result<(std::fs::
         }
         if name == b".." {
             let parent = parents.pop().ok_or(76)?;
-            // Linux `O_PATH` opens a directory without search permission, so ask for it before
-            // leaving: `locked/..` must not pass.
-            Self::wasi_openat(&dir, c".", search, 0).map_err(|e| Self::wasi_errno(&e))?;
+            // Ask before leaving: `locked/..` must not pass.
+            Self::wasi_may_search(&dir)?;
             dir = parent;
             continue;
         }
@@ -342,6 +357,10 @@ fn wasi_resolve(&self, _rel: &std::path::Path, _follow: bool) -> Result<(std::fs
 }
 #[cfg(not(unix))]
 fn wasi_dot_dir(_at: &(std::fs::File, std::ffi::CString)) -> Result<(), i32> {
+    Err(58)
+}
+#[cfg(not(unix))]
+fn wasi_walk_to_name(_at: &(std::fs::File, std::ffi::CString), _path: &str) -> Result<(), i32> {
     Err(58)
 }
 #[cfg(not(unix))]
