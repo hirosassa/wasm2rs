@@ -13,6 +13,9 @@ use crate::{OutputFile, TranspileError, TranspileOptions};
 /// coupled tables travel together and the call sites read `ctx.cont.bodies` etc.
 /// rather than four flat `ModuleCtx` fields.
 pub(crate) struct ContInfo {
+    /// Whether the continuation runtime (the handle table and its methods) is emitted. It can
+    /// be without any body: a module may resume or bind a null reference only.
+    pub(crate) runtime: bool,
     /// Function indices reachable as continuation bodies (the target of a
     /// `ref.func` fed into `cont.new`), sorted and deduplicated. These are
     /// emitted as resumable `cont_step_func{N}` state machines rather than
@@ -659,7 +662,7 @@ pub(crate) fn build_ctx<'a>(
         || scan.uses_call_ref
         || scan.uses_array_segment_ops
         || uses_extern_box
-        || !cont_bodies.is_empty()
+        || scan.uses_conts
         || parts.start.is_some()
         // A retained passive segment lives in the `Instance`, even with no
         // memory or table around it.
@@ -814,6 +817,7 @@ pub(crate) fn build_ctx<'a>(
             results: parts.tags.iter().map(|t| t.results.clone()).collect(),
         },
         cont: ContInfo {
+            runtime: scan.uses_conts,
             bodies: cont_bodies,
             step_set,
             checkpoint_callee,
@@ -1079,7 +1083,7 @@ fn add_epoch_wasi_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
 /// cold traps whenever the module has continuations (typed traps only).
 fn add_cont_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
     // `cont_step` and the step functions' loop headers carry the fuel/epoch checkpoints.
-    if !ctx.cont.bodies.is_empty() {
+    if ctx.cont.runtime {
         if ctx.fuel {
             deps.rt.insert(Rt::TrapOutOfFuel);
         }
@@ -1087,7 +1091,7 @@ fn add_cont_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
             deps.rt.insert(Rt::TrapEpochDeadline);
         }
     }
-    if ctx.typed_traps && !ctx.cont.bodies.is_empty() {
+    if ctx.typed_traps && ctx.cont.runtime {
         deps.rt.extend([
             Rt::TrapConsumedContinuation,
             Rt::TrapContinuationTableExhausted,

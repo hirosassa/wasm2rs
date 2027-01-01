@@ -103,6 +103,9 @@ pub(crate) struct BodyScan {
     /// Any body uses an array segment operator (`array.new_data`/`init_data`/
     /// `new_elem`/`init_elem`, which read the retained passive segments).
     pub(crate) uses_array_segment_ops: bool,
+    /// Whether any body creates, binds, resumes or switches a continuation: each of those calls
+    /// into the continuation runtime, even on a null reference where no `cont.new` exists.
+    pub(crate) uses_conts: bool,
     /// Any body creates an abstract GC reference ([`creates_abstract_gc`]) or
     /// declares a local of one, so the managed value model must be emitted.
     pub(crate) uses_abstract_gc: bool,
@@ -430,6 +433,7 @@ struct FuncScan {
     uses_extern_box: bool,
     uses_call_ref: bool,
     uses_array_segment_ops: bool,
+    uses_conts: bool,
     uses_abstract_gc: bool,
     ref_funcs: Vec<u32>,
 }
@@ -474,6 +478,7 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
                 continue;
             }
             Operator::ContNew { .. } => {
+                scan.uses_conts = true;
                 if let Some(f) = last_ref_func {
                     scan.cont_bodies.push(f);
                 }
@@ -484,7 +489,9 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
             }
             Operator::LocalGet { local_index } => scan.referenced.insert(local_index),
             Operator::Suspend { .. } => scan.suspends = true,
+            Operator::ContBind { .. } => scan.uses_conts = true,
             Operator::Switch { .. } => {
+                scan.uses_conts = true;
                 scan.suspends = true;
                 scan.resumes = true;
             }
@@ -504,7 +511,10 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
             }
             Operator::Resume { .. }
             | Operator::ResumeThrow { .. }
-            | Operator::ResumeThrowRef { .. } => scan.resumes = true,
+            | Operator::ResumeThrowRef { .. } => {
+                scan.resumes = true;
+                scan.uses_conts = true;
+            }
             Operator::ArrayNewData { .. }
             | Operator::ArrayInitData { .. }
             | Operator::ArrayNewElem { .. }
@@ -577,6 +587,7 @@ pub(crate) fn scan_bodies(
         uses_extern_box: false,
         uses_call_ref: false,
         uses_array_segment_ops: false,
+        uses_conts: false,
         uses_abstract_gc: false,
         ref_funcs: Vec::new(),
     };
@@ -603,6 +614,7 @@ pub(crate) fn scan_bodies(
         scan.uses_extern_box |= f.uses_extern_box;
         scan.uses_call_ref |= f.uses_call_ref;
         scan.uses_array_segment_ops |= f.uses_array_segment_ops;
+        scan.uses_conts |= f.uses_conts;
         scan.uses_abstract_gc |= f.uses_abstract_gc;
         scan.ref_funcs.extend(f.ref_funcs);
     }

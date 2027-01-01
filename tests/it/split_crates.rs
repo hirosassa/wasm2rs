@@ -727,3 +727,22 @@ fn an_emscripten_main_thread_module_splits_too() {
     assert_eq!(want, "42\n");
     assert_eq!(run_split("split_main_thread", &source, 2, main), want);
 }
+
+#[test]
+fn a_module_that_only_resumes_a_null_continuation_splits_too() {
+    // no body, so `cont_step` calls no function and stays in the core
+    let source = transpile(
+        r#"(module
+            (type $ft (func))
+            (type $ct (cont $ft))
+            (memory 1)
+            (func (export "run") (resume $ct (ref.null $ct))))"#,
+        &options(),
+    );
+    let main = r#"fn main() {
+    let mut m = Instance::new();
+    assert_eq!(wasm2rs_catch(|| m.run()), Err(Wasm2RsError::Trap(Wasm2RsTrap::NullReference)));
+}"#;
+    unsplit("split_cont_none_plain", &source, main);
+    run_split("split_cont_none", &source, 2, main);
+}

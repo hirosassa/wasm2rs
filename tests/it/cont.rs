@@ -1630,3 +1630,66 @@ fn a_funcref_local_survives_a_suspend_and_stays_non_null() {
         "let mut inst = Instance::new(); assert_eq!(inst.func2(), 107);",
     );
 }
+
+/// Compile a module that has no continuation body, so its stack-switching instructions can only
+/// ever meet a null reference, and check that running `func0` traps on it.
+fn traps_on_a_null_continuation(name: &str, wat: &str) {
+    compile_run(
+        name,
+        wat,
+        "let mut inst = Instance::new(); assert_eq!(wasm2rs_catch(|| inst.func0()), \
+         Err(Wasm2RsError::Trap(Wasm2RsTrap::NullReference)));",
+    );
+}
+
+#[test]
+fn resume_in_a_module_that_creates_no_continuation_traps() {
+    traps_on_a_null_continuation(
+        "cont_none_resume",
+        r#"(module
+            (type $ft (func))
+            (type $ct (cont $ft))
+            (memory 1)
+            (func (export "run") (resume $ct (ref.null $ct))))"#,
+    );
+}
+
+#[test]
+fn resume_throw_in_a_module_that_creates_no_continuation_traps() {
+    traps_on_a_null_continuation(
+        "cont_none_resume_throw",
+        r#"(module
+            (type $ft (func))
+            (type $ct (cont $ft))
+            (tag $e)
+            (memory 1)
+            (func (export "run") (resume_throw $ct $e (ref.null $ct))))"#,
+    );
+}
+
+#[test]
+fn cont_bind_in_a_module_that_creates_no_continuation_traps() {
+    traps_on_a_null_continuation(
+        "cont_none_bind",
+        r#"(module
+            (type $ft (func (param i32)))
+            (type $ct (cont $ft))
+            (type $ft0 (func))
+            (type $ct0 (cont $ft0))
+            (memory 1)
+            (func (export "run")
+              (drop (cont.bind $ct $ct0 (i32.const 1) (ref.null $ct)))))"#,
+    );
+}
+
+#[test]
+fn cont_new_of_a_null_funcref_without_any_continuation_body_traps() {
+    traps_on_a_null_continuation(
+        "cont_none_new",
+        r#"(module
+            (type $ft (func))
+            (type $ct (cont $ft))
+            (memory 1)
+            (func (export "run") (drop (cont.new $ct (ref.null $ft)))))"#,
+    );
+}

@@ -204,7 +204,7 @@ pub(super) fn render_module_head(
     lines.extend(segment_statics(parts.data, &trimmed, parts.elements, side));
     // Typed-continuations runtime: the step result, the per-continuation frame
     // structs and the tagged object stored in the instance's `conts` table.
-    if !ctx.cont.bodies.is_empty() {
+    if ctx.cont.runtime {
         lines.extend(continuation_runtime_lines(ctx)?);
         lines.push(String::new());
     }
@@ -265,7 +265,7 @@ pub(super) fn render_module_head(
     )?);
     inner.extend(entry_point_lines(parts, ctx)?);
     // The continuation allocator (`cont.new`) and stepper (`resume`).
-    if !ctx.cont.bodies.is_empty() {
+    if ctx.cont.runtime {
         inner.push(String::new());
         inner.extend(continuation_method_lines(ctx));
     }
