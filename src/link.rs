@@ -1122,6 +1122,7 @@ fn merge_segments<'b>(
     ir: &mut ModuleIr<'b>,
     appended: &[(usize, ModuleIr<'b>)],
 ) -> Result<(), TranspileError> {
+    ir.segment_ends.push((ir.elements.len(), ir.data.len()));
     for (m, a) in appended {
         let m = *m;
         for seg in &a.elements {
@@ -1175,6 +1176,7 @@ fn merge_segments<'b>(
                 bytes: seg.bytes,
             });
         }
+        ir.segment_ends.push((ir.elements.len(), ir.data.len()));
     }
     Ok(())
 }
