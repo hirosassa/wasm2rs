@@ -804,7 +804,7 @@ pub fn transpile_linked_modules(
             })
         })
         .collect::<Result<Vec<_>, TranspileError>>()?;
-    let rewritten = link::rewrite_bodies(&modules)?;
+    let rewritten = link::rewrite_bodies(&modules, 0)?;
     let ir = link::link(modules, &rewritten)?;
     let exports = ir
         .exports

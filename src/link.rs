@@ -93,6 +93,8 @@ pub(crate) struct Rewritten {
     /// Per appended module (the main module excluded), per defined function.
     bodies: Vec<Vec<Vec<u8>>>,
     start_body: Option<Vec<u8>>,
+    /// Where the main module comes among the others in instantiation order.
+    main_at: usize,
 }
 
 fn unsupported(what: impl Into<String>) -> TranspileError {
@@ -680,9 +682,22 @@ fn start_body(targets: &[u32]) -> Vec<u8> {
     func.into_raw_body()
 }
 
+/// `per_module`, given in link order (the main module first), in instantiation order: the
+/// appended modules keep their order and the main module comes after `main_at` of them.
+fn instantiation_order<T>(per_module: &mut [T], main_at: usize) {
+    if let Some(up_to_main) = per_module.get_mut(..=main_at) {
+        up_to_main.rotate_left(1);
+    }
+}
+
 /// Rewrite the bodies of every appended module (and build the synthesized start function when
-/// several modules start). Must be called with the modules later given to [`link`].
-pub(crate) fn rewrite_bodies(modules: &[LinkModule<'_>]) -> Result<Rewritten, TranspileError> {
+/// several modules start). Must be called with the modules later given to [`link`]. `main_at`
+/// is the number of appended modules instantiated before the main one, which is first in
+/// `modules` for the sake of its indices.
+pub(crate) fn rewrite_bodies(
+    modules: &[LinkModule<'_>],
+    main_at: usize,
+) -> Result<Rewritten, TranspileError> {
     if modules.len() < 2 {
         return Ok(Rewritten::default());
     }
@@ -699,9 +714,15 @@ pub(crate) fn rewrite_bodies(modules: &[LinkModule<'_>]) -> Result<Rewritten, Tr
                 .collect::<Result<Vec<_>, _>>()?,
         );
     }
-    let starts: Vec<u32> = layout.start_funcs(modules)?.into_iter().flatten().collect();
+    let mut starts = layout.start_funcs(modules)?;
+    instantiation_order(&mut starts, main_at);
+    let starts: Vec<u32> = starts.into_iter().flatten().collect();
     let start_body = (starts.len() > 1).then(|| start_body(&starts));
-    Ok(Rewritten { bodies, start_body })
+    Ok(Rewritten {
+        bodies,
+        start_body,
+        main_at,
+    })
 }
 
 /// Reject what an appended module may not contain regardless of its bodies.
@@ -826,6 +847,7 @@ pub(crate) fn link<'b>(
     merge_tags(&mut ir, &appended);
     merge_tables(&layout, &mut ir, &appended)?;
     merge_segments(&layout, &mut ir, &appended, &module_starts)?;
+    instantiation_order(&mut ir.linked, rewritten.main_at);
 
     ir.start = match (starts.as_slice(), &rewritten.start_body) {
         ([], _) => None,

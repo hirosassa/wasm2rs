@@ -39,7 +39,7 @@ fn linked_source_with(
             })
         })
         .collect::<Result<Vec<_>, TranspileError>>()?;
-    let rewritten = rewrite_bodies(&modules)?;
+    let rewritten = rewrite_bodies(&modules, 0)?;
     let ir = link(modules, &rewritten)?;
     let mut code = None;
     generate_from_ir(ir, topts, |parts| {
@@ -510,7 +510,7 @@ fn link_carrying(
             })
         })
         .collect::<Result<Vec<_>, TranspileError>>()?;
-    let rewritten = rewrite_bodies(&modules)?;
+    let rewritten = rewrite_bodies(&modules, 0)?;
     let ir = link(modules, &rewritten)?;
     Ok(ir
         .exports
@@ -607,7 +607,7 @@ fn a_single_appended_start_is_the_merged_start() {
             carried: Vec::new(),
         },
     ];
-    let rewritten = rewrite_bodies(&modules).unwrap();
+    let rewritten = rewrite_bodies(&modules, 0).unwrap();
     let ir = link(modules, &rewritten).unwrap();
     // main defines function 0; b's function 0 is merged function 1.
     assert_eq!(ir.start, Some(1));
@@ -813,7 +813,7 @@ fn linked_modules_without_an_appended_host_import_have_no_tail_slot() {
             carried: Vec::new(),
         })
         .collect::<Vec<_>>();
-    let rewritten = rewrite_bodies(&modules).expect("rewrite");
+    let rewritten = rewrite_bodies(&modules, 0).expect("rewrite");
     let ir = link(modules, &rewritten).expect("link");
     assert!(ir.tail_imports.is_empty());
 }
@@ -997,7 +997,7 @@ fn link_modules(
             })
         })
         .collect::<Result<Vec<_>, TranspileError>>()?;
-    let rewritten: &'static Rewritten = Box::leak(Box::new(rewrite_bodies(&modules)?));
+    let rewritten: &'static Rewritten = Box::leak(Box::new(rewrite_bodies(&modules, 0)?));
     link(modules, rewritten)
 }
 
