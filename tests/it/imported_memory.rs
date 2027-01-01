@@ -509,3 +509,39 @@ fn imported_non_zero_memory_precedes_a_defined_memory_in_data_order() {
     let run = Command::new(&bin).status().expect("run generated binary");
     assert!(run.success(), "lent memory 1 + defined memory 2 failed");
 }
+
+#[test]
+fn elements_of_an_imported_table_are_written_before_a_data_segment_traps() {
+    // The memories are the module's own, private or shared: the host table still holds
+    // the element when a data segment traps.
+    for (name, memory) in [("private", "(memory 1)"), ("shared", "(memory 1 1 shared)")] {
+        let wat = format!(
+            r#"(module
+                 (import "env" "tbl" (table 1 funcref))
+                 {memory}
+                 (func $f)
+                 (elem (i32.const 0) $f)
+                 (data (i32.const 65536) "b"))"#
+        );
+        let extra = r#"
+            struct Host { table: *mut Vec<u32> }
+            impl Imports for Host {
+                fn table(&self) -> &[u32] { unsafe { &*self.table } }
+                fn table_mut(&mut self) -> &mut Vec<u32> { unsafe { &mut *self.table } }
+            }
+            fn main() {
+                let table: *mut Vec<u32> = Box::leak(Box::new(vec![u32::MAX; 1]));
+                std::panic::set_hook(Box::new(|_| {}));
+                let r = std::panic::catch_unwind(move || { let _ = Instance::new(Host { table }); });
+                assert!(r.is_err(), "the out-of-bounds segment must trap");
+                assert_eq!(unsafe { &*table }[0], 0, "the element ran before the data trap");
+            }
+        "#;
+        let bin = compile(&format!("imported_table_first_{name}"), &wat, extra);
+        let run = Command::new(&bin).status().expect("run generated binary");
+        assert!(
+            run.success(),
+            "{name}: an element did not precede the data trap"
+        );
+    }
+}

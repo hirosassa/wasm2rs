@@ -163,3 +163,31 @@ fn a_segment_index_out_of_range_is_rejected_not_read_as_empty() {
         assert!(err.contains("segment 5"), "{body}: {err}");
     }
 }
+
+// Element segments are applied before data segments, so when both are out of bounds
+// the table trap is the one reported. Untyped output leaves the two traps to Rust's
+// indexing: a table slot is "index out of bounds", a data copy "out of range".
+fn expect_the_table_trap(name: &str, memory: &str) {
+    let wat = format!(
+        r#"(module {memory} (table 1 funcref)
+             (data (i32.const 65536) "x") (elem (i32.const 1) $g)
+             (func $g))"#
+    );
+    common::expect_trap_per_mode(
+        name,
+        &wat,
+        "let _ = Instance::new();",
+        "index out of bounds",
+        "out of bounds table access",
+    );
+}
+
+#[test]
+fn an_element_segment_traps_before_a_data_segment() {
+    expect_the_table_trap("asi_elem_first", "(memory 1)");
+}
+
+#[test]
+fn an_element_segment_traps_before_a_data_segment_of_a_shared_memory() {
+    expect_the_table_trap("asi_elem_first_shared", "(memory 1 1 shared)");
+}
