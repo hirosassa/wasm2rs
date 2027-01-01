@@ -1566,6 +1566,31 @@ fn main() {
     });
 }
 
+// path_open with an fdflags bit preview1 does not define is ENOTSUP, as for
+// fd_fdstat_set_flags, before the open has any effect.
+#[test]
+fn path_open_rejects_undefined_fdflags() {
+    let wat = fs_module(
+        "",
+        r#"(func (export "open") (param $fdflags i32) (result i32)
+             (call $po (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5)
+                       (i32.const 8) (i64.const 64) (i64.const 0) (local.get $fdflags)
+                       (i32.const 300)))"#,
+    );
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    for fdflags in [0x20, 0x8000, 0x20 | 1] {
+        assert_eq!(i.func1(fdflags), 58, "fdflags {fdflags:#x}");
+        assert_eq!(std::fs::read_to_string("f.txt").unwrap(), "x", "nothing was truncated");
+    }
+}
+"#;
+    exec("open_undefined_fdflags", &wat, extra, |d| {
+        std::fs::write(d.join("f.txt"), b"x").expect("seed");
+    });
+}
+
 // fd_fdstat_get reports the descriptor flags of stdio too, e.g. APPEND for a `>>`
 // redirect. The descriptor is shared with whoever started the program, so
 // fd_fdstat_set_flags never changes it: only the flags it already has are accepted.
