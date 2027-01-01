@@ -263,7 +263,7 @@ fn labels(nodes: &[Node], into: &mut HashSet<usize>) {
 /// Whether `node` can sit in a closure (see the module docs).
 fn is_outlinable(node: &Node) -> bool {
     let mut inside = HashSet::new();
-    if matches!(node, Node::Line(_) | Node::Term(_)) {
+    if matches!(node, Node::Line(_) | Node::Let(_) | Node::Term(_)) {
         return outlinable(node, &inside);
     }
     labels(std::slice::from_ref(node), &mut inside);
@@ -272,9 +272,8 @@ fn is_outlinable(node: &Node) -> bool {
 
 fn outlinable(node: &Node, inside: &HashSet<usize>) -> bool {
     match node {
-        Node::Line(text) => {
-            balanced(text) && jumps_stay_inside(text, inside) && !has_ident(text, "return")
-        }
+        Node::Line(text) => line_is_outlinable(text, inside),
+        Node::Let(binding) => line_is_outlinable(binding.text(), inside),
         Node::Term(text) => {
             balanced(text)
                 && jumps_stay_inside(text, inside)
@@ -293,6 +292,11 @@ fn outlinable(node: &Node, inside: &HashSet<usize>) -> bool {
             false
         }
     }
+}
+
+/// Whether the statement `text` can sit in a closure.
+fn line_is_outlinable(text: &str, inside: &HashSet<usize>) -> bool {
+    balanced(text) && jumps_stay_inside(text, inside) && !has_ident(text, "return")
 }
 
 /// What follows `return` when `text` is a `return` statement of the function.
@@ -335,8 +339,17 @@ fn jumps_stay_inside(text: &str, inside: &HashSet<usize>) -> bool {
 
 /// The names a `let` statement at the top of a node binds.
 fn declared_names(node: &Node) -> Vec<String> {
-    let Node::Line(text) = node else {
-        return Vec::new();
+    let text = match node {
+        Node::Line(text) => text,
+        // `let _` declares nothing.
+        Node::Let(binding) => {
+            return binding
+                .vars()
+                .filter(|var| var.name != "_")
+                .map(|var| var.name.to_string())
+                .collect();
+        }
+        _ => return Vec::new(),
     };
     let Some(rest) = text.strip_prefix("let ") else {
         return Vec::new();
@@ -355,6 +368,7 @@ fn declared_names(node: &Node) -> Vec<String> {
 fn visit_text(node: &Node, f: &mut dyn FnMut(&str)) {
     match node {
         Node::Line(text) | Node::Term(text) => f(text),
+        Node::Let(binding) => f(binding.text()),
         Node::Br { .. } => {}
         Node::BrIf { cond, assigns, .. } => {
             f(cond);
@@ -430,7 +444,7 @@ fn has_ident(text: &str, wanted: &str) -> bool {
 /// The rendered line count of `node`.
 fn size(node: &Node) -> usize {
     match node {
-        Node::Line(_) | Node::Term(_) | Node::Br { .. } => 1,
+        Node::Line(_) | Node::Let(_) | Node::Term(_) | Node::Br { .. } => 1,
         Node::BrIf { assigns, .. } => 1 + assigns.len() + usize::from(!assigns.is_empty()) * 2,
         Node::BrTable { arms, .. } => 2 + arms.len(),
         Node::Region(region) => 2 + total(&region.body) + region.els.as_deref().map_or(0, total),

@@ -6,7 +6,7 @@
 
 use wasmparser::ValType;
 
-use super::super::Val;
+use super::super::{TypedLet, Val};
 use crate::TranspileError;
 
 impl<'a> super::FuncGen<'a> {
@@ -154,7 +154,7 @@ impl<'a> super::FuncGen<'a> {
         let v2 = self.pop()?;
         let v1 = self.pop()?;
         let ct = self.fresh_temp();
-        self.line(format!("let {ct}: u128 = {};", c.code));
+        self.bind(TypedLet::new(&ct, "u128", &c.code));
         self.push_combined(
             format!("(({} & {ct}) | ({} & !{ct}))", v1.code, v2.code),
             ValType::V128,

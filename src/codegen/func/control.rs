@@ -4,8 +4,8 @@ use wasmparser::{BlockType, ValType};
 
 use super::super::{
     BrArm, BranchEscape, CatchArm, CatchKind, EXC_TYPE, EntryArm, Frame, FrameKind, Node,
-    RegionNode, Rt, TableCatch, TryRegionNode, TryState, Val, condition_code, decode_exc_value,
-    default_value, encode_exc_value, index_u32, reachable_after, rust_type,
+    RegionNode, Rt, TableCatch, TryRegionNode, TryState, TypedLet, Val, condition_code,
+    decode_exc_value, default_value, encode_exc_value, index_u32, reachable_after, rust_type,
 };
 use super::{CatchPhase, EPOCH_CHECK, FUEL_CHARGE, TryBarrier};
 use crate::TranspileError;
@@ -68,11 +68,12 @@ impl<'a> super::FuncGen<'a> {
         let mut results = Vec::with_capacity(result_types.len());
         for &ty in result_types {
             let name = self.fresh_temp();
-            self.line(format!(
-                "let mut {name}: {} = {};",
+            let binding = TypedLet::new_mut(
+                &name,
                 rust_type(ty, self.ctx.type_kinds)?,
-                default_value(ty, self.ctx.type_kinds)
-            ));
+                default_value(ty, self.ctx.type_kinds),
+            );
+            self.bind(binding);
             results.push((name, ty));
         }
         Ok(results)
@@ -213,10 +214,8 @@ impl<'a> super::FuncGen<'a> {
         for (i, &ty) in param_types.iter().enumerate() {
             let name = self.fresh_temp();
             let entry = self.stack[parent_height + i].code.clone();
-            self.line(format!(
-                "let mut {name}: {} = {entry};",
-                rust_type(ty, self.ctx.type_kinds)?
-            ));
+            let binding = TypedLet::new_mut(&name, rust_type(ty, self.ctx.type_kinds)?, &entry);
+            self.bind(binding);
             self.stack[parent_height + i] = Val {
                 code: name.clone(),
                 ty,
@@ -395,7 +394,7 @@ impl<'a> super::FuncGen<'a> {
             return;
         };
         let all_decls = tail.iter().zip(results).all(|(node, (name, _))| {
-            matches!(node, Node::Line(l) if l.starts_with(&format!("let mut {name}: ")))
+            matches!(node, Node::Let(l) if l.vars().len() == 1 && l.vars().next().is_some_and(|v| v.mutable && v.name == name))
         });
         if all_decls {
             buffer.truncate(start);
@@ -567,7 +566,7 @@ impl<'a> super::FuncGen<'a> {
         // rest of the stack so it survives the `match` unchanged.
         let handle = self.pop()?;
         let handle_var = self.fresh_temp();
-        self.line(format!("let {handle_var}: u32 = {};", handle.code));
+        self.bind(TypedLet::new(&handle_var, "u32", &handle.code));
 
         let param_tys =
             super::cont::cont_param_types(self.ctx.type_kinds, self.ctx.types, cont_type_index)?;
@@ -587,15 +586,13 @@ impl<'a> super::FuncGen<'a> {
         // args) suffices.
         let args_var = self.fresh_temp();
         if has_switch {
-            self.line(format!(
-                "let mut {args_var}: Vec<i64> = vec![{}];",
-                encoded.join(", ")
-            ));
+            let init = format!("vec![{}]", encoded.join(", "));
+            self.bind(TypedLet::new_mut(&args_var, "Vec<i64>", &init));
         } else {
-            self.line(format!(
-                "let {args_var}: [i64; {}] = [{}];",
-                param_tys.len(),
-                encoded.join(", ")
+            self.bind(TypedLet::new(
+                &args_var,
+                &format!("[i64; {}]", param_tys.len()),
+                &format!("[{}]", encoded.join(", ")),
             ));
         }
         self.spill_nonstable()?;
@@ -620,7 +617,7 @@ impl<'a> super::FuncGen<'a> {
         // resume steps the fixed handle directly.
         let cur_var = self.fresh_temp();
         if has_switch {
-            self.line(format!("let mut {cur_var}: u32 = {handle_var};"));
+            self.bind(TypedLet::new_mut(&cur_var, "u32", &handle_var));
             self.line("'drive: loop {");
             // Every trip goes through `cont_step`, which is a checkpoint.
             self.line(format!("match self.cont_step({cur_var}, &{args_var}) {{"));
@@ -826,7 +823,7 @@ impl<'a> super::FuncGen<'a> {
         default: u32,
     ) -> Result<(), TranspileError> {
         let sel = self.fresh_temp();
-        self.line(format!("let {sel}: u32 = ({selector}) as u32;"));
+        self.bind(TypedLet::new(&sel, "u32", &format!("({selector}) as u32")));
         // Indices that already select the default target need no test of their own.
         let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
         for &(case, depth) in cases {
@@ -1333,7 +1330,7 @@ impl<'a> super::FuncGen<'a> {
         // iteration), then dispatch the recorded outcomes after it.
         let has_escapes = !escapes.is_empty();
         if has_escapes {
-            self.line(format!("let mut {out_var}: u32 = 0;"));
+            self.bind(TypedLet::new_mut(&out_var, "u32", "0"));
         }
         self.node(node);
         if has_escapes || has_ret_escape {
@@ -1437,7 +1434,7 @@ impl<'a> super::FuncGen<'a> {
         // consume it (one-shot — the throw abandons it) before raising the payload.
         let handle = self.pop()?;
         let handle_var = self.fresh_temp();
-        self.line(format!("let {handle_var}: u32 = {};", handle.code));
+        self.bind(TypedLet::new(&handle_var, "u32", &handle.code));
         self.line(format!("self.cont_discard({handle_var});"));
         self.emit_throw_payload(tag_index)
     }

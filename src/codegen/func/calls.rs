@@ -3,12 +3,15 @@ use wasmparser::ValType;
 use super::super::helpers::table_accessor;
 use super::super::outline::outline_body;
 use super::super::{
-    ALLOW, FLATTEN_DEPTH_THRESHOLD, GenMeta, ModuleCtx, Node, Rt, SplitPlan, Val, can_flatten,
-    default_value, estimate_body_len, flatten_body, index_u32, push_body_line, render_body_into,
-    rust_type, rust_types,
+    ALLOW, FLATTEN_DEPTH_THRESHOLD, GenMeta, LetVar, ModuleCtx, Node, Rt, SplitPlan, TypedLet, Val,
+    can_flatten, default_value, estimate_body_len, flatten_body, index_u32, push_body_line,
+    render_body_into, rust_type, rust_types,
 };
 use super::{CatchPhase, EPOCH_CHECK, FUEL_CHARGE};
 use crate::TranspileError;
+
+/// The temporaries holding a call's results.
+type Temps = Vec<(String, ValType)>;
 
 impl<'a> super::FuncGen<'a> {
     // ----- calls -----------------------------------------------------------
@@ -150,7 +153,7 @@ impl<'a> super::FuncGen<'a> {
             let name = self.fresh_temp();
             let ty = rust_type(a.ty, self.ctx.type_kinds)?;
             let code = self.move_val(&a)?;
-            self.line(format!("let {name}: {ty} = {code};"));
+            self.bind(TypedLet::new(&name, ty, &code));
             names.push(name);
         }
         Ok(names.join(", "))
@@ -228,8 +231,8 @@ impl<'a> super::FuncGen<'a> {
         // tail call, `emit_return` then turns those temporaries straight into
         // the function's `return`.
         let call_expr = self.ctx.call_expr(function_index as usize, &arg_list);
-        let (prefix, temps) = self.result_binding(&results)?;
-        self.line([prefix.as_str(), &call_expr, ";"].concat());
+        let (vars, temps) = self.result_binding(&results)?;
+        self.bind_results(vars, call_expr);
         self.push_temps(temps);
         Ok(())
     }
@@ -318,7 +321,7 @@ impl<'a> super::FuncGen<'a> {
         // still be an external handle the host resolves, so fall through to the
         // shared dispatch method (which has only the null/external/catch-all arms).
         if !has_targets && !self.ctx.has_imports {
-            self.line(format!("let _: u32 = {read};"));
+            self.bind(TypedLet::new("_", "u32", &read));
             self.used_rt.insert(Rt::TrapIndirectTypeMismatch);
             self.term("trap_indirect_type_mismatch();".to_string());
             self.reachable = false;
@@ -336,11 +339,12 @@ impl<'a> super::FuncGen<'a> {
         // `dispatch_method_lines`): it holds the `match` on the funcref and is
         // also the public entry point the host uses to invoke a funcref the
         // module handed out. A null or wrong-type entry traps inside it.
-        let (prefix, temps) = self.result_binding(&results)?;
+        let (vars, temps) = self.result_binding(&results)?;
         let sep = if arg_list.is_empty() { "" } else { ", " };
-        self.line(format!(
-            "{prefix}self.call_ref_t{type_index}({entry}{sep}{arg_list});"
-        ));
+        self.bind_results(
+            vars,
+            format!("self.call_ref_t{type_index}({entry}{sep}{arg_list})"),
+        );
         self.push_temps(temps);
         if tail {
             self.emit_return()?;
@@ -418,11 +422,12 @@ impl<'a> super::FuncGen<'a> {
 
         // Dispatch through the shared `call_ref_t{ti}` method (see
         // `dispatch_method_lines`): it holds the `match` on the funcref.
-        let (prefix, temps) = self.result_binding(&results)?;
+        let (vars, temps) = self.result_binding(&results)?;
         let sep = if arg_list.is_empty() { "" } else { ", " };
-        self.line(format!(
-            "{prefix}self.call_ref_t{type_index}({entry}{sep}{arg_list});"
-        ));
+        self.bind_results(
+            vars,
+            format!("self.call_ref_t{type_index}({entry}{sep}{arg_list})"),
+        );
         self.push_temps(temps);
         if tail {
             self.emit_return()?;
@@ -438,21 +443,23 @@ impl<'a> super::FuncGen<'a> {
     pub(super) fn result_binding(
         &mut self,
         results: &[ValType],
-    ) -> Result<(String, Vec<(String, ValType)>), TranspileError> {
-        match results {
-            [] => Ok((String::new(), Vec::new())),
-            [ty] => {
-                let name = self.fresh_temp();
-                let prefix = format!("let {name}: {} = ", rust_type(*ty, self.ctx.type_kinds)?);
-                Ok((prefix, vec![(name, *ty)]))
-            }
-            many => {
-                let tys = rust_types(many, self.ctx.type_kinds)?;
-                let names: Vec<String> = many.iter().map(|_| self.fresh_temp()).collect();
-                let prefix = format!("let ({}): ({}) = ", names.join(", "), tys.join(", "));
-                let temps = names.into_iter().zip(many.iter().copied()).collect();
-                Ok((prefix, temps))
-            }
+    ) -> Result<(Vec<LetVar>, Temps), TranspileError> {
+        let tys = rust_types(results, self.ctx.type_kinds)?;
+        let temps: Temps = results.iter().map(|&ty| (self.fresh_temp(), ty)).collect();
+        let vars = temps
+            .iter()
+            .zip(tys)
+            .map(|((name, _), ty)| LetVar::new(name.clone(), ty))
+            .collect();
+        Ok((vars, temps))
+    }
+
+    /// Emit `call` bound to `vars`, or as a bare statement when it yields nothing.
+    pub(super) fn bind_results(&mut self, vars: Vec<LetVar>, call: String) {
+        if vars.is_empty() {
+            self.line(call + ";");
+        } else {
+            self.bind(TypedLet::of(&vars, &call));
         }
     }
 
@@ -625,13 +632,14 @@ impl<'a> super::FuncGen<'a> {
         // every try's dispatch can re-issue the return.
         if self.uses_ret_escape {
             let mut decls = Vec::with_capacity(results.len() + 1);
-            decls.push(Node::Line("let mut __returning: bool = false;".to_string()));
+            decls.push(Node::Let(TypedLet::new_mut("__returning", "bool", "false")));
             for (i, ty) in results.iter().enumerate() {
-                decls.push(Node::Line(format!(
-                    "let mut __rv{i}: {} = {};",
+                let binding = TypedLet::new_mut(
+                    &format!("__rv{i}"),
                     rust_type(*ty, self.ctx.type_kinds)?,
-                    default_value(*ty, self.ctx.type_kinds)
-                )));
+                    default_value(*ty, self.ctx.type_kinds),
+                );
+                decls.push(Node::Let(binding));
             }
             decls.append(&mut self.cur);
             self.cur = decls;

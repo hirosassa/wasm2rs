@@ -11,7 +11,7 @@
 use wasmparser::{AbstractHeapType, HeapType, PackedIndex, RefType, ValType};
 
 use super::super::{
-    CompositeKind, FieldInfo, Rt, SlotShape, Val, any_of_extern, array_element_shape,
+    CompositeKind, FieldInfo, Rt, SlotShape, TypedLet, Val, any_of_extern, array_element_shape,
     extern_of_any, gc_array_default, gc_array_of, gc_obj, is_bottom_u32_heap, is_exn_hierarchy,
     struct_fields,
 };
@@ -701,7 +701,7 @@ impl super::FuncGen<'_> {
         let temp = self.fresh_temp();
         let rust_ty = super::super::rust_type(r.ty, self.ctx.type_kinds)?;
         let value = self.move_val(&r)?;
-        self.line(format!("let {temp}: {rust_ty} = {value};"));
+        self.bind(TypedLet::new(&temp, rust_ty, &value));
         // The condition tests the runtime type against `to_ref_type` (whose
         // nullability decides how null is treated). `br_on_cast` branches on a
         // match; `br_on_cast_fail` branches on the complement.
@@ -834,7 +834,7 @@ impl super::FuncGen<'_> {
         let temp = self.fresh_temp();
         let (is_null, rust_ty) = self.null_test(ty, &temp)?;
         let value = self.move_val(&r)?;
-        self.line(format!("let {temp}: {rust_ty} = {value};"));
+        self.bind(TypedLet::new(&temp, rust_ty, &value));
         // At this point the operand stack top is exactly the block's non-ref
         // results (the ref has been popped), so `branch` carries them on the null
         // path and leaves them for fall-through.
@@ -867,7 +867,7 @@ impl super::FuncGen<'_> {
         let temp = self.fresh_temp();
         let (is_null, rust_ty) = self.null_test(ty, &temp)?;
         let value = self.move_val(&r)?;
-        self.line(format!("let {temp}: {rust_ty} = {value};"));
+        self.bind(TypedLet::new(&temp, rust_ty, &value));
         // Push the ref back as the stack-top carried value so `branch` carries it
         // on the (non-null) taken path.
         self.push(Val {

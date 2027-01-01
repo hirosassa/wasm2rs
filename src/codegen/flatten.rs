@@ -29,6 +29,9 @@ pub(crate) enum Piece {
 pub(crate) enum Line {
     /// A statement with no state transition.
     Text(String),
+    /// A typed `let`, which [`hoist_typed_lets`] splits in two. Boxed so the
+    /// other lines of a huge dispatch do not pay for its size.
+    Let(Box<TypedLet>),
     /// The bare unconditional transition `pc = N;`.
     Goto(usize),
     /// A statement with one or more transitions embedded in its text (a
@@ -57,14 +60,6 @@ impl Line {
         }
     }
 
-    /// The text of a transition-free line (the only kind that can be a `let`).
-    fn as_text(&self) -> Option<&str> {
-        match self {
-            Line::Text(text) => Some(text),
-            _ => None,
-        }
-    }
-
     /// Every state this line can transfer control to.
     pub(crate) fn targets(&self) -> impl Iterator<Item = usize> + '_ {
         let pieces: &[Piece] = match self {
@@ -82,7 +77,7 @@ impl Line {
     /// Redirect every transition through `map`, in place.
     pub(crate) fn map_targets(&mut self, map: &impl Fn(usize) -> usize) {
         match self {
-            Line::Text(_) => {}
+            Line::Text(_) | Line::Let(_) => {}
             Line::Goto(target) => *target = map(*target),
             Line::Edges(pieces) => {
                 for piece in pieces {
@@ -98,6 +93,7 @@ impl Line {
     pub(crate) fn render(&self) -> Cow<'_, str> {
         match self {
             Line::Text(text) => Cow::Borrowed(text),
+            Line::Let(binding) => Cow::Borrowed(binding.text()),
             Line::Goto(target) => Cow::Owned(format!("pc = {target};")),
             Line::Edges(pieces) => {
                 let mut out = String::new();
@@ -136,6 +132,7 @@ impl LineBuilder {
     pub(crate) fn line(self, line: Line) -> Self {
         match line {
             Line::Text(text) => self.text(&text),
+            Line::Let(binding) => self.text(binding.text()),
             Line::Goto(target) => self.jump(target).text(";"),
             Line::Edges(pieces) => pieces.into_iter().fold(self, |b, piece| match piece {
                 Piece::Text(text) => b.text(&text),
@@ -244,6 +241,7 @@ impl Flattener {
                 }
                 match node {
                     Node::Line(text) => stmts.push((0, text.into())),
+                    Node::Let(binding) => stmts.push((0, Line::Let(Box::new(binding)))),
                     Node::Term(text) => {
                         stmts.push((0, text.into()));
                         self.arms.push((state, std::mem::take(&mut stmts)));
@@ -509,6 +507,7 @@ impl Flattener {
         for node in nodes {
             match node {
                 Node::Line(text) | Node::Term(text) => out.push((depth, text.into())),
+                Node::Let(binding) => out.push((depth, Line::Let(Box::new(binding)))),
                 Node::Br { label, is_loop } => {
                     out.push((depth, self.structured_branch(label, is_loop, "")));
                 }
@@ -699,7 +698,7 @@ impl Flattener {
         };
         push(0, pc_init);
         for decl in decls {
-            push(0, decl);
+            push(0, decl.text().to_string());
         }
         // The `'sm` label is only needed when an arm uses `continue 'sm`.
         let loop_head = if self.uses_continue {
@@ -738,7 +737,7 @@ impl Flattener {
         arms.sort_by_key(|(state, _)| *state);
 
         // Hoist typed `let`s just as `render_dispatch` hoists them above the loop
-        // (dedup by full declaration text); each becomes a state-struct field.
+        // (deduplicated alike); each becomes a state-struct field.
         let (decls, hoisted) = hoist_typed_lets(arms);
 
         // Renumber the surviving states to a dense `0..N` in sorted order, so part
@@ -774,19 +773,18 @@ impl Flattener {
         // `Default::default()` — per temp, which made rustc's typeck super-linear.
         // A non-Copy `GcRef` temp can't ride an array-repeat, so it stays a field.
         let mut bank_count: BTreeMap<String, usize> = BTreeMap::new();
-        for decl in &decls {
-            for (name, ty) in parse_hoisted_decl(decl) {
-                if repl.contains_key(&name) {
-                    continue;
-                }
-                if is_bankable(&ty) {
-                    let idx = bank_count.entry(ty.clone()).or_insert(0);
-                    repl.insert(name, format!("st.bank_{ty}[{idx}]"));
-                    *idx += 1;
-                } else {
-                    repl.insert(name.clone(), format!("st.{name}"));
-                    named.push((name, ty));
-                }
+        for var in decls.iter().flat_map(TypedLet::vars) {
+            let (name, ty) = (var.name.to_string(), var.ty);
+            if repl.contains_key(&name) {
+                continue;
+            }
+            if is_bankable(ty) {
+                let idx = bank_count.entry(ty.to_string()).or_insert(0);
+                repl.insert(name, format!("st.bank_{ty}[{idx}]"));
+                *idx += 1;
+            } else {
+                repl.insert(name.clone(), format!("st.{name}"));
+                named.push((name, ty.to_string()));
             }
         }
 
@@ -915,65 +913,65 @@ impl Flattener {
         }
     }
 }
-/// Hoist every typed `let` of `arms` to a declaration (deduplicated by full text,
-/// first-seen order) while leaving its initialising assignment in place.
-fn hoist_typed_lets(arms: Vec<(usize, Vec<ArmLine>)>) -> (Vec<String>, Vec<(usize, Vec<ArmLine>)>) {
-    let mut decls: Vec<String> = Vec::new();
+/// The declaration hoisted above the dispatch for `binding`: every name `mut`,
+/// since the in-arm assignment writes it, and bound to a placeholder that the
+/// assignment overwrites before any read.
+fn hoisted_decl(binding: &TypedLet) -> TypedLet {
+    let vars: Vec<Bound> = binding
+        .vars()
+        .map(|var| Bound {
+            mutable: true,
+            ..var
+        })
+        .collect();
+    let mut init = String::new();
+    push_tuple(&mut init, vars.iter(), |out, var| {
+        out.push_str(type_default(var.ty));
+    });
+    TypedLet::build(&vars, &init)
+}
+/// Hoist every typed `let` of `arms` to a declaration (deduplicated, first-seen
+/// order) while leaving its initialising assignment, which may carry side
+/// effects, at its original program point.
+fn hoist_typed_lets(
+    arms: Vec<(usize, Vec<ArmLine>)>,
+) -> (Vec<TypedLet>, Vec<(usize, Vec<ArmLine>)>) {
+    let mut decls: Vec<TypedLet> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut hoisted = Vec::with_capacity(arms.len());
     for (state, stmts) in arms {
         let mut arm = Vec::with_capacity(stmts.len());
         for (indent, stmt) in stmts {
-            match stmt.as_text().and_then(hoist_decl) {
-                Some((decl, assign)) => {
-                    if seen.insert(decl.clone()) {
-                        decls.push(decl);
-                    }
-                    arm.push((indent, Line::Text(assign)));
-                }
-                None => arm.push((indent, stmt)),
+            let Line::Let(binding) = stmt else {
+                // Also covers the lines pushed without going through `FuncGen::line`.
+                debug_assert!(
+                    !matches!(&stmt, Line::Text(text) if is_typed_let(text)),
+                    "a typed `let` reached hoisting as text: {}",
+                    stmt.render()
+                );
+                arm.push((indent, stmt));
+                continue;
+            };
+            // Room for each name, its separator and a tuple's parentheses.
+            let names: usize = binding.vars().map(|var| var.name.len() + 2).sum();
+            let mut assign = String::with_capacity(names + binding.init().len() + 4);
+            // The assignment's pattern carries no `mut`.
+            push_tuple(&mut assign, binding.vars(), |out, var| {
+                out.push_str(var.name)
+            });
+            assign.push_str(" = ");
+            assign.push_str(binding.init());
+            assign.push(';');
+            arm.push((indent, Line::Text(assign)));
+            let decl = hoisted_decl(&binding);
+            if !seen.contains(decl.text()) {
+                seen.insert(decl.text().to_string());
+                decls.push(decl);
             }
         }
         hoisted.push((state, arm));
     }
     (decls, hoisted)
-}
-/// Parse a hoisted declaration into the `(name, type)` of every local it binds.
-/// [`hoist_decl`] emits two shapes: a single `let mut <name>: <type> = <default>;`
-/// (one pair) and a batched tuple `let (mut a, mut b): (T, U) = <default>;` (one
-/// pair per element — these MUST be recovered too, or the tuple's locals get no
-/// state slot and dangle as unresolved names). Returns an empty vec for any other
-/// line, so only real hoisted state becomes struct fields.
-fn parse_hoisted_decl(decl: &str) -> Vec<(String, String)> {
-    let Some(rest) = decl.strip_prefix("let ") else {
-        return Vec::new();
-    };
-    let Some(eq) = top_level_find(rest, " = ") else {
-        return Vec::new();
-    };
-    let lhs = &rest[..eq];
-    let Some(colon) = top_level_find(lhs, ":") else {
-        return Vec::new();
-    };
-    let binding = lhs[..colon].trim();
-    let ty = lhs[colon + 1..].trim();
-    // A batched tuple binding: `(mut a, mut b): (T, U)`. Pair each name with its
-    // element type positionally (both split naively on `,`, matching `hoist_decl`,
-    // which is safe because every wasm value type is a single comma-free token).
-    if let Some(names) = binding.strip_prefix('(').and_then(|b| b.strip_suffix(')'))
-        && let Some(types) = ty.strip_prefix('(').and_then(|t| t.strip_suffix(')'))
-    {
-        return names
-            .split(',')
-            .zip(types.split(','))
-            .map(|(n, t)| {
-                let n = n.trim().strip_prefix("mut ").unwrap_or(n.trim());
-                (n.to_string(), t.trim().to_string())
-            })
-            .collect();
-    }
-    let name = binding.strip_prefix("mut ").unwrap_or(binding).trim();
-    vec![(name.to_string(), ty.to_string())]
 }
 /// Whether `c` can start a Rust identifier.
 fn is_ident_start(c: u8) -> bool {
@@ -1303,81 +1301,24 @@ pub(crate) fn fuse_linear_chains(arms: &mut Vec<(usize, Vec<ArmLine>)>, start: u
     }
     *arms = result;
 }
-/// If `line` is a typed `let` binding, return `(hoisted declaration, in-arm
-/// assignment)`: the declaration is placed above the dispatch loop so it stays
-/// in scope for every arm, while the assignment (carrying any side effects)
-/// stays at the original program point. A typeless `let` — whose binding never
-/// crosses an arm boundary — returns `None` and is left in place.
-pub(crate) fn hoist_decl(line: &str) -> Option<(String, String)> {
-    let rest = line.strip_prefix("let ")?;
-    let rest = rest.strip_prefix("mut ").unwrap_or(rest);
-    // `BINDING: TYPE = INIT;` — split at the first top-level ` = `, then split
-    // the left side at the first top-level `:`.
-    let eq = top_level_find(rest, " = ")?;
-    let (lhs, init) = (&rest[..eq], &rest[eq + 3..]);
-    let colon = top_level_find(lhs, ":")?;
-    let binding = lhs[..colon].trim_end();
-    let ty = lhs[colon + 1..].trim();
-    let default = type_default(ty);
-    let (decl, assign) =
-        if let Some(names) = binding.strip_prefix('(').and_then(|b| b.strip_suffix(')')) {
-            // A tuple binding. The hoisted declaration needs `mut` on every name
-            // (each is reassigned by the arm), while the assignment's LHS pattern
-            // must carry none. The source binding may already spell `mut` on some
-            // names (batched locals do), so strip it before re-forming each side.
-            let bare: Vec<&str> = names
-                .split(',')
-                .map(|n| n.trim().strip_prefix("mut ").unwrap_or(n.trim()))
-                .collect();
-            let muts: Vec<String> = bare.iter().map(|n| format!("mut {n}")).collect();
-            let decl = format!("let ({}): {ty} = {default};", muts.join(", "));
-            let assign = format!("({}) = {init}", bare.join(", "));
-            (decl, assign)
-        } else {
-            let decl = format!("let mut {binding}: {ty} = {default};");
-            let assign = format!("{binding} = {init}");
-            (decl, assign)
-        };
-    Some((decl, assign))
-}
-/// A placeholder default value for `ty`, valid to bind before the real
-/// initialising assignment overwrites it. Any value of the type works, since the
-/// assignment dominates every read.
-pub(crate) fn type_default(ty: &str) -> String {
-    if let Some(inner) = ty.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
-        let parts: Vec<String> = inner.split(',').map(|p| type_default(p.trim())).collect();
-        format!("({})", parts.join(", "))
-    } else if ty == "f32" || ty == "f64" {
-        "0.0".to_string()
+/// The placeholder a hoisted `let` of type `ty` is bound to.
+// `GcRef`, `Vec<_>` and array types get an ill-typed `0` here (a known bug).
+fn type_default(ty: &str) -> &'static str {
+    if ty == "f32" || ty == "f64" {
+        "0.0"
     } else {
-        "0".to_string()
+        "0"
     }
-}
-/// The byte index of the first occurrence of `pat` in `s` at bracket-nesting
-/// depth zero (ignoring matches inside `()`/`[]`/`{}`), if any.
-pub(crate) fn top_level_find(s: &str, pat: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let mut depth = 0i32;
-    for i in 0..bytes.len() {
-        match bytes[i] {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 && s[i..].starts_with(pat) {
-            return Some(i);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
+    use super::super::{LetVar, TypedLet};
     use super::{
-        ArmLine, Line, LineBuilder, contract_pc_edges, fuse_linear_chains, is_bankable,
-        parse_hoisted_decl, rewrite_state_refs, wrap_returns,
+        ArmLine, Line, LineBuilder, contract_pc_edges, fuse_linear_chains, hoist_typed_lets,
+        is_bankable, rewrite_state_refs, wrap_returns,
     };
 
     /// An arm line as the flattener would build it: a bare `pc = N;` is a
@@ -1481,25 +1422,55 @@ mod tests {
     }
 
     #[test]
-    fn parse_hoisted_decl_reads_single_and_batched_tuple_bindings() {
-        // A single binding yields its one `(name, type)`.
+    fn typed_let_records_where_its_parts_are() {
+        let scalar = TypedLet::new("v0", "i32", "f()");
+        assert_eq!(scalar.text(), "let v0: i32 = f();");
         assert_eq!(
-            parse_hoisted_decl("let mut l7: i32 = 0;"),
-            vec![("l7".to_string(), "i32".to_string())]
+            TypedLet::new_mut("v0", "i32", "f()").text(),
+            "let mut v0: i32 = f();"
         );
-        // A batched tuple binding (the shape `hoist_decl` emits for grouped locals)
-        // must yield every element paired with its type — regression guard for the
-        // dropped-local bug where a tuple's names got no state slot and dangled.
+        let tuple = TypedLet::of(
+            &[LetVar::new("l1", "i32").mutable(), LetVar::new("l2", "f64")],
+            "(0, 0.0)",
+        );
+        assert_eq!(tuple.text(), "let (mut l1, l2): (i32, f64) = (0, 0.0);");
+        assert_eq!(tuple.init(), "(0, 0.0)");
+        let parts: Vec<_> = tuple.vars().map(|v| (v.name, v.ty, v.mutable)).collect();
+        assert_eq!(parts, [("l1", "i32", true), ("l2", "f64", false)]);
+    }
+
+    #[test]
+    fn hoisting_splits_a_typed_let_into_a_declaration_and_an_assignment() {
+        let tuple = TypedLet::of(
+            &[LetVar::new("l1", "i32").mutable(), LetVar::new("l2", "f64")],
+            "self.f()",
+        );
+        let arms = vec![
+            (
+                0,
+                vec![
+                    (0, Line::Let(Box::new(tuple.clone()))),
+                    (1, Line::Let(Box::new(TypedLet::new("v0", "f32", "g(l1)")))),
+                    line("let x = 1;"),
+                ],
+            ),
+            // The same binding in another arm is declared only once.
+            (1, vec![(0, Line::Let(Box::new(tuple)))]),
+        ];
+        let (decls, hoisted) = hoist_typed_lets(arms);
         assert_eq!(
-            parse_hoisted_decl("let (mut l3, mut l4, mut l5): (i32, i64, f32) = (0, 0, 0.0);"),
-            vec![
-                ("l3".to_string(), "i32".to_string()),
-                ("l4".to_string(), "i64".to_string()),
-                ("l5".to_string(), "f32".to_string()),
+            decls.iter().map(TypedLet::text).collect::<Vec<_>>(),
+            [
+                "let (mut l1, mut l2): (i32, f64) = (0, 0.0);",
+                "let mut v0: f32 = 0.0;",
             ]
         );
-        // A non-declaration line contributes nothing.
-        assert!(parse_hoisted_decl("l4 = st.bank_i32[7];").is_empty());
+        assert_eq!(
+            texts(&hoisted[0].1),
+            ["(l1, l2) = self.f();", "v0 = g(l1);", "let x = 1;"]
+        );
+        assert_eq!(hoisted[0].1[1].0, 1);
+        assert_eq!(texts(&hoisted[1].1), ["(l1, l2) = self.f();"]);
     }
 
     fn texts(body: &[ArmLine]) -> Vec<String> {

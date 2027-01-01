@@ -5,8 +5,8 @@ use std::rc::Rc;
 use wasmparser::{FunctionBody, Operator, ValType};
 
 use super::{
-    EntryArm, Frame, FrameKind, Helper, LocalFlags, ModuleCtx, Node, Rt, Val, default_value,
-    index_u32, rust_type,
+    EntryArm, Frame, FrameKind, Helper, LetVar, LocalFlags, ModuleCtx, Node, Rt, TypedLet, Val,
+    default_value, index_u32, is_typed_let, rust_type,
 };
 use crate::TranspileError;
 
@@ -271,29 +271,21 @@ impl<'a> FuncGen<'a> {
             let rty = rust_type(ty, ctx.type_kinds)?;
             let default = default_value(ty, ctx.type_kinds);
             if run.len() == 1 {
-                let keyword = if mutable_locals.contains(index_u32(i)?) {
-                    "let mut"
+                let name = format!("l{i}");
+                cur.push(Node::Let(if mutable_locals.contains(index_u32(i)?) {
+                    TypedLet::new_mut(&name, rty, default)
                 } else {
-                    "let"
-                };
-                cur.push(Node::Line(format!("{keyword} l{i}: {rty} = {default};")));
+                    TypedLet::new(&name, rty, default)
+                }));
             } else {
-                let mut names = Vec::with_capacity(run.len());
+                let mut vars = Vec::with_capacity(run.len());
                 for &(j, _) in run {
-                    let mutp = if mutable_locals.contains(index_u32(j)?) {
-                        "mut "
-                    } else {
-                        ""
-                    };
-                    names.push(format!("{mutp}l{j}"));
+                    let mut var = LetVar::new(format!("l{j}"), rty);
+                    var.mutable = mutable_locals.contains(index_u32(j)?);
+                    vars.push(var);
                 }
-                let count = run.len();
-                let tys = vec![rty; count].join(", ");
-                let defaults = vec![default; count].join(", ");
-                cur.push(Node::Line(format!(
-                    "let ({}): ({tys}) = ({defaults});",
-                    names.join(", ")
-                )));
+                let defaults = vec![default; run.len()].join(", ");
+                cur.push(Node::Let(TypedLet::of(&vars, &format!("({defaults})"))));
             }
         }
 
@@ -1077,7 +1069,17 @@ impl<'a> FuncGen<'a> {
     }
 
     fn line(&mut self, text: impl Into<String>) {
-        self.cur.push(Node::Line(text.into()));
+        let text = text.into();
+        debug_assert!(
+            !is_typed_let(&text),
+            "a typed `let` must be a `Node::Let`, or flattening cannot hoist it: {text}"
+        );
+        self.cur.push(Node::Line(text));
+    }
+
+    /// Push a typed `let`.
+    fn bind(&mut self, binding: TypedLet) {
+        self.cur.push(Node::Let(binding));
     }
 
     /// Push a terminating statement (control does not fall through afterwards).
@@ -1164,9 +1166,10 @@ impl<'a> FuncGen<'a> {
                 },
             );
             let code = self.move_val_owned(old)?;
-            self.line(format!(
-                "let {name}: {} = {code};",
-                rust_type(ty, self.ctx.type_kinds)?
+            self.bind(TypedLet::new(
+                &name,
+                rust_type(ty, self.ctx.type_kinds)?,
+                &code,
             ));
         }
         Ok(())
@@ -1197,9 +1200,10 @@ impl<'a> FuncGen<'a> {
             // a non-`Copy` `GcRef` is cloned rather than moved.
             let code = self.move_val(&self.stack[i])?;
             let name = self.fresh_temp_unchecked();
-            self.line(format!(
-                "let {name}: {} = {code};",
-                rust_type(ty, self.ctx.type_kinds)?
+            self.bind(TypedLet::new(
+                &name,
+                rust_type(ty, self.ctx.type_kinds)?,
+                &code,
             ));
             self.stack[i] = Val {
                 code: name,
