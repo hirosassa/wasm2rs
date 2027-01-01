@@ -18,7 +18,9 @@ use self::accessors::{
 use self::ctor::{constructor_lines, with_host_lines};
 pub(super) use self::ctor::{data_seg_may_trap, elem_seg_may_trap};
 use self::exports::EMSCRIPTEN_STACK_ENTRIES;
-pub(super) use self::exports::{entry_point_lines, internal_entry_names};
+pub(super) use self::exports::{
+    entry_point_lines, internal_entry_names, suspendable_start_routines,
+};
 use self::fields::instance_field_lines;
 use self::imports::{dispatch_method_block, extern_registry_lines, import_trait_lines};
 pub(crate) use self::imports::{host_generics, needs_host_trait};

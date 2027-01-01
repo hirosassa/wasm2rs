@@ -2,6 +2,8 @@
 
 use super::globals::{global_getter_lines, global_setter_lines, settable_globals};
 use crate::TranspileError;
+use crate::codegen::Rt;
+use crate::codegen::runtime::rt_name;
 use crate::codegen::{
     ExportInfo, ImportInfo, ModuleCtx, ModuleParts, WasiFn, is_step_function, name_lint_attr,
     rust_type, rust_types,
@@ -228,7 +230,7 @@ fn named_entry(
 }
 
 /// `emscripten_call_start(f, a0) -> i32`: look `f` up in the table and call the
-/// `(i32) -> i32` function it names, panicking (a trap) on null or a wrong type. Needs a
+/// `(i32) -> i32` function it names, trapping on null or a wrong type. Needs a
 /// module-owned table, since the start routine is a table index.
 fn call_start_lines(ctx: &ModuleCtx<'_>) -> Result<Vec<String>, TranspileError> {
     if !ctx.is_method {
@@ -251,11 +253,58 @@ fn call_start_lines(ctx: &ModuleCtx<'_>) -> Result<Vec<String>, TranspileError> 
             ctx.call_expr(fidx, "a0")
         ));
     }
-    lines.push(
+    // Only a trap of a suspension is an error: one that returns is an ordinary call.
+    // `--no-typed-traps` output keeps the catch-all for these.
+    for (fidx, ti) in suspendable_start_routines(ctx) {
+        let step = "self.cont_step(h, &[a0 as i64])";
+        // `cont_step`'s fuel/epoch check traps with the continuation still parked, and
+        // no caller holds `h` to resume or discard it.
+        let step = if ctx.fuel || ctx.epoch {
+            format!(
+                "std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {step}))\
+                 .unwrap_or_else(|e| {{ if self.cont_live(h) {{ self.cont_discard(h); }} \
+                 std::panic::resume_unwind(e) }})"
+            )
+        } else {
+            step.to_string()
+        };
+        lines.push(format!(
+            "        {fidx}u32 => {{ let h = self.cont_new_t{ti}({fidx}u32); \
+             match {step} {{ \
+             StepResult::Return(v) => v[0] as i32, \
+             _ => {{ self.cont_discard(self.cont_next(h)); {}() }} }} }}",
+            rt_name(Rt::TrapUnhandledSuspendTag)
+        ));
+    }
+    lines.push(if ctx.typed_traps {
+        format!("        _ => {}(),", rt_name(Rt::TrapIndirectTypeMismatch))
+    } else {
         "        _ => panic!(\"emscripten pthread: start routine is not a (i32) -> i32 function\"),"
-            .to_string(),
-    );
+            .to_string()
+    });
     lines.push("    }".to_string());
     lines.push("}".to_string());
     Ok(lines)
+}
+
+/// The start routines that can suspend, each with the type index whose
+/// `cont_new_t{ti}` builds its continuation. Empty without typed traps.
+pub(in crate::codegen) fn suspendable_start_routines(ctx: &ModuleCtx<'_>) -> Vec<(usize, u32)> {
+    if !ctx.typed_traps {
+        return Vec::new();
+    }
+    ctx.funcs_with_sig(&[ValType::I32], &[ValType::I32])
+        .iter()
+        .filter(|&&fidx| {
+            u32::try_from(fidx).is_ok_and(|f| ctx.cont.bodies.binary_search(&f).is_ok())
+        })
+        .filter_map(|&fidx| {
+            let ti = ctx
+                .cont
+                .dynamic_types
+                .iter()
+                .find(|&&ti| ctx.dispatch_targets(ti).binary_search(&fidx).is_ok())?;
+            Some((fidx, *ti))
+        })
+        .collect()
 }

@@ -47,6 +47,7 @@ mod wasi;
 
 use self::func::FuncGen;
 pub(crate) use self::render::needs_host_trait;
+use self::render::suspendable_start_routines;
 use self::render::{chunk_impl_open, chunk_imports, chunk_prelude, render_lib_root};
 use self::runtime::{render_rt_helpers, rt_name};
 use self::simd_rt::render_simd_helpers;
