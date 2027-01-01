@@ -227,7 +227,11 @@ impl<'a> CtorPlan<'a> {
                 (layout.mem_imported && d.mem_index > 0)
                     || (post_init_elem && data_seg_may_trap(parts, d))
             });
-        let start_call = parts.start.map(|f| start_call_expr(ctx, f));
+        // Module by module, each part runs its own start instead.
+        let start_call = parts
+            .start
+            .filter(|_| !by_module)
+            .map(|f| start_call_expr(ctx, f));
         Self {
             parts,
             ctx,
@@ -281,6 +285,11 @@ impl<'a> CtorPlan<'a> {
                     .active_elem
                     .iter()
                     .any(|(_, e)| elem_seg_may_trap(self.parts, e)))
+    }
+
+    /// Whether the element segments are copied after construction.
+    fn elems_deferred(&self) -> bool {
+        self.post_init_elem || self.by_module
     }
 
     /// Elements for a host-owned table, the start function and module-by-module
@@ -703,9 +712,7 @@ impl<'a> CtorPlan<'a> {
     /// Run the start function, unless it already ran module by module, and return
     /// the instance.
     fn push_bound_end(&self, lines: &mut Vec<String>) {
-        if !self.by_module
-            && let Some(call) = &self.start_call
-        {
+        if let Some(call) = &self.start_call {
             lines.push(format!("    {call};"));
         }
         lines.push("    instance".to_string());
@@ -762,7 +769,7 @@ impl<'a> CtorPlan<'a> {
         self.const_binding_lines(inner)?;
         inner.push(new_open.to_string());
         inner.push("        memory,".to_string());
-        self.table_init_lines(inner, self.post_init_elem || self.by_module)?;
+        self.table_init_lines(inner, self.elems_deferred())?;
         self.push_common_fields(inner)?;
         inner.push(new_close.to_string());
         if new_bind {
@@ -789,7 +796,7 @@ impl<'a> CtorPlan<'a> {
         let (shared_open, shared_close) = struct_literal_delims(shared_bind);
         inner.push(shared_open.to_string());
         inner.push("        memory: mem,".to_string());
-        self.table_init_lines(inner, self.post_init_elem || self.by_module)?;
+        self.table_init_lines(inner, self.elems_deferred())?;
         self.push_common_fields(inner)?;
         inner.push(shared_close.to_string());
         if shared_bind {
@@ -853,7 +860,7 @@ impl<'a> CtorPlan<'a> {
         self.const_binding_lines(inner)?;
         inner.push(open.to_string());
         // Fields are evaluated as written: elements before data, as in the spec.
-        self.table_init_lines(inner, self.post_init_elem || self.by_module)?;
+        self.table_init_lines(inner, self.elems_deferred())?;
         self.memory_init_lines(inner)?;
         self.push_common_fields(inner)?;
         inner.push(close.to_string());

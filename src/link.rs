@@ -1124,22 +1124,15 @@ fn merge_segments<'b>(
     appended: &[(usize, ModuleIr<'b>)],
     starts: &[Option<u32>],
 ) -> Result<(), TranspileError> {
-    let mut starts = starts.iter().copied();
-    let (mut elems_from, mut data_from) = (0, 0);
-    let mut push_linked = |ir: &mut ModuleIr<'b>| {
-        let start = starts.next().ok_or_else(|| {
-            TranspileError::Internal("a linked module without a start entry".into())
-        })?;
-        ir.linked.push(codegen::LinkedPart {
-            elems: std::mem::replace(&mut elems_from, ir.elements.len())..ir.elements.len(),
-            data: std::mem::replace(&mut data_from, ir.data.len())..ir.data.len(),
-            start,
-        });
-        Ok::<_, TranspileError>(())
-    };
-    push_linked(ir)?;
+    let start_of = |m: usize| starts.get(m).copied().flatten();
+    ir.linked.push(codegen::LinkedPart {
+        elems: 0..ir.elements.len(),
+        data: 0..ir.data.len(),
+        start: start_of(0),
+    });
     for (m, a) in appended {
         let m = *m;
+        let (elems_from, data_from) = (ir.elements.len(), ir.data.len());
         for seg in &a.elements {
             if !seg.imported_items.is_empty() {
                 return Err(unsupported(format!(
@@ -1191,7 +1184,11 @@ fn merge_segments<'b>(
                 bytes: seg.bytes,
             });
         }
-        push_linked(ir)?;
+        ir.linked.push(codegen::LinkedPart {
+            elems: elems_from..ir.elements.len(),
+            data: data_from..ir.data.len(),
+            start: start_of(m),
+        });
     }
     Ok(())
 }

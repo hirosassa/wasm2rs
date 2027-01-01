@@ -112,7 +112,12 @@ fn run(name: &str, component: &[u8], main: &str) -> String {
              {main}\n\
          }}\n"
     );
-    let bin = common::build(name, &program);
+    build_and_stdout(name, &program)
+}
+
+/// Compiles `program`, requires it to exit cleanly and returns its trimmed stdout.
+fn build_and_stdout(name: &str, program: &str) -> String {
+    let bin = common::build(name, program);
     let out = Command::new(bin).output().unwrap();
     assert!(
         out.status.success(),
@@ -348,12 +353,6 @@ fn an_earlier_instances_elements_are_in_place_when_mains_start_runs() {
     let program = format!(
         "{code}\nfn main() {{\n    let mut inst = Instance::new();\n    println!(\"{{}}\", Exports::got(&mut inst));\n}}\n"
     );
-    let bin = common::build("earlier_instance_elements_before_start", &program);
-    let out = Command::new(bin).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+    let out = build_and_stdout("earlier_instance_elements_before_start", &program);
+    assert_eq!(out, "42");
 }

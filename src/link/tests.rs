@@ -1233,6 +1233,20 @@ fn memory_of_a() -> Vec<ImportSources> {
     ]
 }
 
+/// The second module imports the first one's table.
+fn table_of_a() -> Vec<ImportSources> {
+    vec![
+        ImportSources::default(),
+        ImportSources {
+            tables: vec![Source::Table {
+                module: 0,
+                index: 0,
+            }],
+            ..ImportSources::default()
+        },
+    ]
+}
+
 #[test]
 fn a_modules_start_traps_before_a_later_modules_segment() {
     let b = r#"(module (import "a" "memory" (memory 1)) (data (i32.const 65536) "b"))"#;
@@ -1285,20 +1299,12 @@ fn each_start_runs_after_its_own_modules_segments_and_before_the_next() {
         (elem (i32.const 0) $s)
         (start $s))"#;
     let sources = || {
-        vec![
-            ImportSources::default(),
-            ImportSources {
-                tables: vec![Source::Table {
-                    module: 0,
-                    index: 0,
-                }],
-                globals: vec![Source::Global {
-                    module: 0,
-                    index: 0,
-                }],
-                ..ImportSources::default()
-            },
-        ]
+        let mut sources = table_of_a();
+        sources[1].globals = vec![Source::Global {
+            module: 0,
+            index: 0,
+        }];
+        sources
     };
     for (name, memory, new) in [
         ("private", "", "let mut inst = Instance::new();"),
@@ -1346,20 +1352,10 @@ fn with_memory_applies_the_elements_of_modules_without_a_start() {
         (data (i32.const 0) "a"))"#;
     let b = r#"(module (import "a" "t" (table 1 funcref)) (func $f)
         (elem (i32.const 5) $f))"#;
-    let sources = vec![
-        ImportSources::default(),
-        ImportSources {
-            tables: vec![Source::Table {
-                module: 0,
-                index: 0,
-            }],
-            ..ImportSources::default()
-        },
-    ];
     link_and_run(
         "with_memory_elements_by_module",
         &[wasm(a), wasm(b)],
-        sources,
+        table_of_a(),
         &expect_new_trap("Instance::with_memory(SharedMemory::new(65536))", "table"),
     );
 }
