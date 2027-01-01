@@ -777,6 +777,10 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
     if a7 & 0x4 != 0 {
         flags |= Self::WASI_O_NONBLOCK;
     }
+    // Only the five defined fdflags: an unknown one is refused rather than dropped.
+    if a7 & !0x1f != 0 {
+        return 58;
+    }
     // fdflags DSYNC, RSYNC, SYNC: refused rather than dropped where the host has no such flag.
     @sync_flags()@
     @wanted_sync(a7)@
