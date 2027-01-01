@@ -42,6 +42,12 @@ fn wasi_names_dir(path: &str) -> bool {
     path.ends_with('/') || path.ends_with("/.")
 }
 
+/// Whether the final name of a guest path is a `.` (`x/.`, also `x/./`), which containment
+/// drops too: Linux creates, removes, renames and replaces nothing through such a name.
+fn wasi_ends_in_dot(path: &str) -> bool {
+    path.trim_end_matches('/').ends_with("/.")
+}
+
 /// `rel` (already lexically contained: normal components only) below the preopen, as the
 /// directory that holds its final name and that name. A symlink met on the way is read
 /// and its target spliced into the walk, so it may lead anywhere inside the preopen but
