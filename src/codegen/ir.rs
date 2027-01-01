@@ -365,6 +365,10 @@ pub(crate) enum Node {
     /// An unconditional branch: `break`/`continue` to region `label`. Any
     /// value-carrying assignments precede it as `Line`s.
     Br { label: usize, is_loop: bool },
+    /// A branch written inside a statement spread over several `Line`s (a
+    /// `resume` handler arm). Unlike [`Node::Br`], the nodes after it are the
+    /// rest of that statement, so they stay live.
+    ArmBr { label: usize, is_loop: bool },
     /// A conditional branch (`br_if`): when `cond` is non-zero, run `assigns`
     /// then `break`/`continue` to `label`; otherwise fall through.
     BrIf {
@@ -511,7 +515,7 @@ pub(crate) fn render_nodes_into(
         match node {
             Node::Line(text) | Node::Term(text) => push_body_line(out, &text, depth, line_prefix),
             Node::Let(binding) => push_body_line(out, binding.text(), depth, line_prefix),
-            Node::Br { label, is_loop } => {
+            Node::Br { label, is_loop } | Node::ArmBr { label, is_loop } => {
                 let keyword = if is_loop { "continue" } else { "break" };
                 push_body_line(out, &format!("{keyword} 'l{label};"), depth, line_prefix);
             }
@@ -937,7 +941,7 @@ pub(crate) fn estimate_body_len(nodes: &[Node]) -> usize {
         .map(|node| match node {
             Node::Line(text) | Node::Term(text) => text.len() + 5,
             Node::Let(binding) => binding.text().len() + 5,
-            Node::Br { .. } => 24,
+            Node::Br { .. } | Node::ArmBr { .. } => 24,
             Node::BrIf { cond, assigns, .. } => {
                 cond.len()
                     + assigns
@@ -1092,7 +1096,6 @@ pub(crate) fn flatten_body(
         arms: Vec::new(),
         next_state: 0,
         labels: HashMap::new(),
-        uses_continue: false,
         allow_structured_loop: true,
         split,
     };
@@ -1126,7 +1129,6 @@ pub(crate) fn flatten_cont_body(nodes: Vec<Node>, exit_stmt: String) -> Vec<Node
         arms: Vec::new(),
         next_state: 0,
         labels: HashMap::new(),
-        uses_continue: false,
         allow_structured_loop: false,
         split: None,
     };

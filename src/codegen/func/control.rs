@@ -213,10 +213,18 @@ impl<'a> super::FuncGen<'a> {
         let mut vars = Vec::with_capacity(param_types.len());
         for (i, &ty) in param_types.iter().enumerate() {
             let name = self.fresh_temp();
-            let entry = self.stack[parent_height + i].code.clone();
+            let slot = parent_height
+                .checked_add(i)
+                .ok_or(TranspileError::StackUnderflow)?;
+            let param = self.stack.get(slot).ok_or(TranspileError::StackUnderflow)?;
+            // The entry may still be read from its place, so a `GcRef` is cloned.
+            let entry = self.move_val(param)?;
             let binding = TypedLet::new_mut(&name, rust_type(ty, self.ctx.type_kinds)?, &entry);
             self.bind(binding);
-            self.stack[parent_height + i] = Val {
+            *self
+                .stack
+                .get_mut(slot)
+                .ok_or(TranspileError::StackUnderflow)? = Val {
                 code: name.clone(),
                 ty,
                 stable: true,
@@ -528,10 +536,9 @@ impl<'a> super::FuncGen<'a> {
     /// unmatched tag panics — propagating an unhandled suspension to a resuming
     /// caller is a later phase.
     ///
-    /// The `match` is emitted as raw statements: its suspend arm branches out of
-    /// an enclosing block, which the generic `Node` model has no single node
-    /// for, so `resolve_target` is used only to mark the target reachable and
-    /// name its label/result variables.
+    /// The `match` is emitted as raw statements around a [`Node::ArmBr`]: its
+    /// suspend arm branches out of an enclosing block, and `resolve_target`
+    /// marks the target reachable and names its label/result variables.
     pub(super) fn resume(
         &mut self,
         cont_type_index: u32,
@@ -598,20 +605,13 @@ impl<'a> super::FuncGen<'a> {
         self.spill_nonstable()?;
 
         // The Return path pushes the continuation's result values; hold them in
-        // per-result temporaries assigned only on that arm (the suspend/switch
-        // arms diverge via their branch or `continue`, so definite assignment
-        // holds).
+        // per-result temporaries assigned only on that arm. They are typed `let`s
+        // so that flattening hoists them for uses in later dispatch arms.
         let results =
             super::cont::cont_result_types(self.ctx.type_kinds, self.ctx.types, cont_type_index)?;
-        let mut result_holders = Vec::with_capacity(results.len());
-        for ty in &results {
-            let name = self.fresh_temp();
-            self.line(format!(
-                "let {name}: {};",
-                rust_type(*ty, self.ctx.type_kinds)?
-            ));
-            result_holders.push(name);
-        }
+        let result_temps = self.alloc_results(&results)?;
+        let result_holders: Vec<String> =
+            result_temps.iter().map(|(name, _)| name.clone()).collect();
 
         // The trampoline steps `cur_var` (initially the resumed handle); a plain
         // resume steps the fixed handle directly.
@@ -675,14 +675,7 @@ impl<'a> super::FuncGen<'a> {
             self.line("}");
         }
 
-        for (name, ty) in result_holders.into_iter().zip(&results) {
-            self.push(Val {
-                code: name,
-                ty: *ty,
-                stable: true,
-                may_trap: false,
-            });
-        }
+        self.push_temps(result_temps);
         Ok(())
     }
 
@@ -731,8 +724,7 @@ impl<'a> super::FuncGen<'a> {
         self.assign_decoded(&vars, &payload_tys, "__pl")?;
         let cont_var = vars.last().ok_or(TranspileError::StackUnderflow)?;
         self.line(format!("{cont_var} = self.cont_next({handle_var});"));
-        let keyword = if is_loop { "continue" } else { "break" };
-        self.line(format!("{keyword} 'l{label};"));
+        self.node(Node::ArmBr { label, is_loop });
         self.line("}");
         Ok(())
     }

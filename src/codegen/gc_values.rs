@@ -245,11 +245,12 @@ pub(crate) fn gc_array_default(type_index: u32, default: &str, size: &str) -> St
 pub(crate) fn extern_of_any(value: &str, extern_box: &str) -> String {
     // Borrow (not move) the operand: it may be a local reused afterwards.
     // The assert keeps a tagged index below the null externref.
+    // Parentheses: a lone block is an `unused_braces` warning where flattening assigns it.
     format!(
-        "{{ match &({value}) {{ GcRef::Null => u32::MAX, GcRef::Host(__h) => *__h, \
+        "(match &({value}) {{ GcRef::Null => u32::MAX, GcRef::Host(__h) => *__h, \
          __x => {{ let __i = {extern_box}.len() as u32; \
          assert!(__i < !{EXTERN_BOX_TAG:#x}u32, \"too many externref conversions\"); \
-         {extern_box}.push(__x.clone()); {EXTERN_BOX_TAG:#x}u32 | __i }} }} }}"
+         {extern_box}.push(__x.clone()); {EXTERN_BOX_TAG:#x}u32 | __i }} }})"
     )
 }
 

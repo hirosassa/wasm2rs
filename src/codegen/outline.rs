@@ -280,6 +280,8 @@ fn outlinable(node: &Node, inside: &HashSet<usize>) -> bool {
                 && (return_operand(text).is_some() || !has_ident(text, "return"))
         }
         Node::Br { .. } | Node::BrIf { .. } | Node::BrTable { .. } => true,
+        // Not rewritten by `retarget`, so its target has to stay in the closure.
+        Node::ArmBr { label, .. } => inside.contains(label),
         Node::Region(region) => {
             region.body.iter().all(|n| outlinable(n, inside))
                 && region
@@ -369,7 +371,7 @@ fn visit_text(node: &Node, f: &mut dyn FnMut(&str)) {
     match node {
         Node::Line(text) | Node::Term(text) => f(text),
         Node::Let(binding) => f(binding.text()),
-        Node::Br { .. } => {}
+        Node::Br { .. } | Node::ArmBr { .. } => {}
         Node::BrIf { cond, assigns, .. } => {
             f(cond);
             for (var, value) in assigns {
@@ -444,7 +446,7 @@ fn has_ident(text: &str, wanted: &str) -> bool {
 /// The rendered line count of `node`.
 fn size(node: &Node) -> usize {
     match node {
-        Node::Line(_) | Node::Let(_) | Node::Term(_) | Node::Br { .. } => 1,
+        Node::Line(_) | Node::Let(_) | Node::Term(_) | Node::Br { .. } | Node::ArmBr { .. } => 1,
         Node::BrIf { assigns, .. } => 1 + assigns.len() + usize::from(!assigns.is_empty()) * 2,
         Node::BrTable { arms, .. } => 2 + arms.len(),
         Node::Region(region) => 2 + total(&region.body) + region.els.as_deref().map_or(0, total),
