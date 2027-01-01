@@ -59,48 +59,29 @@ fn wasi_fd_seek(&mut self, a0: i32, a1: i64, a2: i32, a3: i32) -> i32 {
 // is a character device (filetype 2) with all rights; with a file
 // table, fd 3 is the preopen directory (3) and fd >= 4 an open regular
 // file (4). Any other fd returns EBADF (8). Rust's `File::open` calls
-// this right after `path_open`, so the file cases are required.
+// this right after `path_open`, so the file cases are required. The
+// descriptor flags are read back from the descriptor.
 //# FdFdstatGet files
 fn wasi_fd_fdstat_get(&mut self, a0: i32, a1: i32) -> i32 {
-    // The descriptor flags reported are read back from the descriptor.
-    let mut fdflags = 0u8;
-    let filetype = if (0..=2).contains(&a0) {
-        2u8
+    @sync_flags()@
+    let (filetype, fdflags) = if (0..=2).contains(&a0) {
+        @read_fdflags(a0)@
+        (2u8, fdflags)
     } else if a0 == 3 {
-        3u8
+        (3u8, 0)
     } else {
         let idx = a0 as u32 as usize;
         match @FDS@.get(idx.wrapping_sub(4)).and_then(|s| s.as_ref()).map(|t| &t.0) {
             Some(f) => {
                 #[cfg(unix)]
-                {
-                    use std::os::fd::AsRawFd;
-                    unsafe extern "C" {
-                        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-                    }
-                    // F_GETFL = 3
-                    let fl = unsafe { fcntl(f.as_raw_fd(), 3) };
-                    let macos = cfg!(target_os = "macos");
-                    @sync_flags()@
-                    if fl >= 0 {
-                        if fl & if macos { 0x8 } else { 0o2000 } != 0 {
-                            fdflags |= 1;
-                        }
-                        if fl & if macos { 0x4 } else { 0o4000 } != 0 {
-                            fdflags |= 4;
-                        }
-                        // Linux's `O_SYNC` has the `O_DSYNC` bit, so it reads back as SYNC alone.
-                        if fl & o_sync == o_sync {
-                            fdflags |= 16;
-                        }
-                        if fl & o_dsync != 0 && (macos || fl & o_sync != o_sync) {
-                            fdflags |= 2;
-                        }
-                    }
-                }
+                let raw = std::os::fd::AsRawFd::as_raw_fd(f);
                 #[cfg(not(unix))]
-                let _ = (f, &mut fdflags);
-                4u8
+                let raw = {
+                    let _ = f;
+                    -1
+                };
+                @read_fdflags(raw)@
+                (4u8, fdflags)
             }
             None => return 8,
         }
@@ -120,9 +101,12 @@ fn wasi_fd_fdstat_get(&mut self, a0: i32, a1: i32) -> i32 {
     if !(0..=2).contains(&a0) {
         return 8;
     }
+    @sync_flags()@
+    @read_fdflags(a0)@
     let b = a1 as u32 as usize;
     let mut stat = [0u8; 24];
     stat[0] = 2;
+    stat[2] = fdflags;
     stat[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
     stat[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
     @MEM_MUT@[Self::wasi_span(b as u64, 24)].copy_from_slice(&stat);
@@ -1153,11 +1137,14 @@ fn wasi_path_readlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5
 // `fd_fdstat_set_flags(fd, flags)`: APPEND and NONBLOCK are set or cleared on an
 // opened file with `fcntl`. DSYNC, RSYNC and SYNC are fixed at open, so they must ask
 // for what the descriptor already has: a change is ENOTSUP rather than being silently
-// ignored, as is an unknown flag.
+// ignored, as is an unknown flag. A stdio descriptor is shared with whoever started the
+// program, so it takes only the flags it already has.
 //# FdFdstatSetFlags files
 fn wasi_fd_fdstat_set_flags(&mut self, a0: i32, a1: i32) -> i32 {
     if (0..=2).contains(&a0) {
-        return if a1 == 0 { 0 } else { 58 };
+        @sync_flags()@
+        @read_fdflags(a0)@
+        return if a1 == i32::from(fdflags) { 0 } else { 58 };
     }
     if a0 == 3 {
         return if a1 == 0 { 0 } else { 58 };
@@ -1209,7 +1196,9 @@ fn wasi_fd_fdstat_set_flags(&mut self, a0: i32, a1: i32) -> i32 {
 //# FdFdstatSetFlags
 fn wasi_fd_fdstat_set_flags(&mut self, a0: i32, a1: i32) -> i32 {
     if (0..=2).contains(&a0) {
-        return if a1 == 0 { 0 } else { 58 };
+        @sync_flags()@
+        @read_fdflags(a0)@
+        return if a1 == i32::from(fdflags) { 0 } else { 58 };
     }
     8
 }
