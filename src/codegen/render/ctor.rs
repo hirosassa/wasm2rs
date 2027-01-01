@@ -3,11 +3,12 @@
 use super::Layout;
 use super::statics::TrimmedData;
 use crate::TranspileError;
-use crate::codegen::helpers::{checked_place, table_accessor};
+use crate::codegen::helpers::{checked_place, mem_accessor, table_accessor};
 use crate::codegen::{
-    DataSegment, ElemSegment, MemInfo, ModuleCtx, ModuleParts, SegOffset, TableFill,
+    DataSegment, ElemSegment, MemInfo, ModuleCtx, ModuleParts, SegOffset, TableFill, TableInfo,
     WASM_PAGE_SIZE, bound_local, index_u32, rust_type, table_elem_rust, table_null,
 };
+use std::ops::Range;
 
 /// Open a block that reads a runtime segment offset once, as `off`. `host` names
 /// the host the offset reads (`imports`, the constructor's parameter, or
@@ -58,18 +59,67 @@ pub(in crate::codegen) fn data_seg_may_trap(
     mem.imported || !const_range_fits(offset, seg.bytes.len(), mem.min_bytes())
 }
 
+/// The table at `index` of the module's table index space.
+fn table_info<'a>(parts: &ModuleParts<'a>, index: u32) -> Option<&'a TableInfo> {
+    let index = usize::try_from(index).ok()?;
+    parts.table.into_iter().chain(parts.extra_tables).nth(index)
+}
+
 /// Like [`data_seg_may_trap`], for an active element segment and its table.
 pub(in crate::codegen) fn elem_seg_may_trap(parts: &ModuleParts<'_>, seg: &ElemSegment) -> bool {
     let Some(offset) = seg.offset.as_ref() else {
         return false;
     };
-    let table = usize::try_from(seg.table)
-        .ok()
-        .and_then(|i| parts.table.into_iter().chain(parts.extra_tables).nth(i));
-    let Some(table) = table else {
+    let Some(table) = table_info(parts, seg.table) else {
         return true;
     };
     table.imported || !const_range_fits(offset, seg.funcs.len(), Some(u64::from(table.min)))
+}
+
+/// Whether copying the active data segment `seg` leaves something the host can
+/// see if instantiation stops here or later: a trap, or a write to its memory.
+/// A shared memory's own indexing traps, which [`data_seg_may_trap`] leaves out.
+fn data_seg_observable(parts: &ModuleParts<'_>, seg: &DataSegment<'_>) -> bool {
+    let Some(offset) = seg.offset.as_ref() else {
+        return false;
+    };
+    data_seg_may_trap(parts, seg)
+        || usize::try_from(seg.mem_index)
+            .ok()
+            .and_then(|i| parts.memories.get(i))
+            .is_some_and(|m| {
+                m.shared
+                    && (m.imported || !const_range_fits(offset, seg.bytes.len(), m.min_bytes()))
+            })
+}
+
+/// The element and data segment indices each linked module added, in
+/// instantiation order. Empty for a module that was not linked.
+fn segment_groups<'a>(
+    parts: &ModuleParts<'a>,
+) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + use<'a> {
+    let mut start = (0, 0);
+    parts.segment_ends.iter().map(move |&end| {
+        let (elem_start, data_start) = std::mem::replace(&mut start, end);
+        (elem_start..end.0, data_start..end.1)
+    })
+}
+
+/// Whether applying every element segment of a linked module before any data
+/// segment can be told apart from instantiating the modules one after another:
+/// a later module's element segment may trap after an earlier module's data
+/// segment should have trapped or been written.
+fn module_order_observable(parts: &ModuleParts<'_>) -> bool {
+    let mut earlier_data = false;
+    for (elems, data) in segment_groups(parts) {
+        let mut elements = parts.elements.iter().take(elems.end).skip(elems.start);
+        if earlier_data && elements.any(|e| elem_seg_may_trap(parts, e)) {
+            return true;
+        }
+        let mut data = parts.data.iter().take(data.end).skip(data.start);
+        earlier_data |= data.any(|d| data_seg_observable(parts, d));
+    }
+    false
 }
 
 /// A table holds at most `u32::MAX` entries, so any slot at or above that is out
@@ -140,6 +190,9 @@ struct CtorPlan<'a> {
     /// `data_after_elems`).
     data_in_module_order: bool,
     post_init_elem: bool,
+    /// Every segment is applied to the built instance, one linked module after
+    /// another (see [`module_order_observable`]).
+    by_module: bool,
     /// The start function runs as the last step of every instantiation, on the
     /// fully built instance.
     start_call: Option<String>,
@@ -165,6 +218,7 @@ impl<'a> CtorPlan<'a> {
             .filter(|(_, e)| e.offset.is_some())
             .collect();
         let post_init_elem = layout.table_imported && !active_elem.is_empty();
+        let by_module = module_order_observable(parts);
         let data_in_module_order = !ctx.memory.shared
             && active.iter().any(|(_, d)| {
                 (layout.mem_imported && d.mem_index > 0)
@@ -183,6 +237,7 @@ impl<'a> CtorPlan<'a> {
             trimmed,
             data_in_module_order,
             post_init_elem,
+            by_module,
             start_call,
         }
     }
@@ -195,11 +250,14 @@ impl<'a> CtorPlan<'a> {
 
     /// Whether the data of memory `mem` is copied after construction.
     fn deferred(&self, mem: u32) -> bool {
-        self.data_in_module_order
-            || usize::try_from(mem)
-                .ok()
-                .and_then(|i| self.parts.memories.get(i))
-                .is_some_and(MemInfo::host_lent)
+        self.by_module || self.data_in_module_order || self.host_lent(mem)
+    }
+
+    fn host_lent(&self, mem: u32) -> bool {
+        usize::try_from(mem)
+            .ok()
+            .and_then(|i| self.parts.memories.get(i))
+            .is_some_and(MemInfo::host_lent)
     }
 
     /// The active data segments that target a given memory index, in order.
@@ -384,7 +442,11 @@ impl<'a> CtorPlan<'a> {
     /// post-construction elem copy), so it has no field. Table 0 keeps the `table`
     /// field and table `i > 0` is `table{i}`, numbered by its index in the module's
     /// table index space.
-    fn table_init_lines(&self, inner: &mut Vec<String>) -> Result<(), TranspileError> {
+    fn table_init_lines(
+        &self,
+        inner: &mut Vec<String>,
+        elems_later: bool,
+    ) -> Result<(), TranspileError> {
         let parts = self.parts;
         for (i, t) in parts
             .table
@@ -405,7 +467,7 @@ impl<'a> CtorPlan<'a> {
                 Some(TableFill::Expr(expr)) => expr.clone(),
                 None => table_null(t.element, self.ctx.type_kinds).to_string(),
             };
-            if self.post_init_elem || !self.active_elem.iter().any(|(_, seg)| seg.table == i) {
+            if elems_later || !self.active_elem.iter().any(|(_, seg)| seg.table == i) {
                 inner.push(format!("        {field}: vec![{fill}; {}],", t.min));
             } else {
                 // Start every slot at the table's initializer (null unless it is
@@ -563,6 +625,68 @@ impl<'a> CtorPlan<'a> {
         }
     }
 
+    /// Each linked module's active element segments, then its data segments, on
+    /// the built instance.
+    fn push_bound_by_module(&self, lines: &mut Vec<String>) {
+        for (elems, data) in segment_groups(self.parts) {
+            for &(e, seg) in self.active_elem.iter().filter(|(e, _)| elems.contains(e)) {
+                let (field, get_mut) = table_accessor(seg.table);
+                let host_owned = table_info(self.parts, seg.table).is_some_and(|t| t.imported);
+                let target = if host_owned {
+                    format!("instance.{get_mut}()")
+                } else {
+                    format!("instance.{field}")
+                };
+                self.copy_elem_seg(
+                    lines,
+                    (e, seg),
+                    &target,
+                    host_owned,
+                    "instance.imports",
+                    "    ",
+                );
+            }
+            let segs = self.active.iter().filter(|(d, _)| data.contains(d));
+            if self.ctx.memory.shared {
+                self.push_bound_shared_data(lines, segs.copied());
+            } else {
+                for &(d, seg) in segs {
+                    self.copy_bound_data(lines, d, seg);
+                }
+            }
+        }
+    }
+
+    /// Copy data segments into the built instance's shared memory.
+    fn push_bound_shared_data(
+        &self,
+        lines: &mut Vec<String>,
+        segs: impl IntoIterator<Item = (usize, &'a DataSegment<'a>)>,
+    ) {
+        let mut segs = segs.into_iter().peekable();
+        if segs.peek().is_none() {
+            return;
+        }
+        lines.push("    {".to_string());
+        lines.push("        let mut __m = instance.memory.bytes();".to_string());
+        for (d, seg) in segs {
+            self.copy_data_seg(lines, d, seg, "__m", "instance.imports", "        ");
+        }
+        lines.push("    }".to_string());
+    }
+
+    /// Copy one active data segment into the built instance's own or lent memory.
+    fn copy_bound_data(&self, lines: &mut Vec<String>, d: usize, seg: &DataSegment<'_>) {
+        let target = if self.host_lent(seg.mem_index) {
+            format!("instance.{}()", mem_accessor(seg.mem_index).1)
+        } else if seg.mem_index == 0 {
+            "instance.memory".to_string()
+        } else {
+            format!("instance.memory{}", seg.mem_index)
+        };
+        self.copy_data_seg(lines, d, seg, &target, "instance.imports", "    ");
+    }
+
     /// Run the start function and return the instance.
     fn push_bound_end(&self, lines: &mut Vec<String>) {
         if let Some(call) = &self.start_call {
@@ -622,16 +746,17 @@ impl<'a> CtorPlan<'a> {
         self.const_binding_lines(inner)?;
         inner.push(new_open.to_string());
         inner.push("        memory,".to_string());
-        self.table_init_lines(inner)?;
+        self.table_init_lines(inner, self.post_init_elem || self.by_module)?;
         self.push_common_fields(inner)?;
         inner.push(new_close.to_string());
         if new_bind {
-            self.push_bound_elems(inner);
-            if data_after_elems {
-                inner.push("    {".to_string());
-                inner.push("        let mut __m = instance.memory.bytes();".to_string());
-                self.copy_active_data(inner, 0, "__m", "instance.imports", "        ");
-                inner.push("    }".to_string());
+            if self.by_module {
+                self.push_bound_by_module(inner);
+            } else {
+                self.push_bound_elems(inner);
+                if data_after_elems {
+                    self.push_bound_shared_data(inner, self.active_for(0));
+                }
             }
             self.push_bound_end(inner);
         }
@@ -648,7 +773,7 @@ impl<'a> CtorPlan<'a> {
         let (shared_open, shared_close) = struct_literal_delims(shared_bind);
         inner.push(shared_open.to_string());
         inner.push("        memory: mem,".to_string());
-        self.table_init_lines(inner)?;
+        self.table_init_lines(inner, self.post_init_elem)?;
         self.push_common_fields(inner)?;
         inner.push(shared_close.to_string());
         if shared_bind {
@@ -708,7 +833,7 @@ impl<'a> CtorPlan<'a> {
         self.const_binding_lines(inner)?;
         inner.push(open.to_string());
         // Fields are evaluated as written: elements before data, as in the spec.
-        self.table_init_lines(inner)?;
+        self.table_init_lines(inner, self.post_init_elem || self.by_module)?;
         self.memory_init_lines(inner)?;
         self.push_common_fields(inner)?;
         inner.push(close.to_string());
@@ -716,17 +841,15 @@ impl<'a> CtorPlan<'a> {
             // Copy the active element segments, then the data segments, into the
             // host-owned storage. An out-of-bounds write traps here, faithfully
             // reproducing a wasm instantiation trap when a segment does not fit.
-            self.push_bound_elems(inner);
-            for &(d, seg) in &self.active {
-                if !self.deferred(seg.mem_index) {
-                    continue;
+            if self.by_module {
+                self.push_bound_by_module(inner);
+            } else {
+                self.push_bound_elems(inner);
+                for &(d, seg) in &self.active {
+                    if self.deferred(seg.mem_index) {
+                        self.copy_bound_data(inner, d, seg);
+                    }
                 }
-                let target = if seg.mem_index == 0 {
-                    "instance.mem_mut()".to_string()
-                } else {
-                    format!("instance.mem{}_mut()", seg.mem_index)
-                };
-                self.copy_data_seg(inner, d, seg, &target, "instance.imports", "    ");
             }
             self.push_bound_end(inner);
         }

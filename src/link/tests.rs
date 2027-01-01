@@ -1168,3 +1168,53 @@ fn a_linked_table_initialised_to_null_needs_no_initializer() {
         "let _ = Instance::new();",
     );
 }
+
+/// Two modules that only share an instantiation: nothing is imported from one another.
+fn unrelated_sources() -> Vec<ImportSources> {
+    vec![ImportSources::default(), ImportSources::default()]
+}
+
+/// Catch the instantiation trap and require it to be the one `needle` names.
+fn expect_new_trap(new: &str, needle: &str) -> String {
+    format!(
+        r#"    std::panic::set_hook(Box::new(|_| {{}}));
+    let p = std::panic::catch_unwind(|| {{ let _ = {new}; }}).expect_err("traps");
+    let trap = p.downcast_ref::<Wasm2RsTrap>().expect("typed trap").to_string();
+    assert!(trap.contains("{needle}"), "{{trap}}");"#
+    )
+}
+
+#[test]
+fn a_modules_data_segment_traps_before_a_later_modules_element_segment() {
+    let b = r#"(module (table 1 funcref) (func $f) (elem (i32.const 5) $f))"#;
+    for (name, memory) in [("private", "(memory 1)"), ("shared", "(memory 1 1 shared)")] {
+        let a = format!(r#"(module {memory} (data (i32.const 65536) "a"))"#);
+        link_and_run(
+            &format!("data_before_later_elem_{name}"),
+            &[wasm(&a), wasm(b)],
+            unrelated_sources(),
+            &expect_new_trap("Instance::new()", "out of bounds memory access"),
+        );
+    }
+}
+
+#[test]
+fn a_modules_data_reaches_host_memory_before_a_later_modules_element_segment_traps() {
+    let a = r#"(module (import "env" "memory" (memory 1)) (data (i32.const 0) "a"))"#;
+    // The in-bounds segment runs in order too, on a table the module defines.
+    let b = r#"(module (table 1 funcref) (func $f)
+        (elem (i32.const 0) $f)
+        (elem (i32.const 5) $f))"#;
+    let generated = linked_source(&[wasm(a), wasm(b)], unrelated_sources()).expect("link");
+    let main_body = r#"    struct Host(*mut Vec<u8>);
+    impl Imports for Host {
+        fn memory(&self) -> &[u8] { unsafe { &*self.0 } }
+        fn memory_mut(&mut self) -> &mut Vec<u8> { unsafe { &mut *self.0 } }
+    }
+    let mem: *mut Vec<u8> = Box::leak(Box::new(vec![0u8; 65536]));
+    std::panic::set_hook(Box::new(|_| {}));
+    let r = std::panic::catch_unwind(move || { let _ = Instance::new(Host(mem)); });
+    assert!(r.is_err(), "the out-of-bounds segment must trap");
+    assert_eq!(unsafe { &*mem }[0], b'a', "the first module's data was not written");"#;
+    run_source("host_data_before_later_elem", &generated, main_body);
+}

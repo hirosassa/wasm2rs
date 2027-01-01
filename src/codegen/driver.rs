@@ -486,6 +486,8 @@ pub(crate) struct ModuleParts<'a> {
     /// `table` is itself a defined (not imported) table.
     pub(crate) extra_tables: &'a [TableInfo],
     pub(crate) elements: &'a [ElemSegment],
+    /// See [`ModuleIr::segment_ends`](crate::parse::ModuleIr).
+    pub(crate) segment_ends: &'a [(usize, usize)],
     /// Functions named by `ref.func` in a global or table initialiser.
     pub(crate) global_funcs: &'a [u32],
     pub(crate) tags: &'a [TagInfo],
