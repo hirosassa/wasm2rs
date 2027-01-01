@@ -208,6 +208,11 @@
         wanted |= o_sync;
     }
 
+// Bind `wanted`, the `fdflags` in `@1@` as `read_fdflags` would report them: Linux's
+// `O_RSYNC` is `O_SYNC`, which includes `O_DSYNC`, so there all three read back as SYNC.
+//# as_read_back
+    let wanted = if @1@ & 0x18 != 0 && cfg!(target_os = "linux") { (@1@ & !0xa) | 0x10 } else { @1@ };
+
 // Bind `fdflags` to what `F_GETFL` says about the raw descriptor `@1@`: APPEND (1),
 // DSYNC (2), NONBLOCK (4) and SYNC (16). Only targets whose values were checked are
 // asked; elsewhere, and for a closed descriptor, none are reported. Needs `sync_flags`.

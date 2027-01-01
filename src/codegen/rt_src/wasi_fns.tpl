@@ -1144,7 +1144,8 @@ fn wasi_fd_fdstat_set_flags(&mut self, a0: i32, a1: i32) -> i32 {
     if (0..=2).contains(&a0) {
         @sync_flags()@
         @read_fdflags(a0)@
-        return if a1 == i32::from(fdflags) { 0 } else { 58 };
+        @as_read_back(a1)@
+        return if wanted == i32::from(fdflags) { 0 } else { 58 };
     }
     if a0 == 3 {
         return if a1 == 0 { 0 } else { 58 };
@@ -1198,7 +1199,8 @@ fn wasi_fd_fdstat_set_flags(&mut self, a0: i32, a1: i32) -> i32 {
     if (0..=2).contains(&a0) {
         @sync_flags()@
         @read_fdflags(a0)@
-        return if a1 == i32::from(fdflags) { 0 } else { 58 };
+        @as_read_back(a1)@
+        return if wanted == i32::from(fdflags) { 0 } else { 58 };
     }
     8
 }

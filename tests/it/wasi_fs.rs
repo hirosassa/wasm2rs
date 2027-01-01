@@ -1609,11 +1609,15 @@ fn main() {{
             let got = (i.func{get}(fd), i.mem()[402] as i32);
             let same = i.func{set}(fd, want);
             let changed = i.func{set}(fd, want ^ 1);
+            // Linux's O_RSYNC is O_SYNC, so asking for RSYNC instead of SYNC changes nothing.
+            let rsync = i.func{set}(fd, (want & !16) | 8);
             let after = (i.func{get}(fd), i.mem()[402] as i32);
             assert_eq!(unsafe {{ dup2(saved.as_raw_fd(), 2) }}, 2);
             assert_eq!(got, (0, want), "fd {{fd}}");
             assert_eq!(same, 0, "fd {{fd}}: the current flags {{want}} are accepted");
             assert_eq!(changed, 58, "fd {{fd}}: a change is ENOTSUP");
+            let has_sync = !macos && want & 16 != 0;
+            assert_eq!(rsync, if has_sync {{ 0 }} else {{ 58 }}, "fd {{fd}}: RSYNC on {{want}}");
             assert_eq!(after, (0, want), "fd {{fd}}: and nothing changed");
         }}
     }}
