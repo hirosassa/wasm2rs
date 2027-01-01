@@ -937,11 +937,17 @@ pub(crate) struct ModuleDeps {
     pub(crate) state_structs: Vec<String>,
 }
 impl ModuleDeps {
-    /// Fold one function's discovered dependencies into the running totals.
-    fn merge(&mut self, meta: GenMeta) {
+    /// Fold the dependencies of one function, rendered as `src` (and `meta.free_fns`), into
+    /// the running totals.
+    fn merge(&mut self, src: &str, meta: GenMeta) {
         self.helpers.extend(meta.helpers);
         self.rt.extend(meta.rt);
-        self.simd.extend(meta.simd);
+        // A SIMD helper is recorded when its operator is read, but a dropped result emits no
+        // call, and an uncalled helper is a `dead_code` warning.
+        self.simd.extend(meta.simd.into_iter().filter(|name| {
+            let call = format!("{name}(");
+            src.contains(&call) || meta.free_fns.contains(&call)
+        }));
         self.dispatch_sigs.extend(meta.dispatch_sigs);
         self.uses_eh |= meta.uses_eh;
         self.state_structs.extend(meta.state_structs);
@@ -1019,7 +1025,7 @@ fn generate_module_pieces_with(
             free_ends.push(free_buf.len());
         }
         let span = crate::timing::Span::start();
-        deps.merge(meta);
+        deps.merge(src, meta);
         span.end_hot(crate::timing::Hot::ConsumeMerge);
         ends.push(funcs_buf.len());
         Ok(())
@@ -1357,7 +1363,7 @@ pub(crate) fn generate_module_split(
             free_chunk.push_str(&meta.free_fns);
         }
         let span = crate::timing::Span::start();
-        deps.merge(meta);
+        deps.merge(src, meta);
         span.end_hot(crate::timing::Hot::ConsumeMerge);
         funcs_in_chunk += 1;
 
