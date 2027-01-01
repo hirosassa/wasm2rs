@@ -2039,6 +2039,9 @@ fn guest_created_symlink_cannot_escape_the_preopen() {
            (func (export "mk_dangling") (result i32)
              (call $sl (i32.const 290) (i32.const @DANG_LEN@) (i32.const 3) (i32.const 280) (i32.const 4)))
            (func (export "create_dangling") (result i32)
+             (call $po (i32.const 3) (i32.const 1) (i32.const 280) (i32.const 4)
+                       (i32.const 1) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 400)))
+           (func (export "create_dangling_nofollow") (result i32)
              (call $po (i32.const 3) (i32.const 0) (i32.const 280) (i32.const 4)
                        (i32.const 1) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 400)))
            (func (export "mk_abs") (result i32)
@@ -2056,7 +2059,8 @@ fn main() {
     assert_eq!(i.func4(), 76, "creating through an escaping symlink must be ENOTCAPABLE");
     assert_eq!(i.func5(), 0);
     assert_eq!(i.func6(), 76, "creating via a dangling escaping symlink must be ENOTCAPABLE");
-    assert_eq!(i.func7(), 76, "an absolute symlink target must be ENOTCAPABLE");
+    assert_eq!(i.func7(), 32, "without SYMLINK_FOLLOW a dangling escaping symlink is ELOOP");
+    assert_eq!(i.func8(), 76, "an absolute symlink target must be ENOTCAPABLE");
 }
 "#;
     std::fs::write(outside.join("secret.txt"), b"secret").expect("seed secret");
@@ -2241,7 +2245,7 @@ fn main() {{
 fn symlinks_inside_the_preopen_are_followed_and_loops_end() {
     let open = |off: u32, len: u32| {
         format!(
-            "(call $po (i32.const 3) (i32.const 0) (i32.const {off}) (i32.const {len})
+            "(call $po (i32.const 3) (i32.const 1) (i32.const {off}) (i32.const {len})
                        (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 400))"
         )
     };
@@ -2297,7 +2301,7 @@ fn main() {
 fn absolute_symlink_targets_resolve_against_the_preopen_root() {
     let open = |off: u32, len: u32| {
         format!(
-            "(call $po (i32.const 3) (i32.const 0) (i32.const {off}) (i32.const {len})
+            "(call $po (i32.const 3) (i32.const 1) (i32.const {off}) (i32.const {len})
                        (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 400))"
         )
     };
@@ -2356,5 +2360,163 @@ fn main() {
         std::os::unix::fs::symlink("/abs_loop", d.join("abs_loop")).expect("abs_loop");
         std::fs::create_dir(d.join("sub")).expect("sub");
         std::os::unix::fs::symlink("/b", d.join("sub/abs_back")).expect("abs_back");
+    });
+}
+
+// `open(dirflags, oflags) -> errno` for `path`.
+fn open_module(path: &str) -> String {
+    fs_module(
+        "",
+        &format!(
+            r#"(data (i32.const 200) "{path}")
+               (func (export "open") (param $dirflags i32) (param $oflags i32) (result i32)
+                 (call $po (i32.const 3) (local.get $dirflags) (i32.const 200) (i32.const {len})
+                           (local.get $oflags)
+                           ;; a directory cannot be opened with the write right
+                           (select (i64.const 2) (i64.const 64)
+                                   (i32.and (local.get $oflags) (i32.const 2)))
+                           (i64.const 0) (i32.const 0) (i32.const 300)))"#,
+            len = path.len(),
+        ),
+    )
+}
+
+// path_open's DIRECTORY oflag refuses anything but a directory, before any effect.
+#[cfg(unix)]
+#[test]
+fn path_open_directory_refuses_a_regular_file() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func1(1, 0x2), 54, "ENOTDIR");
+    // directory | trunc, and directory | creat which preview1 cannot satisfy.
+    assert_ne!(i.func1(1, 0x2 | 0x8), 0);
+    assert_eq!(std::fs::read_to_string("f.txt").unwrap(), "x", "nothing was truncated");
+    assert_eq!(i.func1(1, 0x2 | 0x1), 28, "EINVAL");
+}
+"#;
+    exec("open_directory_file", &open_module("f.txt"), extra, |d| {
+        std::fs::write(d.join("f.txt"), b"x").expect("seed");
+    });
+    let missing = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func1(1, 0x2 | 0x1), 28);
+    assert!(!std::path::Path::new("f.txt").exists(), "nothing was created");
+    std::fs::create_dir("f.txt").unwrap();
+    assert_eq!(i.func1(1, 0x2), 0, "a directory opens");
+}
+"#;
+    exec(
+        "open_directory_missing",
+        &open_module("f.txt"),
+        missing,
+        |_| {},
+    );
+}
+
+// Without SYMLINK_FOLLOW a final symlink is ELOOP, and its target is left alone.
+#[cfg(unix)]
+#[test]
+fn path_open_follows_a_final_symlink_only_when_asked() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    // trunc, then creat | trunc: both must leave the target alone.
+    for oflags in [0, 0x8, 0x1 | 0x8] {
+        assert_eq!(i.func1(0, oflags), 32, "ELOOP for oflags {oflags:#x}");
+        assert_eq!(std::fs::read_to_string("f.txt").unwrap(), "x");
+    }
+    assert_eq!(i.func1(1, 0), 0, "SYMLINK_FOLLOW reaches the target");
+}
+"#;
+    exec("open_nofollow", &open_module("link"), extra, |d| {
+        std::fs::write(d.join("f.txt"), b"x").expect("seed");
+        std::os::unix::fs::symlink("f.txt", d.join("link")).expect("symlink");
+    });
+}
+
+// EXCL alone creates nothing.
+#[cfg(unix)]
+#[test]
+fn path_open_excl_without_creat_does_not_create() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func1(1, 0x4), 44, "ENOENT");
+    assert!(!std::path::Path::new("f.txt").exists(), "nothing was created");
+    std::fs::write("f.txt", "x").unwrap();
+    assert_eq!(i.func1(1, 0x4), 0, "an existing file opens");
+}
+"#;
+    exec("open_excl_only", &open_module("f.txt"), extra, |_| {});
+}
+
+// An oflags bit preview1 does not define is ENOTSUP, as for fdflags.
+#[test]
+fn path_open_rejects_undefined_oflags() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    for oflags in [0x10, 0x8000, 0x10 | 0x8] {
+        assert_eq!(i.func1(1, oflags), 58, "oflags {oflags:#x}");
+        assert_eq!(std::fs::read_to_string("f.txt").unwrap(), "x", "nothing was truncated");
+    }
+}
+"#;
+    exec("open_undefined_oflags", &open_module("f.txt"), extra, |d| {
+        std::fs::write(d.join("f.txt"), b"x").expect("seed");
+    });
+}
+
+// CREAT | EXCL never follows a final symlink, even with SYMLINK_FOLLOW: the name exists.
+#[cfg(unix)]
+#[test]
+fn path_open_creat_excl_does_not_create_through_a_dangling_symlink() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    for dirflags in [0, 1] {
+        assert_eq!(i.func1(dirflags, 0x1 | 0x4), 20, "EEXIST for dirflags {dirflags}");
+        assert!(!std::path::Path::new("f.txt").exists(), "nothing was created");
+    }
+}
+"#;
+    exec("open_excl_dangling", &open_module("link"), extra, |d| {
+        std::os::unix::fs::symlink("f.txt", d.join("link")).expect("symlink");
+    });
+}
+
+// A trailing `/` names a directory: a final symlink is followed without SYMLINK_FOLLOW,
+// as POSIX does, and a file is ENOTDIR.
+#[cfg(unix)]
+#[test]
+fn path_open_trailing_slash_names_a_directory() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func1(0, 0x2), 0, "a symlink to a directory followed by a slash");
+    assert_eq!(i.func1(0, 0), 31, "followed, so the write right is EISDIR");
+}
+"#;
+    for (test, path) in [
+        ("open_slash_link", "link/"),
+        ("open_slash_dot_link", "link/."),
+    ] {
+        exec(test, &open_module(path), extra, |d| {
+            std::fs::create_dir(d.join("sub")).expect("sub");
+            std::os::unix::fs::symlink("sub", d.join("link")).expect("symlink");
+        });
+    }
+    let file = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func1(1, 0x8), 54, "ENOTDIR");
+    assert_eq!(std::fs::read_to_string("f.txt").unwrap(), "x", "nothing was truncated");
+    assert_eq!(i.func1(1, 0x1), 28, "EINVAL");
+}
+"#;
+    exec("open_slash_file", &open_module("f.txt/"), file, |d| {
+        std::fs::write(d.join("f.txt"), b"x").expect("seed");
     });
 }

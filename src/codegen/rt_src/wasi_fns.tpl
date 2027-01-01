@@ -754,17 +754,29 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
     if a0 != 3 {
         return 8;
     }
-@contain(full, a2, a3, true)@
+// dirflags SYMLINK_FOLLOW: without it a final symlink is left to the open, which is ELOOP.
+// CREAT|EXCL never follows one (the name exists, dangling or not), and a trailing `/` always does.
+@contain(full, a2, a3, (a1 & 1 != 0 && a4 & 0x5 != 0x5) || full_s.ends_with('/') || full_s.ends_with("/."))@
     let creat = a4 & 0x1 != 0;
+    // `components()` drops a trailing `/`, which only a directory may carry.
+    let directory = a4 & 0x2 != 0 || full_s.ends_with('/') || full_s.ends_with("/.");
     let excl = a4 & 0x4 != 0;
     let trunc = a4 & 0x8 != 0;
     let want_write = (a5 as u64) & (1 << 6) != 0;
     let mut flags = if want_write || creat || trunc { 2 } else { 0 };
-    if creat || excl {
+    // EXCL only narrows CREAT: by itself it must not create anything.
+    if creat {
         flags |= Self::WASI_O_CREAT;
+        if excl {
+            flags |= Self::WASI_O_EXCL;
+        }
     }
-    if excl {
-        flags |= Self::WASI_O_EXCL;
+    if directory {
+        // Not every host refuses the pair: some create a regular file.
+        if creat {
+            return 28;
+        }
+        flags |= Self::WASI_O_DIRECTORY;
     }
     if trunc {
         flags |= Self::WASI_O_TRUNC;
@@ -777,8 +789,9 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
     if a7 & 0x4 != 0 {
         flags |= Self::WASI_O_NONBLOCK;
     }
-    // Only the five defined fdflags: an unknown one is refused rather than dropped.
-    if a7 & !0x1f != 0 {
+    // Only the four defined oflags and five defined fdflags: an unknown one is refused
+    // rather than dropped.
+    if a4 & !0xf != 0 || a7 & !0x1f != 0 {
         return 58;
     }
     // fdflags DSYNC, RSYNC, SYNC: refused rather than dropped where the host has no such flag.
