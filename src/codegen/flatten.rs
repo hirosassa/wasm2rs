@@ -15,6 +15,9 @@ pub(crate) type ArmLine = (usize, Line);
 pub(crate) enum Piece {
     Text(String),
     Jump(usize),
+    /// `continue 'sm;`, typed so that the dispatch loop knows whether it needs
+    /// its label.
+    Redispatch,
 }
 
 /// One dispatch-arm statement. The CFG passes ([`contract_pc_edges`],
@@ -70,7 +73,7 @@ impl Line {
             .into_iter()
             .chain(pieces.iter().filter_map(|piece| match piece {
                 Piece::Jump(target) => Some(*target),
-                Piece::Text(_) => None,
+                Piece::Text(_) | Piece::Redispatch => None,
             }))
     }
 
@@ -101,6 +104,7 @@ impl Line {
                     match piece {
                         Piece::Text(text) => out.push_str(text),
                         Piece::Jump(target) => out.push_str(&format!("pc = {target}")),
+                        Piece::Redispatch => out.push_str("continue 'sm;"),
                     }
                 }
                 Cow::Owned(out)
@@ -109,20 +113,17 @@ impl Line {
     }
 }
 
-/// The head of the dispatch loop over `arms`: labelled `'sm` only when one of
-/// them continues it, as an unused label is a warning.
-fn loop_head(arms: &[(usize, Vec<ArmLine>)]) -> &'static str {
-    let continues = |(_, line): &ArmLine| match line {
-        Line::Edges(pieces) => pieces
-            .iter()
-            .any(|piece| matches!(piece, Piece::Text(text) if text.contains("continue 'sm"))),
-        _ => false,
-    };
-    if arms.iter().any(|(_, stmts)| stmts.iter().any(continues)) {
-        "'sm: loop {"
-    } else {
-        "loop {"
-    }
+/// Whether any of the statements continues the dispatch loop.
+fn redispatches(stmts: &[ArmLine]) -> bool {
+    stmts
+        .iter()
+        .any(|(_, line)| matches!(line, Line::Edges(pieces) if pieces.contains(&Piece::Redispatch)))
+}
+
+/// The head of a dispatch loop, labelled `'sm` only when an arm continues it, as
+/// an unused label is a warning.
+fn loop_head(labelled: bool) -> &'static str {
+    if labelled { "'sm: loop {" } else { "loop {" }
 }
 
 /// Assembles a [`Line::Edges`] from interleaved text and transitions.
@@ -144,6 +145,12 @@ impl LineBuilder {
         self
     }
 
+    /// `continue 'sm;`, back to the dispatch.
+    pub(crate) fn redispatch(mut self) -> Self {
+        self.0.push(Piece::Redispatch);
+        self
+    }
+
     /// Splice in another line (a bare [`Line::Goto`] keeps its `;`).
     pub(crate) fn line(self, line: Line) -> Self {
         match line {
@@ -153,6 +160,7 @@ impl LineBuilder {
             Line::Edges(pieces) => pieces.into_iter().fold(self, |b, piece| match piece {
                 Piece::Text(text) => b.text(&text),
                 Piece::Jump(target) => b.jump(target),
+                Piece::Redispatch => b.redispatch(),
             }),
         }
     }
@@ -280,7 +288,10 @@ impl Flattener {
                         for (var, value) in assigns {
                             line = line.text(&format!("{var} = {value}; "));
                         }
-                        stmts.push((0, line.jump(target).text("; continue 'sm; }").build()));
+                        stmts.push((
+                            0,
+                            line.jump(target).text("; ").redispatch().text(" }").build(),
+                        ));
                     }
                     Node::Region(region) if region.kind == FrameKind::If => {
                         // Dispatch to the `then`/`else` entry, then rejoin at
@@ -601,7 +612,8 @@ impl Flattener {
             LineBuilder::default()
                 .text(assigns)
                 .jump(state)
-                .text("; continue 'sm;")
+                .text("; ")
+                .redispatch()
                 .build()
         } else {
             let keyword = if is_loop { "continue" } else { "break" };
@@ -711,7 +723,8 @@ impl Flattener {
         for decl in decls {
             push(0, decl.text().to_string());
         }
-        push(0, loop_head(&rewritten).to_string());
+        let labelled = rewritten.iter().any(|(_, stmts)| redispatches(stmts));
+        push(0, loop_head(labelled).to_string());
         push(1, "match pc {".to_string());
         for (state, stmts) in rewritten {
             push(2, format!("{state} => {{"));
@@ -797,9 +810,10 @@ impl Flattener {
         // the arms by their part index.
         let mut parts: Vec<Vec<(usize, Vec<ArmLine>)>> = vec![Vec::new(); nparts];
         // Each part is its own function, so it is labelled by its own arms.
-        let loop_heads: Vec<&str> = hoisted.chunks(max).map(loop_head).collect();
+        let mut labelled = vec![false; nparts];
         for (state, stmts) in hoisted {
             let ns = renum[&state];
+            labelled[ns / max] |= redispatches(&stmts);
             let rewritten: Vec<ArmLine> = stmts
                 .into_iter()
                 .map(|(indent, mut line)| {
@@ -853,7 +867,7 @@ impl Flattener {
         // are indented relative to column 0; the caller adds its `line_prefix`.
         let self_param = if plan.is_method { "&mut self, " } else { "" };
         let mut siblings: Vec<String> = Vec::new();
-        for (k, (states, loop_head)) in parts.iter().zip(&loop_heads).enumerate() {
+        for (k, (states, &labelled)) in parts.iter().zip(&labelled).enumerate() {
             if !plan.is_method {
                 siblings.push(ALLOW.to_string());
             }
@@ -862,7 +876,7 @@ impl Flattener {
                 "fn {}_part{k}({self_param}st: &mut {sname}) -> Option<{ret}> {{",
                 plan.func_ident
             ));
-            siblings.push(format!("    {loop_head}"));
+            siblings.push(format!("    {}", loop_head(labelled)));
             siblings.push("        match st.pc {".to_string());
             for (ns, stmts) in states {
                 siblings.push(format!("            {ns} => {{"));

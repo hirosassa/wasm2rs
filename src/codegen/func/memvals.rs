@@ -484,6 +484,28 @@ impl<'a> super::FuncGen<'a> {
         Ok(())
     }
 
+    /// Bind the old value a non-shared atomic update reads, and return its name.
+    fn bind_old_load(
+        &mut self,
+        load: Helper,
+        mem: u32,
+        ty: ValType,
+        addr_tmp: &str,
+        off_lit: &str,
+    ) -> Result<String, TranspileError> {
+        let old = self.fresh_temp();
+        let init = format!(
+            "self.{}({addr_tmp}, {off_lit})",
+            helper_method_name(load, mem)
+        );
+        self.bind(TypedLet::new(
+            &old,
+            rust_type(ty, self.ctx.type_kinds)?,
+            &init,
+        ));
+        Ok(old)
+    }
+
     /// Lower an atomic read-modify-write. The instance owns its memory, so this
     /// is a plain load of the old value, a `combine` with the operand, and a
     /// store of the result; the (zero-extended) old value is pushed. `load` reads
@@ -530,16 +552,7 @@ impl<'a> super::FuncGen<'a> {
         // `addr` feeds both the load and the store, so bind it once (checked first).
         let addr_tmp =
             self.bind_addr_checked_aligned(mem, &addr.code, &off_lit, width.byte_width());
-        let old = self.fresh_temp();
-        let init = format!(
-            "self.{}({addr_tmp}, {off_lit})",
-            helper_method_name(load, mem)
-        );
-        self.bind(TypedLet::new(
-            &old,
-            rust_type(ty, self.ctx.type_kinds)?,
-            &init,
-        ));
+        let old = self.bind_old_load(load, mem, ty, &addr_tmp, &off_lit)?;
         let new = op.combine(&old, &value.code);
         self.line(format!(
             "self.{}({addr_tmp}, {off_lit}, {new});",
@@ -599,16 +612,7 @@ impl<'a> super::FuncGen<'a> {
         self.used_helpers.insert((store, mem));
         let addr_tmp =
             self.bind_addr_checked_aligned(mem, &addr.code, &off_lit, width.byte_width());
-        let old = self.fresh_temp();
-        let init = format!(
-            "self.{}({addr_tmp}, {off_lit})",
-            helper_method_name(load, mem)
-        );
-        self.bind(TypedLet::new(
-            &old,
-            rust_type(ty, self.ctx.type_kinds)?,
-            &init,
-        ));
+        let old = self.bind_old_load(load, mem, ty, &addr_tmp, &off_lit)?;
         let cmp = match mask {
             Some(mask) => format!("{old} == (({}) & {mask})", expected.code),
             None => format!("{old} == ({})", expected.code),
