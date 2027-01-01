@@ -2694,7 +2694,6 @@ fn path_link_trailing_slash_names_a_directory() {
         exec(test, &wat, &extra, |d| {
             std::fs::create_dir(d.join("sub")).expect("sub");
             std::fs::write(d.join("f.txt"), b"x").expect("seed");
-            let _ = std::fs::remove_file(d.join("new"));
             std::os::unix::fs::symlink("sub", d.join("dirlink")).expect("dirlink");
             std::os::unix::fs::symlink("f.txt", d.join("filelink")).expect("filelink");
         });

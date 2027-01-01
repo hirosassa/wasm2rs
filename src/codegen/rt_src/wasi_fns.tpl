@@ -823,11 +823,14 @@ fn wasi_path_filestat_get(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32
         return 8;
     }
 @contain(rel, a2, a3, a1 & 1 != 0 || rel_s.ends_with('/') || rel_s.ends_with("/."))@
-@require_dir(rel)@
     let (filetype, size) = match Self::wasi_statat(&rel.0, &rel.1) {
         Ok(s) => s,
         Err(e) => return Self::wasi_errno(&e),
     };
+    // Not `require_dir`: checking this very stat leaves no room for a swap in between.
+    if filetype != 3 && (rel_s.ends_with('/') || rel_s.ends_with("/.")) {
+        return 54;
+    }
     let mut st = [0u8; 64];
     st[16] = filetype;
     st[24..32].copy_from_slice(&1u64.to_le_bytes());
