@@ -20,6 +20,8 @@ mod numeric;
 mod simd;
 mod table;
 
+pub(super) use cont::{encode_to_i64, unerase_from_i64};
+
 /// The binary operation of an atomic read-modify-write. Since the instance owns
 /// its memory exclusively, an RMW lowers to a plain load / combine / store; each
 /// variant supplies the "combine" expression over the old value and the operand

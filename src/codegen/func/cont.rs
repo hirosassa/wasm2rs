@@ -38,7 +38,7 @@ use crate::TranspileError;
 /// `i64` slot used by `StepResult` payloads/results. Integers widen (sign- or
 /// zero-preserving round-trips through [`decode_from_i64`]); floats carry their
 /// bit pattern.
-pub(super) fn encode_to_i64(code: &str, ty: ValType) -> Result<String, TranspileError> {
+pub(in crate::codegen) fn encode_to_i64(code: &str, ty: ValType) -> Result<String, TranspileError> {
     Ok(match ty {
         ValType::I32 => format!("(({code}) as i64)"),
         ValType::I64 => format!("({code})"),
@@ -66,6 +66,18 @@ pub(super) fn decode_from_i64(expr: &str, ty: ValType) -> Result<String, Transpi
             )));
         }
     })
+}
+
+/// [`decode_from_i64`], extended to the references that travel as a `u32` handle.
+pub(in crate::codegen) fn unerase_from_i64(
+    type_kinds: &[CompositeKind],
+    expr: &str,
+    ty: ValType,
+) -> Result<String, TranspileError> {
+    if is_u32_ref(ty, type_kinds)? {
+        return Ok(format!("(({expr}) as u32)"));
+    }
+    decode_from_i64(expr, ty)
 }
 
 /// Check that `cont_type_index` names a continuation type, without needing its
@@ -766,10 +778,10 @@ impl super::FuncGen<'_> {
     /// Push, as the resumed state's initial operands, the values the next step's
     /// `__args` will carry — the resumer's injection at a suspend/switch point.
     /// Each is decoded from its `i64` slot; a continuation/funcref handle rides as
-    /// a `u32` (see [`Self::unerase_from_i64`]).
+    /// a `u32` (see [`unerase_from_i64`]).
     fn push_injected(&mut self, tys: &[ValType]) -> Result<(), TranspileError> {
         for (i, ty) in tys.iter().enumerate() {
-            let code = self.unerase_from_i64(&format!("__args[{i}]"), *ty)?;
+            let code = unerase_from_i64(self.ctx.type_kinds, &format!("__args[{i}]"), *ty)?;
             self.push(Val {
                 code,
                 ty: *ty,
@@ -778,17 +790,6 @@ impl super::FuncGen<'_> {
             });
         }
         Ok(())
-    }
-
-    /// Decode an `i64` slot back to a wasm value, extending [`decode_from_i64`]
-    /// (numeric only) with the `u32`-lowering references — a `funcref`/`contref`
-    /// handle — which a `switch` transfers and delivers back as a self-reference.
-    /// Managed (`GcRef`) references still have no `i64` erasure and are rejected.
-    fn unerase_from_i64(&self, expr: &str, ty: ValType) -> Result<String, TranspileError> {
-        if is_u32_ref(ty, self.ctx.type_kinds)? {
-            return Ok(format!("(({expr}) as u32)"));
-        }
-        decode_from_i64(expr, ty)
     }
 
     /// The types a `switch $ct2 $tag` transfers to its target and receives back.
@@ -846,7 +847,7 @@ impl super::FuncGen<'_> {
             src.push_str(line_prefix);
             src.push_str("    if __frame.pc == 0u32 {\n");
             for (i, ty) in params.iter().enumerate() {
-                let decoded = self.unerase_from_i64(&format!("__args[{i}]"), *ty)?;
+                let decoded = unerase_from_i64(self.ctx.type_kinds, &format!("__args[{i}]"), *ty)?;
                 src.push_str(line_prefix);
                 src.push_str(&format!("        __frame.l{i} = {decoded};\n"));
             }

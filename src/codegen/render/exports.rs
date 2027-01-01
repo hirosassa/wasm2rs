@@ -3,7 +3,8 @@
 use super::globals::{global_getter_lines, global_setter_lines, settable_globals};
 use crate::TranspileError;
 use crate::codegen::{
-    ExportInfo, ImportInfo, ModuleCtx, ModuleParts, WasiFn, name_lint_attr, rust_type, rust_types,
+    ExportInfo, ImportInfo, ModuleCtx, ModuleParts, WasiFn, is_step_function, name_lint_attr,
+    rust_type, rust_types,
 };
 use wasmparser::ValType;
 
@@ -242,7 +243,7 @@ fn call_start_lines(ctx: &ModuleCtx<'_>) -> Result<Vec<String>, TranspileError> 
     ];
     for &fidx in ctx.funcs_with_sig(&[ValType::I32], &[ValType::I32]) {
         // A continuation step function is `cont_step_func{N}`, not `func{N}`.
-        if u32::try_from(fidx).is_ok_and(|f| ctx.cont.step_set.binary_search(&f).is_ok()) {
+        if is_step_function(&ctx.cont.step_set, fidx) {
             continue;
         }
         lines.push(format!(

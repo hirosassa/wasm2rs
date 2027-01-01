@@ -570,14 +570,16 @@ impl<'a> super::FuncGen<'a> {
     pub(super) fn cont_new(&mut self, cont_type_index: u32) -> Result<(), TranspileError> {
         let idx = usize::try_from(cont_type_index)
             .map_err(|_| TranspileError::unsupported("cont.new: type index too large".into()))?;
-        match self.ctx.type_kinds.get(idx) {
-            Some(CompositeKind::Cont(_)) => {}
-            _ => {
-                return Err(TranspileError::unsupported(format!(
-                    "cont.new: type index {cont_type_index} is not a continuation type"
-                )));
-            }
-        }
+        let Some(&CompositeKind::Cont(func_type)) = self.ctx.type_kinds.get(idx) else {
+            return Err(TranspileError::unsupported(format!(
+                "cont.new: type index {cont_type_index} is not a continuation type"
+            )));
+        };
+        let method = if self.ctx.cont.dynamic_types.is_empty() {
+            "cont_new".to_string()
+        } else {
+            format!("cont_new_t{func_type}")
+        };
         let func = self.pop()?;
         // The call below runs `func` here, so earlier trapping operands go first.
         self.freeze_trapping()?;
@@ -585,7 +587,7 @@ impl<'a> super::FuncGen<'a> {
             .ok_or_else(|| TranspileError::unsupported("cont.new: type index too large".into()))?;
         let tmp = self.fresh_temp();
         self.line(format!(
-            "let {tmp}: u32 = self.cont_new(({}) as u32);",
+            "let {tmp}: u32 = self.{method}(({}) as u32);",
             func.code
         ));
         self.push(Val {

@@ -80,6 +80,14 @@ pub(crate) struct BodyScan {
     /// Continuation bodies: the target of a `ref.func` immediately followed by
     /// `cont.new` (the phase-4 pattern), sorted and deduplicated.
     pub(crate) cont_bodies: Vec<u32>,
+    /// The continuation type index of every `cont.new`, unsorted.
+    pub(crate) cont_types: Vec<u32>,
+    /// Some `cont.new` takes a funcref that is neither the `ref.func` right before it
+    /// nor a `ref.null`, so `cont_bodies` does not list every body.
+    pub(crate) dynamic_cont: bool,
+    /// The targets of the `ref.func`s that something other than `cont.new` consumes,
+    /// unsorted: the funcrefs the bodies put in circulation.
+    pub(crate) escaping_ref_funcs: Vec<u32>,
     /// Per defined function (0-based): whether its own body has a `suspend`/
     /// `switch` control transfer. Seeds the `can_suspend` fixpoint.
     pub(crate) suspends: Vec<bool>,
@@ -420,6 +428,9 @@ struct FuncScan {
     mutated: LocalFlags,
     referenced: LocalFlags,
     cont_bodies: Vec<u32>,
+    cont_types: Vec<u32>,
+    dynamic_cont: bool,
+    escaping_ref_funcs: Vec<u32>,
     suspends: bool,
     branches_to_function_label: bool,
     has_return: bool,
@@ -452,8 +463,10 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
     scan.referenced = LocalFlags::with_len(n_locals);
     // `ref.func` immediately followed by `cont.new` names a continuation
     // body; any other operator breaks the adjacency, so every non-matching
-    // arm clears `last_ref_func`.
-    let mut last_ref_func: Option<u32> = None;
+    // arm clears `last_ref`.
+    // `Some(None)` is a `ref.null`: before `cont.new` it only traps, so it adds no
+    // funcref to account for.
+    let mut last_ref: Option<Option<u32>> = None;
     let mut label_branch = FunctionLabelBranch::default();
     for item in input.body.get_operators_reader()?.into_iter_with_offsets() {
         let (op, offset) = item?;
@@ -471,16 +484,28 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
             scan.uses_abstract_gc = true;
         }
         scan.has_loop |= matches!(op, Operator::Loop { .. });
+        if let Some(Some(f)) = last_ref
+            && !matches!(op, Operator::ContNew { .. })
+        {
+            scan.escaping_ref_funcs.push(f);
+        }
         match op {
             Operator::RefFunc { function_index } => {
                 scan.ref_funcs.push(function_index);
-                last_ref_func = Some(function_index);
+                last_ref = Some(Some(function_index));
                 continue;
             }
-            Operator::ContNew { .. } => {
+            Operator::RefNull { .. } => {
+                last_ref = Some(None);
+                continue;
+            }
+            Operator::ContNew { cont_type_index } => {
                 scan.uses_conts = true;
-                if let Some(f) = last_ref_func {
-                    scan.cont_bodies.push(f);
+                scan.cont_types.push(cont_type_index);
+                match last_ref {
+                    Some(Some(f)) => scan.cont_bodies.push(f),
+                    Some(None) => {}
+                    None => scan.dynamic_cont = true,
                 }
             }
             Operator::LocalSet { local_index } | Operator::LocalTee { local_index } => {
@@ -521,7 +546,7 @@ fn scan_function(input: &FuncInput<'_>) -> Result<FuncScan, TranspileError> {
             | Operator::ArrayInitElem { .. } => scan.uses_array_segment_ops = true,
             _ => {}
         }
-        last_ref_func = None;
+        last_ref = None;
     }
     scan.branches_to_function_label = label_branch.found;
     scan.indirect_types.sort_unstable();
@@ -580,6 +605,9 @@ pub(crate) fn scan_bodies(
     let mut scan = BodyScan {
         facts: Vec::with_capacity(funcs.len()),
         cont_bodies: Vec::new(),
+        cont_types: Vec::new(),
+        dynamic_cont: false,
+        escaping_ref_funcs: Vec::new(),
         suspends: Vec::with_capacity(funcs.len()),
         calls: Vec::with_capacity(funcs.len()),
         indirect_types: Vec::with_capacity(funcs.len()),
@@ -607,6 +635,9 @@ pub(crate) fn scan_bodies(
             entry_arm: f.entry_arm.finish().or_else(|| f.entry_sink.finish()),
         });
         scan.cont_bodies.extend(f.cont_bodies);
+        scan.cont_types.extend(f.cont_types);
+        scan.dynamic_cont |= f.dynamic_cont;
+        scan.escaping_ref_funcs.extend(f.escaping_ref_funcs);
         scan.suspends.push(f.suspends);
         scan.calls.push(f.calls);
         scan.indirect_types.push(f.indirect_types);
@@ -629,9 +660,9 @@ pub(crate) fn scan_bodies(
 /// the transfer can propagate up through a cross-call checkpoint.
 ///
 /// Indirect edges (`call_indirect`/`call_ref`) are deliberately ignored: a step
-/// function may not cross them (they are rejected), and a continuation step
-/// function is barred from appearing in an element segment, so no indirect edge
-/// can reach one. Imported functions never transfer (they have no body).
+/// function may not cross them, and no indirect call can reach one (it is barred from
+/// element segments, or [`reject_indirectly_called_continuations`] rejects the call).
+/// Imported functions never transfer (they have no body).
 pub(crate) fn can_suspend_functions(
     n_imports: usize,
     suspends: &[bool],
@@ -744,25 +775,75 @@ pub(crate) fn step_function_locals(
     }
     Ok(map)
 }
+
+/// The function types underlying the continuation types `cont_types`, sorted and
+/// deduplicated.
+pub(crate) fn cont_func_types(kinds: &[CompositeKind], cont_types: &[u32]) -> Vec<u32> {
+    let mut types: Vec<u32> = cont_types
+        .iter()
+        .filter_map(|&ct| match kinds.get(ct as usize) {
+            Some(CompositeKind::Cont(ft)) => Some(*ft),
+            _ => None,
+        })
+        .collect();
+    types.sort_unstable();
+    types.dedup();
+    types
+}
+
+/// Whether the function at full index `fidx` is a step function of the sorted `step_set`.
+pub(crate) fn is_step_function(step_set: &[u32], fidx: usize) -> bool {
+    u32::try_from(fidx).is_ok_and(|f| step_set.binary_search(&f).is_ok())
+}
+
+/// Reject an indirect call (`call_indirect`/`call_ref`) whose targets include a step
+/// function: there is no `func{N}` for it to enter.
+pub(crate) fn reject_indirectly_called_continuations(
+    indirect_types: &[Vec<u32>],
+    targets: &[Vec<usize>],
+    step_set: &[u32],
+) -> Result<(), TranspileError> {
+    let types: std::collections::BTreeSet<u32> = indirect_types.iter().flatten().copied().collect();
+    for ty in types {
+        let step = targets
+            .get(ty as usize)
+            .and_then(|funcs| funcs.iter().find(|&&f| is_step_function(step_set, f)));
+        if let Some(&f) = step {
+            return Err(TranspileError::unsupported(
+                "continuation body that suspends can also be called indirectly".into(),
+            )
+            .in_func(f));
+        }
+    }
+    Ok(())
+}
+
 /// Reject uses of a continuation step function that would need an ordinary
 /// `func{N}` method. A step function is emitted only as a resumable
 /// `cont_step_func{N}`, so a direct `call`/`return_call` from a *non-step*
 /// function, a `ref.func` used for anything but the immediately-following
 /// `cont.new`, or an element-segment entry (which feeds `call_indirect`) would
-/// all reference a method that is never emitted. Likewise a global initialiser or export
-/// (`named_elsewhere`) that names one. A `call` from *within* another
-/// step function is the legitimate cross-call checkpoint and is allowed.
+/// all reference a method that is never emitted. Likewise a global initialiser that names one,
+/// or an entry point (`entry_points`: the exports and the `start` function). A `call` from
+/// *within* another step function is the legitimate cross-call checkpoint and is allowed.
+///
+/// `nameable` (sorted) lists the bodies whose funcref may travel as a value, because
+/// the module's `cont_new_t{ti}` methods recognise it: they may appear anywhere but
+/// as an entry point.
 pub(crate) fn reject_dual_use_continuations(
     funcs: &[FuncInput<'_>],
     elements: &[ElemSegment],
     step_set: &[u32],
+    nameable: &[u32],
     n_imports: usize,
-    named_elsewhere: impl IntoIterator<Item = u32>,
+    global_funcs: &[u32],
+    entry_points: impl IntoIterator<Item = u32>,
 ) -> Result<(), TranspileError> {
     if step_set.is_empty() {
         return Ok(());
     }
     let is_step = |f: u32| step_set.binary_search(&f).is_ok();
+    let is_bound_to_cont_new = |f: u32| is_step(f) && nameable.binary_search(&f).is_err();
     for (i, input) in funcs.iter().enumerate() {
         let container_is_step = is_step(index_u32(n_imports + i)?);
         // A `ref.func` awaiting its consumer; legitimate only when the very next
@@ -771,7 +852,7 @@ pub(crate) fn reject_dual_use_continuations(
         for item in input.body.get_operators_reader()?.into_iter_with_offsets() {
             let (op, offset) = item.map_err(TranspileError::from)?;
             if let Some(f) = pending_ref_func.take()
-                && is_step(f)
+                && is_bound_to_cont_new(f)
                 && !matches!(op, Operator::ContNew { .. })
             {
                 return Err(TranspileError::unsupported(
@@ -796,14 +877,19 @@ pub(crate) fn reject_dual_use_continuations(
             }
         }
     }
-    // A global initialiser or export names the function as a plain funcref too.
-    if named_elsewhere.into_iter().any(is_step) {
+    // A global initialiser names the function as a plain funcref too; an export or the
+    // start function is called as a `func{N}`.
+    if global_funcs.iter().any(|&f| is_bound_to_cont_new(f))
+        || entry_points.into_iter().any(is_step)
+    {
         return Err(TranspileError::unsupported(
-            "continuation step function is exported or used in a global initialiser".into(),
+            "continuation step function is exported or used in a global initialiser, \
+             or is the start function"
+                .into(),
         ));
     }
     for seg in elements {
-        if seg.funcs.iter().any(|f| is_step(*f)) {
+        if seg.funcs.iter().any(|f| is_bound_to_cont_new(*f)) {
             return Err(TranspileError::unsupported(
                 "continuation step function appears in an element segment".into(),
             ));

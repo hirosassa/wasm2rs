@@ -7,7 +7,7 @@
 //! the module body. The per-function `cont_step_func{N}` state machines that
 //! these types feed are lowered separately (in the `func` submodule).
 
-use super::func::{EPOCH_CHECK, FUEL_CHARGE};
+use super::func::{EPOCH_CHECK, FUEL_CHARGE, encode_to_i64, unerase_from_i64};
 use super::runtime::rt_name;
 use super::{ModuleCtx, Rt, default_value, rust_type};
 use crate::TranspileError;
@@ -80,6 +80,10 @@ pub(super) fn continuation_runtime_lines(
     lines.push("pub enum ContObj {".to_string());
     for n in &ctx.cont.bodies {
         lines.push(format!("    C{n}(ContFrame{n}),"));
+    }
+    // A body that never suspends: the funcref to call and its `cont.bind` arguments.
+    for ti in &ctx.cont.dynamic_types {
+        lines.push(format!("    F{ti}(u32, Vec<i64>),"));
     }
     lines.push("}".to_string());
     lines.push(String::new());
@@ -155,7 +159,9 @@ fn cont_slot_call(ctx: &ModuleCtx<'_>, what: &str) -> String {
 /// continuation is one-shot — consuming the handle: a still-suspended object stays in
 /// its slot under the next generation; on return the slot is recycled and its
 /// generation advanced, so any handle still naming the old occupant traps as consumed.
-pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
+pub(super) fn continuation_method_lines(
+    ctx: &ModuleCtx<'_>,
+) -> Result<Vec<String>, TranspileError> {
     // The typed `cont_slot` raises one `ConsumedContinuation` for every caller; the
     // untyped one panics with the caller's operation-specific message.
     let (cont_slot_sig, cont_slot_miss) = if ctx.typed_traps {
@@ -171,41 +177,17 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
     };
     // Without a body there is no object to store (the module only resumes or binds a null
     // reference, or creates from one): `cont_new` is the trapping `match` alone.
-    let bodiless = ctx.cont.bodies.is_empty();
-    let mut lines = vec![
-        "pub fn cont_new(&mut self, __funcidx: u32) -> u32 {".to_string(),
-        if bodiless {
-            "    match __funcidx {".to_string()
-        } else {
-            "    let __obj = match __funcidx {".to_string()
-        },
-    ];
-    for n in &ctx.cont.bodies {
-        lines.push(format!(
-            "        {n}u32 => ContObj::C{n}({}),",
-            frame_start_literal(ctx, *n)
-        ));
-    }
-    // A null funcref (`u32::MAX`) is a null reference when typed; any other miss is
-    // an internal invariant (the analysis only admits continuation bodies).
-    if ctx.typed_traps {
-        lines.push(format!(
-            "        u32::MAX => {}(),",
-            rt_name(Rt::TrapNullReference)
-        ));
-    }
-    lines.push("        _ => panic!(\"cont.new: not a continuation function\"),".to_string());
-    lines.extend(if bodiless {
-        vec!["    }".to_string()]
+    let bodiless = ctx.cont.bodies.is_empty() && ctx.cont.dynamic_types.is_empty();
+    let mut lines = Vec::new();
+    if ctx.cont.dynamic_types.is_empty() {
+        lines.extend(cont_new_lines(ctx, None));
     } else {
-        vec![
-            "    };".to_string(),
-            "    self.cont_alloc(Box::new(__obj))".to_string(),
-        ]
-    });
+        for &ti in &ctx.cont.dynamic_types {
+            lines.extend(cont_new_lines(ctx, Some(ti)));
+        }
+    }
+    // `cont_new_lines` leaves a blank line after each method.
     lines.extend([
-        "}".to_string(),
-        String::new(),
         // Store `__obj` in a free slot (or a new one) and mint its handle. The last
         // index is never handed out: a null handle (`u32::MAX`) decodes to it.
         "fn cont_alloc(&mut self, __obj: Box<ContObj>) -> u32 {".to_string(),
@@ -345,6 +327,9 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         lines.push("            }".to_string());
         lines.push("        }".to_string());
     }
+    for &ti in &ctx.cont.dynamic_types {
+        lines.extend(call_step_arm(ctx, ti)?);
+    }
     // no object exists then, so `cont_slot` has trapped already
     if bodiless {
         lines.push("        _ => unreachable!(\"no continuation exists\"),".to_string());
@@ -397,6 +382,11 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
             "        ContObj::C{n}(__f) => __f.bound.extend_from_slice(__prefix),"
         ));
     }
+    for ti in &ctx.cont.dynamic_types {
+        lines.push(format!(
+            "        ContObj::F{ti}(_, __b) => __b.extend_from_slice(__prefix),"
+        ));
+    }
     if bodiless {
         lines.push("        _ => {}".to_string());
     }
@@ -406,7 +396,98 @@ pub(super) fn continuation_method_lines(ctx: &ModuleCtx<'_>) -> Vec<String> {
         "    self.cont_next(__h)".to_string(),
         "}".to_string(),
     ]);
+    Ok(lines)
+}
+
+/// `cont_new`, or with `func_type` the `cont_new_t{ti}` of a module whose `cont.new`
+/// operands can be any funcref of that type: it maps the funcref to its object.
+fn cont_new_lines(ctx: &ModuleCtx<'_>, func_type: Option<u32>) -> Vec<String> {
+    // Without a body there is no object to store: the method is the trapping `match` alone.
+    let bodiless = func_type.is_none() && ctx.cont.bodies.is_empty();
+    let name = match func_type {
+        Some(ti) => format!("cont_new_t{ti}"),
+        None => "cont_new".to_string(),
+    };
+    let mut lines = vec![
+        format!("pub fn {name}(&mut self, __funcidx: u32) -> u32 {{"),
+        if bodiless {
+            "    match __funcidx {".to_string()
+        } else {
+            "    let __obj = match __funcidx {".to_string()
+        },
+    ];
+    // The step functions among the funcrefs of `func_type`; all of them without one.
+    let targets = func_type.map(|ti| ctx.dispatch_targets(ti));
+    for &n in &ctx.cont.bodies {
+        if targets.is_none_or(|t| t.binary_search(&(n as usize)).is_ok()) {
+            lines.push(format!(
+                "        {n}u32 => ContObj::C{n}({}),",
+                frame_start_literal(ctx, n)
+            ));
+        }
+    }
+    // Without `func_type`, a miss other than null is an internal invariant (the
+    // analysis only admits continuation bodies).
+    lines.push(format!(
+        "        u32::MAX => {},",
+        trap_or_panic(ctx, Rt::TrapNullReference, "cont.new: null reference")
+    ));
+    lines.push(match func_type {
+        Some(ti) => format!("        _ => ContObj::F{ti}(__funcidx, Vec::new()),"),
+        None => "        _ => panic!(\"cont.new: not a continuation function\"),".to_string(),
+    });
+    lines.extend(if bodiless {
+        vec!["    }".to_string()]
+    } else {
+        vec![
+            "    };".to_string(),
+            "    self.cont_alloc(Box::new(__obj))".to_string(),
+        ]
+    });
+    lines.push("}".to_string());
+    lines.push(String::new());
     lines
+}
+
+/// The `cont_step` arm of a `ContObj::F{ti}`: call the function with the bound and
+/// resumed arguments, and return its results.
+fn call_step_arm(ctx: &ModuleCtx<'_>, ti: u32) -> Result<Vec<String>, TranspileError> {
+    let sig = ctx
+        .types
+        .get(ti as usize)
+        .ok_or_else(|| TranspileError::unsupported("cont.new: unknown function type".into()))?;
+    let mut args = String::new();
+    for (k, ty) in sig.params.iter().enumerate() {
+        let arg = unerase_from_i64(ctx.type_kinds, &format!("__a[{k}]"), *ty)?;
+        args.push_str(&format!(", {arg}"));
+    }
+    let results = match sig.results.as_slice() {
+        [ty] => vec![encode_to_i64("__v", *ty)?],
+        many => many
+            .iter()
+            .enumerate()
+            .map(|(k, ty)| encode_to_i64(&format!("__v.{k}"), *ty))
+            .collect::<Result<_, _>>()?,
+    };
+    let mut lines = vec![format!("        ContObj::F{ti}(__f, __b) => {{")];
+    if !sig.params.is_empty() {
+        lines.extend([
+            "            let mut __a = std::mem::take(__b);".to_string(),
+            "            __a.extend_from_slice(__args);".to_string(),
+        ]);
+    }
+    let call = format!("self.call_ref_t{ti}(*__f{args})");
+    lines.push(if results.is_empty() {
+        format!("            {call};")
+    } else {
+        format!("            let __v = {call};")
+    });
+    lines.push(format!(
+        "            StepResult::Return(vec![{}])",
+        results.join(", ")
+    ));
+    lines.push("        }".to_string());
+    Ok(lines)
 }
 
 // Fragments that construct and propagate a `StepResult`. The arm-split
