@@ -1,4 +1,4 @@
-//! `simd_intrinsics` swaps the scalar per-lane loop of the integer SIMD helpers for
+//! `simd_intrinsics` swaps the scalar per-lane loop of some SIMD helpers for
 //! `core::arch` (NEON / SSE2) bodies. This is a differential test: one wasm module
 //! applies every mapped op to the same edge-heavy inputs and folds every result lane
 //! into a hash, and the default build and the intrinsic build must print the same
@@ -143,7 +143,130 @@ fn data_segment() -> String {
 const FOLD: &str = "(i64.add (i64x2.extract_lane 0 (local.get $r)) \
                     (i64.mul (i64x2.extract_lane 1 (local.get $r)) (i64.const 0x9E3779B97F4A7C15)))";
 
-fn module_wat() -> String {
+/// Float lanes where rounding, NaN and zero-sign handling differ: signed
+/// zeros, halves and their neighbours, the 2^23 / 2^52 integer thresholds,
+/// infinities, subnormals, and quiet and signaling NaNs with payloads.
+fn f32_specials() -> Vec<u32> {
+    let mut v: Vec<u32> = [
+        0.0f32,
+        0.3,
+        0.5,
+        0.7,
+        1.0,
+        1.5,
+        2.5,
+        3.5,
+        8388607.5,
+        8388608.0,
+        8388609.0,
+        2147483648.0,
+        4294967296.0,
+        f32::MIN_POSITIVE,
+        f32::MAX,
+        f32::INFINITY,
+    ]
+    .iter()
+    .map(|f| f.to_bits())
+    .collect();
+    v.extend([
+        1,
+        0x007f_ffff,
+        0x7fc0_0000,
+        0x7fc0_1234,
+        0x7f80_0001,
+        0x7fbf_ffff,
+    ]);
+    let negated: Vec<u32> = v.iter().map(|b| b | 0x8000_0000).collect();
+    v.extend(negated);
+    v
+}
+
+fn f64_specials() -> Vec<u64> {
+    let mut v: Vec<u64> = [
+        0.0f64,
+        0.3,
+        0.5,
+        0.7,
+        1.0,
+        1.5,
+        2.5,
+        3.5,
+        4503599627370495.5,
+        4503599627370496.0,
+        4503599627370497.0,
+        9223372036854775808.0,
+        f64::MIN_POSITIVE,
+        f64::MAX,
+        f64::INFINITY,
+    ]
+    .iter()
+    .map(|f| f.to_bits())
+    .collect();
+    v.extend([
+        1,
+        0x7ff8_0000_0000_0000,
+        0x7ff8_0000_0000_1234,
+        0x7ff0_0000_0000_0001,
+    ]);
+    let negated: Vec<u64> = v.iter().map(|b| b | (1 << 63)).collect();
+    v.extend(negated);
+    v
+}
+
+/// Every ordered pair of special values, then random bit patterns, as 32-byte
+/// `a ++ b` records; returns the data segment and the record count.
+fn float_data_segment() -> (String, usize) {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut records: Vec<[u8; 32]> = Vec::new();
+    let f32s = f32_specials();
+    for a in &f32s {
+        for b in &f32s {
+            let mut r = [0u8; 32];
+            r[..16].copy_from_slice(&a.to_le_bytes().repeat(4));
+            r[16..].copy_from_slice(&b.to_le_bytes().repeat(4));
+            records.push(r);
+        }
+    }
+    let f64s = f64_specials();
+    for a in &f64s {
+        for b in &f64s {
+            let mut r = [0u8; 32];
+            r[..16].copy_from_slice(&a.to_le_bytes().repeat(2));
+            r[16..].copy_from_slice(&b.to_le_bytes().repeat(2));
+            records.push(r);
+        }
+    }
+    for _ in 0..RANDOM_PAIRS {
+        let mut r = [0u8; 32];
+        let words: [u64; 4] = std::array::from_fn(|_| rng.next());
+        r.copy_from_slice(words.map(u64::to_le_bytes).as_flattened());
+        records.push(r);
+    }
+    let mut s = String::new();
+    for byte in records.iter().flatten() {
+        write!(s, "\\{byte:02x}").unwrap();
+    }
+    (s, records.len())
+}
+
+/// The float ops with an intrinsic path (on at least one target).
+fn float_binary_ops() -> Vec<String> {
+    ["f32x4.min", "f32x4.max", "f64x2.min", "f64x2.max"]
+        .map(String::from)
+        .to_vec()
+}
+
+fn float_unary_ops() -> Vec<String> {
+    let mut ops = vec!["f64x2.sqrt".to_string()];
+    for sh in ["f32x4", "f64x2"] {
+        for op in ["ceil", "floor", "trunc", "nearest"] {
+            ops.push(format!("{sh}.{op}"));
+        }
+    }
+    ops
+}
+
+fn module_wat(binary: Vec<String>, unary: Vec<String>, data: &str) -> String {
     let mut body = String::new();
     let mut step = |apply: String| {
         write!(
@@ -153,15 +276,15 @@ fn module_wat() -> String {
         )
         .unwrap();
     };
-    for op in binary_ops() {
+    for op in binary {
         step(format!("({op} (local.get $a) (local.get $b))"));
     }
-    for op in unary_ops() {
+    for op in unary {
         step(format!("({op} (local.get $a))"));
     }
     format!(
         r#"(module
-          (memory 1)
+          (memory 4)
           (data (i32.const 0) "{data}")
           (func (param i32) (result i64)
             (local $i i32) (local $acc i64) (local $a v128) (local $b v128) (local $r v128)
@@ -174,15 +297,14 @@ fn module_wat() -> String {
                 (local.set $i (i32.add (local.get $i) (i32.const 1)))
                 (br $next)))
             (local.get $acc)))"#,
-        data = data_segment(),
     )
 }
 
-fn run(name: &str, wasm: &[u8], opts: &TranspileOptions) -> (String, String) {
+fn run(name: &str, wasm: &[u8], pairs: usize, opts: &TranspileOptions) -> (String, String) {
     let generated = wasm2rs::transpile_with_options(wasm, opts).expect("transpile ok");
     let program = format!(
         "{generated}\nfn main() {{\n    let mut inst = Instance::new();\n    \
-         println!(\"{{}}\", inst.func0({PAIRS}));\n}}\n"
+         println!(\"{{}}\", inst.func0({pairs}));\n}}\n"
     );
     let bin = build(name, &program);
     let out = Command::new(bin).output().expect("run generated binary");
@@ -190,18 +312,19 @@ fn run(name: &str, wasm: &[u8], opts: &TranspileOptions) -> (String, String) {
     (String::from_utf8(out.stdout).unwrap(), generated)
 }
 
-#[test]
-fn intrinsic_lane_ops_match_the_scalar_loop() {
-    let wasm = wat::parse_str(module_wat()).expect("valid wat");
+/// Runs `wat` with and without `simd_intrinsics` and requires the same result.
+fn assert_intrinsics_match(tag: &str, wat: &str, pairs: usize) {
+    let wasm = wat::parse_str(wat).expect("valid wat");
     // The two rustc builds dominate the runtime, so overlap them.
     let ((scalar, scalar_src), (arch, arch_src)) = std::thread::scope(|s| {
-        let off = s.spawn(|| run("simd_intrinsics_off", &wasm, &TranspileOptions::default()));
+        let off = s.spawn(|| {
+            let name = format!("{tag}_off");
+            run(&name, &wasm, pairs, &TranspileOptions::default())
+        });
         let on = s.spawn(|| {
-            run(
-                "simd_intrinsics_on",
-                &wasm,
-                &TranspileOptions::default().with_simd_intrinsics(true),
-            )
+            let name = format!("{tag}_on");
+            let opts = TranspileOptions::default().with_simd_intrinsics(true);
+            run(&name, &wasm, pairs, &opts)
         });
         (off.join().unwrap(), on.join().unwrap())
     });
@@ -212,4 +335,17 @@ fn intrinsic_lane_ops_match_the_scalar_loop() {
         "the option emits intrinsics"
     );
     assert_eq!(scalar, arch, "intrinsic and scalar lane ops must agree");
+}
+
+#[test]
+fn intrinsic_lane_ops_match_the_scalar_loop() {
+    let wat = module_wat(binary_ops(), unary_ops(), &data_segment());
+    assert_intrinsics_match("simd_intrinsics", &wat, PAIRS);
+}
+
+#[test]
+fn intrinsic_float_lane_ops_match_the_scalar_loop() {
+    let (data, pairs) = float_data_segment();
+    let wat = module_wat(float_binary_ops(), float_unary_ops(), &data);
+    assert_intrinsics_match("simd_intrinsics_float", &wat, pairs);
 }

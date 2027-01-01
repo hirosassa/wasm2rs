@@ -581,6 +581,10 @@ fn lane_lines(lane: &Lane, intrinsics: bool) -> Vec<String> {
 /// scalar fallback.
 const CFG_AARCH64: &str = "all(target_arch = \"aarch64\", target_feature = \"neon\")";
 const CFG_X86_64: &str = "all(target_arch = \"x86_64\", target_feature = \"sse2\")";
+/// SSE4.1 has `roundps`/`roundpd`, which LLVM already uses for the scalar loop,
+/// so the SSE2 rounding emulation only helps (and is only emitted) without it.
+const CFG_X86_64_NO_SSE41: &str =
+    "all(target_arch = \"x86_64\", target_feature = \"sse2\", not(target_feature = \"sse4.1\"))";
 
 /// An intrinsic path for one lane helper on one architecture: `prelude` binds
 /// the operands as vectors (empty when `expr` converts them inline), `expr` is
@@ -593,19 +597,19 @@ struct ArchOp {
 }
 
 /// The `core::arch` bodies of a lane helper, each with the `cfg` it applies
-/// under; empty when the op has no intrinsic mapping (floats, shifts, ...).
+/// under; empty when the op has no intrinsic mapping (shifts, float arithmetic
+/// that LLVM already vectorizes, ...).
 ///
 /// The only `unsafe` is `transmute` between `u128` and a 128-bit vector plus the
 /// intrinsic calls. It is sound because the `cfg` guarantees the target feature
 /// (so the intrinsics exist and are not UB), both sides are plain 16-byte
-/// integer data (every bit pattern is valid), and the mapped ops are those whose
-/// lane semantics are bit-identical to the scalar loop.
+/// data (every bit pattern is valid), and the mapped ops are those whose lane
+/// semantics are bit-identical to the scalar loop.
 fn arch_blocks(lane: &Lane) -> Vec<(&'static str, Vec<String>)> {
-    let mut blocks = Vec::new();
-    // Floats have per-lane NaN/sign rules the intrinsics do not reproduce.
-    if !(lane.elem.starts_with('i') || lane.elem.starts_with('u')) {
-        return blocks;
+    if lane.elem.starts_with('f') {
+        return float_arch_blocks(lane);
     }
+    let mut blocks = Vec::new();
     if let Some(op) = neon_op(lane) {
         blocks.push((CFG_AARCH64, arch_body("aarch64", &op)));
     }
@@ -633,6 +637,164 @@ fn arch_body(arch: &str, op: &ArchOp) -> Vec<String> {
             op.expr
         ),
     ]
+}
+
+/// The float ops LLVM leaves scalar and that a measurement showed worth mapping
+/// (`docs/float-simd.md`). A bare intrinsic differs from the scalar loop in NaN
+/// bits (and, for SSE2 min/max, in zero signs), which the bodies fix up.
+fn float_arch_blocks(lane: &Lane) -> Vec<(&'static str, Vec<String>)> {
+    let f32 = lane.bytes == 4;
+    let (neon, sse) = if f32 { ("f32", "ps") } else { ("f64", "pd") };
+    let neon_ty = if f32 { "float32x4_t" } else { "float64x2_t" };
+    let sse_ty = if f32 { "__m128" } else { "__m128d" };
+    let elem = lane.elem;
+    let neon_body = |binary: bool, statement: String, result: String| {
+        let bind = if binary {
+            format!("let (a, b): ({neon_ty}, {neon_ty}) = (t(a), t(b));")
+        } else {
+            format!("let a: {neon_ty} = t(a);")
+        };
+        float_arch_body("aarch64", neon_ty, vec![bind, statement], &result)
+    };
+    match &lane.combine {
+        Combine::MinMax { order, .. } => {
+            // SSE2 min/max return the second operand for two zeros, so both
+            // operand orders are combined: OR keeps -0 (min), AND keeps +0 (max).
+            let (op, join) = if *order == "<" {
+                ("min", "or")
+            } else {
+                ("max", "and")
+            };
+            let ordered = if f32 { "u32" } else { "u64" };
+            let neon_lines = neon_body(
+                true,
+                format!("let ordered = vandq_{ordered}(vceqq_{neon}(a, a), vceqq_{neon}(b, b));"),
+                format!("vbslq_{neon}(ordered, v{op}q_{neon}(a, b), vdupq_n_{neon}({elem}::NAN))"),
+            );
+            let sse_lines = float_arch_body(
+                "x86_64",
+                sse_ty,
+                vec![
+                    format!("let (a, b): ({sse_ty}, {sse_ty}) = (t(a), t(b));"),
+                    format!(
+                        "let r = _mm_{join}_{sse}(_mm_{op}_{sse}(a, b), _mm_{op}_{sse}(b, a));"
+                    ),
+                    format!("let nan = _mm_cmpunord_{sse}(a, b);"),
+                ],
+                &format!(
+                    "_mm_or_{sse}(_mm_andnot_{sse}(nan, r), _mm_and_{sse}(nan, _mm_set1_{sse}({elem}::NAN)))"
+                ),
+            );
+            vec![(CFG_AARCH64, neon_lines), (CFG_X86_64, sse_lines)]
+        }
+        // x86_64 already uses `sqrtpd`; `f32x4.sqrt` is vectorized everywhere.
+        Combine::QuietMethod("sqrt") if !f32 => vec![(
+            CFG_AARCH64,
+            neon_body(
+                false,
+                "let r = vsqrtq_f64(a);".to_string(),
+                "vbslq_f64(vceqq_f64(r, r), r, vaddq_f64(r, r))".to_string(),
+            ),
+        )],
+        Combine::QuietMethod(method @ ("ceil" | "floor" | "trunc" | "round_ties_even")) => {
+            vec![(CFG_X86_64_NO_SSE41, sse2_rounding(f32, method))]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `ceil`/`floor`/`trunc`/`round_ties_even` in SSE2, which has no rounding
+/// instruction. A magnitude below 2^23 (2^52 for `f64`) is rounded through
+/// `cvtps2dq` (adding and subtracting 2^52), relying on the default
+/// round-to-nearest mode like the scalar `rint`; anything else is already
+/// integral, infinite or NaN and only needs its quiet bit. The sign is copied
+/// back so that e.g. `ceil(-0.5)` is `-0.0`.
+fn sse2_rounding(f32: bool, method: &str) -> Vec<String> {
+    let (sse, ty) = if f32 {
+        ("ps", "__m128")
+    } else {
+        ("pd", "__m128d")
+    };
+    let (limit, quiet) = if f32 {
+        ("8388608.0", "f32::from_bits(0x0040_0000)")
+    } else {
+        (
+            "4503599627370496.0",
+            "f64::from_bits(0x0008_0000_0000_0000)",
+        )
+    };
+    let nearest = if f32 {
+        "_mm_cvtepi32_ps(_mm_cvtps_epi32(m))"
+    } else {
+        "_mm_sub_pd(_mm_add_pd(m, limit), limit)"
+    };
+    let mut lines = vec![
+        format!("let a: {ty} = t(a);"),
+        format!("let sign = _mm_set1_{sse}(-0.0);"),
+        format!("let limit = _mm_set1_{sse}({limit});"),
+        format!("let m = _mm_andnot_{sse}(sign, a);"),
+        format!("let sg = _mm_and_{sse}(sign, a);"),
+    ];
+    let signed = |v: &str| format!("_mm_or_{sse}({v}, sg)");
+    // `r` rounded toward zero, then stepped by one where that moved the wrong way.
+    let trunc = if f32 {
+        vec!["let r = _mm_cvtepi32_ps(_mm_cvttps_epi32(m));".to_string()]
+    } else {
+        vec![
+            format!("let n = {nearest};"),
+            "let r = _mm_sub_pd(n, _mm_and_pd(_mm_cmpgt_pd(n, m), one));".to_string(),
+        ]
+    };
+    match method {
+        "round_ties_even" => {
+            lines.push(format!("let r = {};", signed(nearest)));
+        }
+        _ => {
+            let step = match method {
+                "floor" => Some(("sub", "gt")),
+                "ceil" => Some(("add", "lt")),
+                _ => None,
+            };
+            // The `f64` truncation and the floor/ceil step are its only users.
+            if !f32 || step.is_some() {
+                lines.push(format!("let one = _mm_set1_{sse}(1.0);"));
+            }
+            lines.extend(trunc);
+            lines.push(format!("let r = {};", signed("r")));
+            if let Some((step, cmp)) = step {
+                lines.push(format!(
+                    "let r = {};",
+                    signed(&format!(
+                        "_mm_{step}_{sse}(r, _mm_and_{sse}(_mm_cmp{cmp}_{sse}(r, a), one))"
+                    ))
+                ));
+            }
+        }
+    }
+    lines.extend([
+        format!("let small = _mm_cmplt_{sse}(m, limit);"),
+        format!(
+            "let big = _mm_or_{sse}(a, _mm_and_{sse}(_mm_cmpunord_{sse}(a, a), _mm_set1_{sse}({quiet})));"
+        ),
+    ]);
+    let result = format!("_mm_or_{sse}(_mm_and_{sse}(small, r), _mm_andnot_{sse}(small, big))");
+    float_arch_body("x86_64", ty, lines, &result)
+}
+
+/// Wrap the statements of a float intrinsic path and `result`, its final vector
+/// expression of type `ty`.
+fn float_arch_body(arch: &str, ty: &str, statements: Vec<String>, result: &str) -> Vec<String> {
+    let mut lines = vec![
+        format!("use core::arch::{arch}::*;"),
+        "use core::mem::transmute as t;".to_string(),
+        "// SAFETY: the cfg guarantees the vector feature, and `t` only reinterprets".to_string(),
+        "// 16 bytes of plain data, every bit pattern of which is valid.".to_string(),
+        "return unsafe {".to_string(),
+    ];
+    lines.extend(statements.iter().map(|l| format!("    {l}")));
+    lines.push(format!("    t::<{ty}, u128>({result})"));
+    lines.push("};".to_string());
+    lines
 }
 
 /// A lane's NEON type suffix: `i8` -> `s8`, `u8` -> `u8`.
@@ -1218,6 +1380,79 @@ mod tests {
             "i32x4_max_s",
         ] {
             assert_eq!(intrinsic_return(name, CFG_X86_64), None, "{name}");
+        }
+    }
+
+    /// The whole intrinsic block of `name` under `cfg`, if it has one.
+    fn intrinsic_block(name: &str, cfg: &str) -> Option<String> {
+        let lane = LANE.iter().find(|l| l.name == name)?;
+        let blocks = arch_blocks(lane);
+        let (_, body) = blocks.iter().find(|(c, _)| *c == cfg)?;
+        Some(body.join("\n"))
+    }
+
+    #[test]
+    fn float_min_max_have_a_path_on_both_architectures() {
+        for (name, neon, sse2) in [
+            ("f32x4_min", "vminq_f32", "_mm_min_ps"),
+            ("f32x4_max", "vmaxq_f32", "_mm_max_ps"),
+            ("f64x2_min", "vminq_f64", "_mm_min_pd"),
+            ("f64x2_max", "vmaxq_f64", "_mm_max_pd"),
+        ] {
+            for (cfg, call) in [(CFG_AARCH64, neon), (CFG_X86_64, sse2)] {
+                let block = intrinsic_block(name, cfg).unwrap();
+                assert!(block.contains(call), "{name}: {block}");
+            }
+        }
+    }
+
+    #[test]
+    fn f64_sqrt_has_a_neon_path_only() {
+        let block = intrinsic_block("f64x2_sqrt", CFG_AARCH64).unwrap();
+        assert!(block.contains("vsqrtq_f64"), "{block}");
+        assert_eq!(intrinsic_block("f64x2_sqrt", CFG_X86_64), None);
+    }
+
+    #[test]
+    fn rounding_has_a_path_only_on_x86_64_without_sse41() {
+        for op in ["ceil", "floor", "trunc", "nearest"] {
+            for shape in ["f32x4", "f64x2"] {
+                let name = format!("{shape}_{op}");
+                assert!(
+                    intrinsic_block(&name, CFG_X86_64_NO_SSE41).is_some(),
+                    "{name}"
+                );
+                assert_eq!(intrinsic_block(&name, CFG_X86_64), None, "{name}");
+                assert_eq!(intrinsic_block(&name, CFG_AARCH64), None, "{name}");
+            }
+        }
+    }
+
+    // An unused binding would fail a `-D warnings` build of the generated code.
+    #[test]
+    fn rounding_binds_one_only_when_it_uses_it() {
+        for op in ["ceil", "floor", "trunc", "nearest"] {
+            for shape in ["f32x4", "f64x2"] {
+                let name = format!("{shape}_{op}");
+                let block = intrinsic_block(&name, CFG_X86_64_NO_SSE41).unwrap();
+                let binds = block.contains("let one =");
+                let uses = block.contains(", one)");
+                assert_eq!(binds, uses, "{name}: {block}");
+            }
+        }
+    }
+
+    #[test]
+    fn float_ops_without_a_measured_gain_keep_the_scalar_loop() {
+        for name in [
+            "f32x4_add",
+            "f64x2_add",
+            "f32x4_sqrt",
+            "f32x4_pmin",
+            "f64x2_div",
+        ] {
+            let lane = LANE.iter().find(|l| l.name == name).unwrap();
+            assert!(arch_blocks(lane).is_empty(), "{name}");
         }
     }
 }

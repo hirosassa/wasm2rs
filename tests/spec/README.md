@@ -90,8 +90,8 @@ All `simd_*` files are vendored except `simd_linking` (only a `v128` global impo
 (a single module with no assertion), neither of which would execute anything. A `v128` argument or
 result is a `u128` of the vector's little-endian bytes; a float result is checked lane by lane
 (including the NaN patterns). The skipped directives are text-format `assert_malformed` (rejected by
-the `wast` parser itself, see above). The integer files are replayed a second time with
-`--simd-intrinsics` (`simd_intrinsics_spec_*`): the float helpers have no NEON/SSE2 path.
+the `wast` parser itself, see above). The integer files, and the float files with ops that have a
+NEON/SSE2 path, are replayed a second time with `--simd-intrinsics` (`simd_intrinsics_spec_*`).
 
 ## Also vendored (stage 2)
 

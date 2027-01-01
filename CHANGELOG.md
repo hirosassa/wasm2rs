@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `--simd-intrinsics` also covers the float lane ops LLVM leaves scalar: `f32x4`/`f64x2` min and max (NEON and SSE2), `f64x2.sqrt` (NEON) and `ceil`/`floor`/`trunc`/`nearest` (SSE2, only in builds without SSE4.1). Results are bit-identical and the default output is unchanged (`docs/float-simd.md`).
 - Element segment items may be GC constant expressions (`ref.i31`, `struct.new*`, `array.new*`, `global.get`, ...), in active and passive segments, and `array.new_elem` / `array.init_elem` work on arrays of GC references (#547).
 - A global or GC-typed table initializer may use `ref.i31`, `struct.new*` and `array.new*`, and a global one also `extern.convert_any` and `any.convert_extern` (#547). Each initializer is evaluated once, so `global.get` of a reference global is the same object.
 - `--func-names` / `TranspileOptions::func_names`: the defined functions are named `func{N}__{name}` after their `name` section entry (with the same `_tc` / `_part{K}` suffixes), so a sampling profiler or a backtrace shows what runs. The name is made a snake_case identifier and cut to 64 bytes; unnamed functions stay `func{N}`. It renames the `inst.func{N}` methods (`--named-exports` gives stable names). `--hot-funcs` reads the new identifiers. Off by default; the output without it is unchanged.
