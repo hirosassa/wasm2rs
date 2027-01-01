@@ -29,6 +29,16 @@
     }
     let @1@ = match self.wasi_resolve(&@1@_rel, @4@) { Ok(r) => r, Err(e) => return e };
 
+// After `contain(@1@, ..)`: a path with a trailing `/` must name a directory (ENOTDIR).
+//# require_dir
+    if @1@_s.ends_with('/') || @1@_s.ends_with("/.") {
+        match Self::wasi_statat(&@1@.0, &@1@.1) {
+            Ok((3, _)) => {}
+            Ok(_) => return 54,
+            Err(e) => return Self::wasi_errno(&e),
+        }
+    }
+
 // Bind `fl` to the `fst_flags` in `@1@` and validate them (bit 0 ATIM, 1 ATIM_NOW,
 // 2 MTIM, 3 MTIM_NOW; a set and its `_NOW` twin conflict).
 //# fst_flags

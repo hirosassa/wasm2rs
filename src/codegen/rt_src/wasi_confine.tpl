@@ -211,18 +211,17 @@ fn wasi_readlinkat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Resul
     Ok(buf)
 }
 
-/// The WASI filetype and size of `leaf` itself. Like stat(2), it needs no permission on the
-/// file: Linux opens it with `O_PATH`.
+/// The WASI filetype and size of `leaf` itself (a symlink is 7, sized as its target path). Like
+/// lstat(2), it needs no permission on the file: Linux opens it with `O_PATH`.
 #[cfg(all(unix, not(all(target_os = "macos", target_arch = "aarch64"))))]
 fn wasi_statat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<(u8, u64)> {
     let meta = Self::wasi_openat(dir, leaf, Self::WASI_O_SEARCH, 0)?.metadata()?;
-    let filetype = if meta.is_dir() { 3u8 } else if meta.is_file() { 4u8 } else { 0u8 };
+    let filetype = if meta.is_dir() { 3u8 } else if meta.is_file() { 4u8 } else if meta.is_symlink() { 7u8 } else { 0u8 };
     Ok((filetype, meta.len()))
 }
 
 /// The WASI filetype and size of `leaf` itself. macOS has no `O_PATH`, and any other open
-/// needs read permission, so this is `fstatat`; a symlink (swapped in after the walk) is
-/// ELOOP, as an `O_NOFOLLOW` open would be.
+/// needs read permission, so this is `fstatat`.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn wasi_statat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<(u8, u64)> {
     use std::os::fd::AsRawFd;
@@ -235,8 +234,7 @@ fn wasi_statat(dir: &std::fs::File, leaf: &std::ffi::CStr) -> std::io::Result<(u
     let filetype = match u16::from_ne_bytes([st[4], st[5]]) & 0o170000 {
         0o040000 => 3u8,
         0o100000 => 4u8,
-        // ELOOP
-        0o120000 => return Err(std::io::Error::from_raw_os_error(62)),
+        0o120000 => 7u8,
         _ => 0u8,
     };
     let mut size = [0u8; 8];

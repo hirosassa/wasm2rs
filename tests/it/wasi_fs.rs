@@ -2520,3 +2520,182 @@ fn main() {
         std::fs::write(d.join("f.txt"), b"x").expect("seed");
     });
 }
+
+// `stat(lookupflags) -> errno` for `path`, the filestat written at 400.
+fn stat_module(path: &str) -> String {
+    fs_module(
+        r#"(import "wasi_snapshot_preview1" "path_filestat_get"
+             (func $st (param i32 i32 i32 i32 i32) (result i32)))"#,
+        &format!(
+            r#"(data (i32.const 200) "{path}")
+               (func (export "stat") (param $flags i32) (result i32)
+                 (call $st (i32.const 3) (local.get $flags) (i32.const 200) (i32.const {len})
+                           (i32.const 400)))"#,
+            len = path.len(),
+        ),
+    )
+}
+
+// `stat(flags)` as `(errno, filetype, size)`.
+const STAT_HELPER: &str = r#"
+fn stat(i: &mut Instance, flags: i32) -> (i32, u8, u64) {
+    let rc = i.func2(flags);
+    let size = u64::from_le_bytes(i.mem()[432..440].try_into().unwrap());
+    (rc, i.mem()[416], size)
+}
+"#;
+
+// Without SYMLINK_FOLLOW a final symlink is described itself (filetype 7, the target's length).
+#[cfg(unix)]
+#[test]
+fn path_filestat_get_follows_a_final_symlink_only_when_asked() {
+    let extra = format!(
+        r#"{STAT_HELPER}
+fn main() {{
+    let mut i = Instance::new();
+    assert_eq!(stat(&mut i, 0), (0, 7, 5), "the link itself");
+    assert_eq!(stat(&mut i, 1), (0, 4, 3), "the target");
+}}
+"#
+    );
+    exec("stat_nofollow", &stat_module("link"), &extra, |d| {
+        std::fs::write(d.join("f.txt"), b"abc").expect("seed");
+        std::os::unix::fs::symlink("f.txt", d.join("link")).expect("symlink");
+    });
+}
+
+// A link leading nowhere or out of the preopen can be described, but not followed.
+#[cfg(unix)]
+#[test]
+fn path_filestat_get_describes_a_link_it_would_not_follow() {
+    for (test, target, errno) in [
+        ("stat_dangling", "missing", 44),
+        ("stat_escaping", "../outside", 76),
+    ] {
+        let extra = format!(
+            r#"{STAT_HELPER}
+fn main() {{
+    let mut i = Instance::new();
+    assert_eq!(stat(&mut i, 0), (0, 7, {len}), "the link itself");
+    assert_eq!(stat(&mut i, 1).0, {errno});
+}}
+"#,
+            len = target.len(),
+        );
+        exec(test, &stat_module("link"), &extra, |d| {
+            std::os::unix::fs::symlink(target, d.join("link")).expect("symlink");
+        });
+    }
+}
+
+// A trailing `/` follows a final symlink and asks for a directory.
+#[cfg(unix)]
+#[test]
+fn path_filestat_get_trailing_slash_names_a_directory() {
+    for (test, path, errno) in [
+        ("stat_slash_link", "dirlink/", 0),
+        ("stat_slash_dot_link", "dirlink/.", 0),
+        ("stat_slash_file", "f.txt/", 54),
+        ("stat_slash_filelink", "filelink/", 54),
+        ("stat_slash_missing", "g.txt/", 44),
+    ] {
+        let extra = format!(
+            r#"{STAT_HELPER}
+fn main() {{
+    let mut i = Instance::new();
+    for flags in [0, 1] {{
+        let (rc, filetype, _) = stat(&mut i, flags);
+        assert_eq!(rc, {errno}, "flags {{flags}}");
+        assert!(rc != 0 || filetype == 3, "filetype {{filetype}}");
+    }}
+}}
+"#
+        );
+        exec(test, &stat_module(path), &extra, |d| {
+            std::fs::create_dir(d.join("sub")).expect("sub");
+            std::fs::write(d.join("f.txt"), b"x").expect("seed");
+            std::os::unix::fs::symlink("sub", d.join("dirlink")).expect("dirlink");
+            std::os::unix::fs::symlink("f.txt", d.join("filelink")).expect("filelink");
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn path_filestat_set_times_trailing_slash_names_a_directory() {
+    for (test, path, errno) in [
+        ("times_slash_link", "dirlink/", 0),
+        ("times_slash_file", "f.txt/", 54),
+    ] {
+        let wat = fs_module(
+            r#"(import "wasi_snapshot_preview1" "path_filestat_set_times"
+                 (func $pst (param i32 i32 i32 i32 i64 i64 i32) (result i32)))"#,
+            &format!(
+                r#"(data (i32.const 200) "{path}")
+                   (func (export "set") (result i32)
+                     (call $pst (i32.const 3) (i32.const 0) (i32.const 200) (i32.const {len})
+                                (i64.const 4000000000000000000) (i64.const 0) (i32.const 1)))"#,
+                len = path.len(),
+            ),
+        );
+        let extra = format!(
+            r#"fn main() {{
+    assert_eq!(Instance::new().func2(), {errno});
+}}
+"#
+        );
+        let dir = exec(test, &wat, &extra, |d| {
+            std::fs::create_dir(d.join("sub")).expect("sub");
+            std::fs::write(d.join("f.txt"), b"x").expect("seed");
+            std::os::unix::fs::symlink("sub", d.join("dirlink")).expect("dirlink");
+        });
+        let future = std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
+        let accessed = |name| {
+            std::fs::metadata(dir.join(name))
+                .unwrap()
+                .accessed()
+                .unwrap()
+        };
+        assert_eq!(accessed("sub") == future, errno == 0, "{test}");
+        assert_ne!(accessed("f.txt"), future, "{test}");
+    }
+}
+
+// path_link's old path: a trailing `/` follows a final symlink and asks for a directory, which
+// cannot be hard-linked, so nothing is ever created.
+#[cfg(unix)]
+#[test]
+fn path_link_trailing_slash_names_a_directory() {
+    for (test, path, errno) in [
+        ("link_slash_file", "f.txt/", 54),
+        ("link_slash_filelink", "filelink/", 54),
+        // EPERM: linking a directory
+        ("link_slash_dirlink", "dirlink/", 63),
+    ] {
+        let wat = fs_module(
+            r#"(import "wasi_snapshot_preview1" "path_link"
+                 (func $pl (param i32 i32 i32 i32 i32 i32 i32) (result i32)))"#,
+            &format!(
+                r#"(data (i32.const 200) "{path}")
+                   (data (i32.const 220) "new")
+                   (func (export "link") (result i32)
+                     (call $pl (i32.const 3) (i32.const 0) (i32.const 200) (i32.const {len})
+                               (i32.const 3) (i32.const 220) (i32.const 3)))"#,
+                len = path.len(),
+            ),
+        );
+        let extra = format!(
+            r#"fn main() {{
+    assert_eq!(Instance::new().func2(), {errno});
+    assert!(std::fs::symlink_metadata("new").is_err(), "nothing was created");
+}}
+"#
+        );
+        exec(test, &wat, &extra, |d| {
+            std::fs::create_dir(d.join("sub")).expect("sub");
+            std::fs::write(d.join("f.txt"), b"x").expect("seed");
+            std::os::unix::fs::symlink("sub", d.join("dirlink")).expect("dirlink");
+            std::os::unix::fs::symlink("f.txt", d.join("filelink")).expect("filelink");
+        });
+    }
+}

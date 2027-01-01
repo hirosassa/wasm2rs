@@ -814,18 +814,23 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
 // within the preopen (fd 3) *without opening it*, writing a 64-byte
 // `filestat` (filetype @16, nlink=1 @24, size @32). Path containment
 // is as in `path_open`: absolute guest paths and ".." escapes
-// are refused with ENOTCAPABLE (76); an absolute symlink target is read inside the preopen. `flags` (symlink follow) is ignored;
-// a symlink is always followed.
+// are refused with ENOTCAPABLE (76); an absolute symlink target is read inside the preopen. A final
+// symlink is followed only with SYMLINK_FOLLOW (`flags` bit 0) or a trailing `/`; otherwise the
+// link itself is described (filetype 7).
 //# PathFilestatGet
 fn wasi_path_filestat_get(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> i32 {
     if a0 != 3 {
         return 8;
     }
-@contain(rel, a2, a3, true)@
+@contain(rel, a2, a3, a1 & 1 != 0 || rel_s.ends_with('/') || rel_s.ends_with("/."))@
     let (filetype, size) = match Self::wasi_statat(&rel.0, &rel.1) {
         Ok(s) => s,
         Err(e) => return Self::wasi_errno(&e),
     };
+    // Not `require_dir`: checking this very stat leaves no room for a swap in between.
+    if filetype != 3 && (rel_s.ends_with('/') || rel_s.ends_with("/.")) {
+        return 54;
+    }
     let mut st = [0u8; 64];
     st[16] = filetype;
     st[24..32].copy_from_slice(&1u64.to_le_bytes());
@@ -930,13 +935,15 @@ fn wasi_path_symlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> 
 // a hard link at `new_path` to `old_path`; both dirfds must be fd 3
 // and both paths are contained. With `old_flags` bit 0 (symlink
 // follow) a symlink as `old_path` is resolved and the link is made to
-// what it points at; without it the symlink itself is linked.
+// what it points at; without it the symlink itself is linked. A trailing `/`
+// on `old_path` follows it too and asks for a directory.
 //# PathLink
 fn wasi_path_link(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32) -> i32 {
     if a0 != 3 || a4 != 3 {
         return 8;
     }
-@contain(old, a2, a3, (a1 & 1 != 0))@
+@contain(old, a2, a3, a1 & 1 != 0 || old_s.ends_with('/') || old_s.ends_with("/."))@
+@require_dir(old)@
 @contain(new, a5, a6, false)@
     match Self::wasi_linkat(&old, &new) {
         Ok(()) => 0,
@@ -1112,14 +1119,15 @@ fn wasi_fd_filestat_set_times(&mut self, a0: i32, a1: i64, a2: i64, a3: i32) -> 
 // `path_filestat_set_times(fd, flags, path, path_len, atim, mtim,
 // fst_flags)` sets the times of a path within the preopen (fd 3).
 // A lookup without SYMLINK_FOLLOW (flags bit 0) that lands on a
-// symlink is ENOTSUP. The file is never opened (`wasi_utimensat`).
+// symlink is ENOTSUP; a trailing `/` follows it and asks for a directory. The file is never opened (`wasi_utimensat`).
 //# PathFilestatSetTimes
 fn wasi_path_filestat_set_times(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i64, a5: i64, a6: i32) -> i32 {
     if a0 != 3 {
         return 8;
     }
 @fst_flags(a6)@
-@contain(p, a2, a3, (a1 & 1 != 0))@
+@contain(p, a2, a3, a1 & 1 != 0 || p_s.ends_with('/') || p_s.ends_with("/."))@
+@require_dir(p)@
     // Also the existence check: Linux `utimensat` does not look the path up when both times are
     // `UTIME_OMIT`. EINVAL means the name exists and is not a symlink.
     match Self::wasi_readlinkat(&p.0, &p.1) {
