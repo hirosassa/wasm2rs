@@ -858,7 +858,12 @@ fn wasi_path_create_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
     if a0 != 3 {
         return 8;
     }
-@contain(rel, a1, a2, false)@
+@contain(rel, a1, a2, Self::wasi_ends_in_dot(&rel_s))@
+    // A final `.` is EEXIST for any directory that is there.
+    if Self::wasi_ends_in_dot(&rel_s) {
+@require_dir(rel)@
+        return 20;
+    }
     match Self::wasi_mkdirat(&rel.0, &rel.1) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
@@ -875,7 +880,12 @@ fn wasi_path_remove_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
     if a0 != 3 {
         return 8;
     }
-@contain(rel, a1, a2, false)@
+@contain(rel, a1, a2, Self::wasi_ends_in_dot(&rel_s))@
+    // A final `.` is EINVAL for any directory that is there.
+    if Self::wasi_ends_in_dot(&rel_s) {
+@require_dir(rel)@
+        return 28;
+    }
     match Self::wasi_unlinkat(&rel.0, &rel.1, true) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
@@ -915,8 +925,18 @@ fn wasi_path_rename(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: 
     if a0 != 3 || a3 != 3 {
         return 8;
     }
-@contain(old, a1, a2, false)@
-@contain(new, a4, a5, false)@
+@contain(old, a1, a2, Self::wasi_ends_in_dot(&old_s))@
+@contain(new, a4, a5, Self::wasi_ends_in_dot(&new_s))@
+    // A final `.` is neither renamed nor replaced (EBUSY), once the directory it names is there.
+    if Self::wasi_ends_in_dot(&old_s) || Self::wasi_ends_in_dot(&new_s) {
+        if Self::wasi_ends_in_dot(&old_s) {
+@require_dir(old)@
+        }
+        if Self::wasi_ends_in_dot(&new_s) {
+@require_dir(new)@
+        }
+        return 10;
+    }
     // A trailing `/` on either path: only a directory is renamed to or from such a name.
     if Self::wasi_names_dir(&old_s) || Self::wasi_names_dir(&new_s) {
         match Self::wasi_statat(&old.0, &old.1) {
