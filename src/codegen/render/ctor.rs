@@ -97,12 +97,12 @@ fn module_order_observable(parts: &ModuleParts<'_>) -> bool {
     let (mut elem_start, mut data_start) = (0, 0);
     let mut earlier_data = false;
     for &(elem_end, data_end) in parts.segment_ends {
-        let elements = parts.elements.get(elem_start..elem_end).unwrap_or_default();
-        if earlier_data && elements.iter().any(|e| elem_seg_may_trap(parts, e)) {
+        let mut elements = parts.elements.iter().take(elem_end).skip(elem_start);
+        if earlier_data && elements.any(|e| elem_seg_may_trap(parts, e)) {
             return true;
         }
-        let data = parts.data.get(data_start..data_end).unwrap_or_default();
-        earlier_data |= data.iter().any(|d| data_seg_observable(parts, d));
+        let mut data = parts.data.iter().take(data_end).skip(data_start);
+        earlier_data |= data.any(|d| data_seg_observable(parts, d));
         (elem_start, data_start) = (elem_end, data_end);
     }
     false
