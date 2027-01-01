@@ -30,6 +30,7 @@ mod cont_dead_code;
 mod cont_handles;
 mod func_ref_casts;
 mod golden;
+mod host32;
 mod single_file_pieces;
 mod transpiler_builder;
 

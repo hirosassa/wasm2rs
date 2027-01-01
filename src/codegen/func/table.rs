@@ -1,6 +1,8 @@
 use wasmparser::{AbstractHeapType, HeapType, PackedIndex, RefType, ValType};
 
-use super::super::helpers::{checked_place, index_expr64, mem_accessor, table_accessor};
+use super::super::helpers::{
+    checked_place, index_expr32, index_expr64, mem_accessor, table_accessor,
+};
 use super::super::{
     CompositeKind, Helper, Rt, Val, gc_i31, is_bottom_u32_heap, is_cont_heap, is_gc_table_element,
     table_elem_rust,
@@ -21,16 +23,15 @@ pub(super) enum BulkCheck {
 }
 
 /// The `(n, s, d)` index expressions of a bulk init. The `i32` operands are
-/// reinterpreted as unsigned (a bare `as usize` would sign-extend, so a negative
-/// operand could overflow `d + n` instead of reaching the bounds check); a
-/// 64-bit destination is clamped instead.
+/// reinterpreted as unsigned; every operand is clamped, so `d + n` and `s + n`
+/// reach the bounds check instead of overflowing `usize`.
 fn bulk_init_indices(
     dest: &Val,
     src: &Val,
     len: &Val,
     dest_is64: bool,
 ) -> (String, String, String) {
-    let idx32 = |v: &Val| format!("({}) as u32 as usize", v.code);
+    let idx32 = |v: &Val| index_expr32(&v.code);
     let d = if dest_is64 {
         index_expr64(&dest.code)
     } else {
@@ -61,14 +62,14 @@ impl<'a> super::FuncGen<'a> {
     }
 
     /// Like [`Self::table_index_expr`] for an operand of a bulk range
-    /// (`table.fill`/`table.copy`): a 64-bit operand is clamped to `isize::MAX`
+    /// (`table.fill`/`table.copy`): the operand is clamped to `isize::MAX`
     /// (no table is that large), so `d + n` of two clamped operands cannot
     /// overflow `usize` and an out-of-range span reaches the bounds check.
     fn table_range_expr(&self, table: u32, code: &str) -> String {
         if self.is_table64(table) {
             index_expr64(code)
         } else {
-            self.table_index_expr(table, code)
+            index_expr32(code)
         }
     }
 
@@ -147,7 +148,7 @@ impl<'a> super::FuncGen<'a> {
         let len_expr = if self.is_table64(dst_table) && self.is_table64(src_table) {
             index_expr64(&len.code)
         } else {
-            format!("({}) as u32 as usize", len.code)
+            index_expr32(&len.code)
         };
         let src_expr = self.table_range_expr(src_table, &src.code);
         let dest_expr = self.table_range_expr(dst_table, &dest.code);

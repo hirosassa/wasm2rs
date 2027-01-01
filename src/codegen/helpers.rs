@@ -185,7 +185,9 @@ impl AccessCtx {
             (
                 "i32",
                 "u32",
-                "usize::try_from(addr as u32 as u64 + offset as u64).unwrap_or(usize::MAX)",
+                // Clamped like a 64-bit one: on a 32-bit host a sum near `usize::MAX`
+                // would overflow `a + N` before the bounds check.
+                "(addr as u32 as u64 + offset as u64).min(isize::MAX as u64) as usize",
             )
         };
         let line = line
@@ -343,11 +345,17 @@ fn typed_helper_lines(helper: Helper, base: Vec<String>) -> Vec<String> {
     }
 }
 
+/// [`index_expr64`] for the unsigned `i32` operand `code` of a range: on a 32-bit
+/// host the sum of two such operands overflows `usize` unless each is clamped.
+/// On a 64-bit host the clamp compiles away.
+pub(super) fn index_expr32(code: &str) -> String {
+    format!("(({code}) as u32 as u64).min(isize::MAX as u64) as usize")
+}
+
 /// The Rust expression converting the wasm `i64` operand `code` of a 64-bit
 /// memory to a `usize` index, clamped to `isize::MAX`: no linear memory is that
 /// large, so the clamped index is always out of bounds (a trap), and small
-/// offsets added to it by a helper cannot wrap around into a valid index. A
-/// 32-bit operand keeps its historic `as usize` cast at each call site.
+/// offsets added to it by a helper cannot wrap around into a valid index.
 pub(super) fn index_expr64(code: &str) -> String {
     format!("(({code}) as u64).min(isize::MAX as u64) as usize")
 }
@@ -474,7 +482,7 @@ pub(super) fn checked_place(call: &str, trap_fn: &str) -> String {
 /// Under `typed_traps`, make a `copy_within` in a bulk helper template an explicit
 /// range check calling `trap_fn` first (the slice method's own panic carries no
 /// typed payload); other lines pass through. Handles both operand shapes the
-/// templates use (`s..s + len as usize` and `s..s + n`).
+/// templates use (`s..s + n`).
 fn typed_copy_within(lines: Vec<String>, trap_fn: &str) -> Vec<String> {
     let mut out = Vec::with_capacity(lines.len() + 3);
     for line in lines {

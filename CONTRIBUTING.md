@@ -64,6 +64,11 @@ Run a subset of the integration tests by module name:
 cargo test --release --test it <name>
 ```
 
+`tests/it/host32.rs` runs generated code on a 32-bit host. It runs natively on x86_64
+Linux with the `i686-unknown-linux-gnu` target and `gcc-multilib` (as CI does); elsewhere
+`WASM2RS_HOST32_MIRI=1 cargo test --test it host32` interprets the programs with nightly
+Miri (`rustup component add --toolchain nightly miri`). Otherwise it is skipped.
+
 ## Coding guidelines
 
 - **Zero warnings.** `[lints]` in `Cargo.toml` denies warnings and a set of

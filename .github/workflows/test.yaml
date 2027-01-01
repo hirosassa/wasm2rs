@@ -296,6 +296,33 @@ jobs:
         env:
           WASM2RS_REQUIRE_E2E: emsdk
 
+  # `usize` is 32 bits only on a 32-bit host, so the overflow of a range computed
+  # before its bounds check shows only there (#609). The generated programs run
+  # natively for i686, which needs the 32-bit libraries to link.
+  host32:
+    name: Bounds checks on a 32-bit host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add i686-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: host32
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install the 32-bit libraries
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+
+      - name: Run the 32-bit host tests
+        run: cargo test --release --test it host32 -- --nocapture
+        env:
+          WASM2RS_REQUIRE_HOST32: 1
+
   # fuzz/ is a detached workspace (nightly + libFuzzer to *run*), so the main jobs never
   # build it. Only the stable-buildable parts run here: that the targets still compile and
   # that the fixed-input boundary tests pass. Fuzzing itself stays manual

@@ -83,17 +83,17 @@ impl Instance {
     pub fn memory(&mut self) -> &mut Vec<u8> { &mut self.memory }
 
     fn r8u(&self, addr: i32, offset: u32) -> i32 {
-        let a = usize::try_from(addr as u32 as u64 + offset as u64).unwrap_or(usize::MAX);
+        let a = (addr as u32 as u64 + offset as u64).min(isize::MAX as u64) as usize;
         (*self.mem().get(a).unwrap_or_else(|| trap_memory_oob())) as i32
     }
 
     fn r64(&self, addr: i32, offset: u32) -> i64 {
-        let a = usize::try_from(addr as u32 as u64 + offset as u64).unwrap_or(usize::MAX);
+        let a = (addr as u32 as u64 + offset as u64).min(isize::MAX as u64) as usize;
         i64::from_le_bytes((*self.mem().get(a..a + 8).unwrap_or_else(|| trap_memory_oob())).try_into().unwrap())
     }
 
     fn w8(&mut self, addr: i32, offset: u32, value: i32) {
-        let a = usize::try_from(addr as u32 as u64 + offset as u64).unwrap_or(usize::MAX);
+        let a = (addr as u32 as u64 + offset as u64).min(isize::MAX as u64) as usize;
         (*self.mem_mut().get_mut(a).unwrap_or_else(|| trap_memory_oob())) = value as u8;
     }
 
@@ -115,14 +115,16 @@ impl Instance {
     }
 
     fn memory_fill(&mut self, dest: u32, val: i32, len: u32) {
-        let d = dest as usize;
-        (*self.mem_mut().get_mut(d..d + len as usize).unwrap_or_else(|| trap_memory_oob())).fill(val as u8);
+        let d = (dest as u64).min(isize::MAX as u64) as usize;
+        let n = (len as u64).min(isize::MAX as u64) as usize;
+        (*self.mem_mut().get_mut(d..d + n).unwrap_or_else(|| trap_memory_oob())).fill(val as u8);
     }
 
     fn memory_copy(&mut self, dest: u32, src: u32, len: u32) {
-        let s = src as usize;
-        let d = dest as usize;
-        let r = s..s + len as usize;
+        let s = (src as u64).min(isize::MAX as u64) as usize;
+        let d = (dest as u64).min(isize::MAX as u64) as usize;
+        let n = (len as u64).min(isize::MAX as u64) as usize;
+        let r = s..s + n;
         if r.end > self.mem_mut().len() || d.checked_add(r.end - r.start).map_or(true, |e| e > self.mem_mut().len()) {
             trap_memory_oob();
         }
@@ -137,7 +139,7 @@ impl Instance {
     pub fn func1(&mut self, l0: i32, l1: i32, l2: i32) {
         self.memory_fill((l0) as u32, 0i32, (l2) as u32);
         self.memory_copy((l0) as u32, (l1) as u32, (l2) as u32);
-        { let seg = self.data1; let n = (5i32) as u32 as usize; let s = (0i32) as u32 as usize; let d = (l0) as u32 as usize; (*self.mem_mut().get_mut(d..d + n).unwrap_or_else(|| trap_memory_oob())).copy_from_slice(&(*seg.get(s..s + n).unwrap_or_else(|| trap_memory_oob()))); }
+        { let seg = self.data1; let n = ((5i32) as u32 as u64).min(isize::MAX as u64) as usize; let s = ((0i32) as u32 as u64).min(isize::MAX as u64) as usize; let d = ((l0) as u32 as u64).min(isize::MAX as u64) as usize; (*self.mem_mut().get_mut(d..d + n).unwrap_or_else(|| trap_memory_oob())).copy_from_slice(&(*seg.get(s..s + n).unwrap_or_else(|| trap_memory_oob()))); }
         self.data1 = &[];
     }
 
