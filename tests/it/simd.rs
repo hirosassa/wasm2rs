@@ -1629,6 +1629,12 @@ fn a_dropped_simd_result_emits_no_helper() {
             (drop (i8x16.shl (local.get $v) (local.get 0)))
             (drop (i32x4.bitmask (local.get $v)))
             (drop (i16x8.add (local.get $v) (local.get $v)))
+            (drop (i8x16.splat (local.get 0)))
+            (drop (i32x4.splat (local.get 0)))
+            (drop (i64x2.splat (i64.const 1)))
+            (drop (f32x4.splat (f32.const 1)))
+            (drop (f64x2.splat (f64.const 1)))
+            (drop (i16x8.splat (local.get 0)))
             (local.get 0))
           (func (param i32) (result i32)
             (i16x8.extract_lane_s 0

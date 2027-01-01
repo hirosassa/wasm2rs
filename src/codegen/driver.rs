@@ -941,13 +941,25 @@ impl ModuleDeps {
     /// the running totals.
     fn merge(&mut self, src: &str, meta: GenMeta) {
         self.helpers.extend(meta.helpers);
-        self.rt.extend(meta.rt);
-        // A SIMD helper is recorded when its operator is read, but a dropped result emits no
-        // call, and an uncalled helper is a `dead_code` warning.
-        self.simd.extend(meta.simd.into_iter().filter(|name| {
+        // A SIMD helper (the splats are `Rt` ones) is recorded when its operator is read, but
+        // a dropped result emits no call, and an uncalled helper is a `dead_code` warning.
+        let called = |name: &str| {
             let call = format!("{name}(");
             src.contains(&call) || meta.free_fns.contains(&call)
+        };
+        self.rt.extend(meta.rt.into_iter().filter(|&rt| {
+            !matches!(
+                rt,
+                Rt::SplatI8x16
+                    | Rt::SplatI16x8
+                    | Rt::SplatI32x4
+                    | Rt::SplatI64x2
+                    | Rt::SplatF32x4
+                    | Rt::SplatF64x2
+            ) || called(rt_name(rt))
         }));
+        self.simd
+            .extend(meta.simd.into_iter().filter(|name| called(name)));
         self.dispatch_sigs.extend(meta.dispatch_sigs);
         self.uses_eh |= meta.uses_eh;
         self.state_structs.extend(meta.state_structs);
