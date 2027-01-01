@@ -42,10 +42,13 @@ fn wasi_names_dir(path: &str) -> bool {
     path.ends_with('/') || path.ends_with("/.")
 }
 
-/// Whether the final name of a guest path is a `.` (`x/.`, also `x/./`), which containment
-/// drops too: Linux creates, removes, renames and replaces nothing through such a name.
+/// Whether the final name of a guest path is a `.` (`.`, `x/.`, also `x/./`), which
+/// containment drops too: Linux creates, removes, renames and replaces nothing through such a
+/// name. A bare `.` counts as well, so that the answer does not depend on the host (macOS
+/// says EINVAL, not EBUSY, to renaming it).
 fn wasi_ends_in_dot(path: &str) -> bool {
-    path.trim_end_matches('/').ends_with("/.")
+    let path = path.trim_end_matches('/');
+    path == "." || path.ends_with("/.")
 }
 
 /// `rel` (already lexically contained: normal components only) below the preopen, as the

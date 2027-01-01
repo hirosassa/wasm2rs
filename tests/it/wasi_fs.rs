@@ -2700,7 +2700,7 @@ fn path_link_trailing_slash_names_a_directory() {
     }
 }
 
-const PATH_ARG_NAMES: [&str; 20] = [
+const PATH_ARG_NAMES: [&str; 22] = [
     "f.txt",
     "f.txt/",
     "g.txt/",
@@ -2721,6 +2721,8 @@ const PATH_ARG_NAMES: [&str; 20] = [
     "./.",
     "y/.",
     "sub2/.",
+    ".",
+    "./",
 ];
 
 /// The path functions as exports over `(path, len)` pairs, every name of `PATH_ARG_NAMES` in
@@ -2857,6 +2859,8 @@ fn path_functions_refuse_a_final_dot() {
         ("sub/.", 20, 28),
         ("sub/.//", 20, 28),
         ("dirlink/.", 20, 28),
+        (".", 20, 28),
+        ("./", 20, 28),
         ("./.", 20, 28),
         ("f.txt/.", 54, 54),
         ("g/.", 44, 44),
@@ -2872,6 +2876,10 @@ fn path_functions_refuse_a_final_dot() {
     assert_eq!(rename(&mut i, "f.txt/.", "x"), 54);
     assert_eq!(rename(&mut i, "g/.", "x"), 44);
     assert_eq!(rename(&mut i, "f.txt", "y/."), 44);
+    for name in [".", "./"] {
+        assert_eq!(rename(&mut i, name, "x"), 10, "rename {name}");
+        assert_eq!(rename(&mut i, "f.txt", name), 10, "rename onto {name}");
+    }
     assert_eq!(rename(&mut i, "outlink/.", "x"), 76);
     assert_eq!(rename(&mut i, "f.txt", "outlink/."), 76);
 
