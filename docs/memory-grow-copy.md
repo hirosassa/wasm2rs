@@ -7,8 +7,9 @@ and would an amortized `try_reserve` (falling back to the exact one) be faster?
 ## Answer
 
 **Not worth changing.** On macOS and on Linux (glibc) large reallocations move pages
-without copying them in proportion to the size, so the time is the same within a few
-percent. The amortized version doubles the reserved address space. No code change.
+without copying them in proportion to the size, so the gain is small: a few milliseconds
+in the short runs, and about 20% in the worst Linux runs. The amortized version can
+double the reserved address space. No code change.
 
 ## Method
 
