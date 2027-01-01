@@ -17,7 +17,9 @@ pub(crate) struct ContInfo {
     /// be without any body: a module may resume or bind a null reference only.
     pub(crate) runtime: bool,
     /// Function indices reachable as continuation bodies (the target of a
-    /// `ref.func` fed into `cont.new`), sorted and deduplicated. These are
+    /// `ref.func` fed into `cont.new` and, with [`dynamic_types`](Self::dynamic_types),
+    /// every suspending function a funcref of those types can name), sorted and
+    /// deduplicated. These are
     /// emitted as resumable `cont_step_func{N}` state machines rather than
     /// ordinary `func{N}`s, and drive the `ContObj`/`ContFrame` runtime types.
     /// These are the resumable *entry points* (handles created by `cont.new`).
@@ -35,6 +37,10 @@ pub(crate) struct ContInfo {
     /// `ContFrame` field so the local survives suspends. Parameters come first,
     /// then the declared locals.
     pub(crate) step_locals: HashMap<u32, Vec<ValType>>,
+    /// The function types of the module's `cont.new`s, when at least one takes a
+    /// funcref that is not the `ref.func` right before it; empty otherwise. Each
+    /// gets a `cont_new_t{ti}` method and a `ContObj::F{ti}` variant.
+    pub(crate) dynamic_types: Vec<u32>,
 }
 
 /// The per-tag payload/result types for one module, grouped so `ctx.tags.params`
@@ -325,6 +331,8 @@ impl ModuleCtx<'_> {
     /// (named by an element segment, `ref.func`, global/table initialiser or export)
     /// whose declared type is that type or a declared subtype of it. This is also the
     /// set of funcrefs a `ref.test`/`ref.cast` against that function type accepts.
+    /// With [`ContInfo::dynamic_types`] it includes step functions, which have no
+    /// `func{N}`: an emitter of calls must skip them.
     pub(crate) fn dispatch_targets(&self, type_index: u32) -> &[usize] {
         self.func_targets
             .get(type_index as usize)
@@ -618,11 +626,104 @@ pub(crate) fn build_ctx<'a>(
     })?;
     // A constant expression may convert between `extern` and `any` too.
     let uses_extern_box = scan.uses_extern_box || parts.consts_bridge_extern();
+    let n_imports = imports.len();
+    // A function is a possible `call_indirect` target only if some funcref value
+    // can name it: an element segment, a `ref.func`, a global/table initialiser or
+    // an export (the host can hand an exported function's funcref back).
+    //
+    // A host can also mint a funcref naming any local function (it knows the
+    // indices): through a host-owned table, an imported global, an imported
+    // function's funcref result or any defined function's funcref parameter (every
+    // defined function is a public method, exported or not). A
+    // module with such a source keeps every function a possible target.
+    let is_ref = |ty: &ValType| matches!(ty, ValType::Ref(_));
+    let host_funcrefs = table.is_some_and(|t| t.imported)
+        || imported_globals.iter().any(|g| is_ref(&g.ty))
+        || imports
+            .iter()
+            .chain(tail_imports)
+            .any(|im| im.results.iter().any(is_ref))
+        || funcs
+            .iter()
+            .zip(parts.live)
+            .any(|(f, &live)| live && f.params.iter().any(is_ref));
+    // Per function, whether element segments, initialisers or `ref_funcs` name it.
+    let named_by = |ref_funcs: &[u32]| {
+        let mut named = vec![host_funcrefs; n_imports + funcs.len() + tail_imports.len()];
+        let names = elements
+            .iter()
+            .flat_map(|e| e.funcs.iter())
+            .chain(parts.global_funcs)
+            .chain(ref_funcs);
+        for &f in names {
+            if let Some(slot) = named.get_mut(f as usize) {
+                *slot = true;
+            }
+        }
+        named
+    };
+    let mut referenced = named_by(&scan.ref_funcs);
+    // The call-depth guard placement needs the funcrefs a *running guest* can reach,
+    // which excludes a function merely exported: the host can only hand a funcref
+    // back through the sources `host_funcrefs` already covers.
+    let guest_referenced = parts
+        .opts
+        .call_depth_limit
+        .is_some()
+        .then(|| referenced.clone());
+    for e in parts.exports {
+        if let Some(slot) = referenced.get_mut(e.func_index as usize) {
+            *slot = true;
+        }
+    }
+    let func_decl_types: Vec<Option<u32>> = imports
+        .iter()
+        .map(|im| Some(im.type_index))
+        .chain(
+            funcs
+                .iter()
+                .zip(parts.live)
+                .map(|(f, live)| live.then_some(f.type_index)),
+        )
+        .chain(tail_imports.iter().map(|im| Some(im.type_index)))
+        .collect();
+    let targets_of = |referenced: &[bool]| {
+        index_func_targets(
+            type_kinds,
+            type_rel,
+            func_decl_types.iter().copied(),
+            referenced,
+        )
+    };
+    // A `cont.new` whose operand is not the `ref.func` right before it can receive
+    // any function of its type that a funcref value can name. Then every `cont.new`
+    // of the module dispatches on that funcref (`cont_new_t{ti}`): a function that
+    // can suspend is a step function, any other runs as an ordinary call.
+    let dynamic = scan.dynamic_cont;
+    let dynamic_types = if dynamic {
+        cont_func_types(type_kinds, &scan.cont_types)
+    } else {
+        Vec::new()
+    };
+    let dynamic_targets = dynamic.then(|| targets_of(&referenced));
     // Continuations carry per-instance state (the `conts` handle table), so any
     // module that creates one is stateful even without other mutable state.
-    let cont_bodies = scan.cont_bodies;
-    let n_imports = imports.len();
     let can_suspend = can_suspend_functions(n_imports, &scan.suspends, &scan.calls)?;
+    let cont_bodies = match &dynamic_targets {
+        Some(targets) => {
+            let mut bodies: Vec<u32> = dynamic_types
+                .iter()
+                .filter_map(|&ty| targets.get(ty as usize))
+                .flatten()
+                .filter_map(|&f| u32::try_from(f).ok())
+                .filter(|f| can_suspend.contains(f))
+                .collect();
+            bodies.sort_unstable();
+            bodies.dedup();
+            bodies
+        }
+        None => scan.cont_bodies,
+    };
     let (step_set, checkpoint_callee) =
         step_functions(n_imports, &cont_bodies, &can_suspend, &scan.calls)?;
     // A function that can suspend but is not a step function would be emitted as
@@ -644,13 +745,21 @@ pub(crate) fn build_ctx<'a>(
         funcs,
         elements,
         &step_set,
+        if dynamic { &cont_bodies } else { &[] },
         n_imports,
+        parts.global_funcs,
         parts
-            .global_funcs
+            .exports
             .iter()
-            .copied()
-            .chain(parts.exports.iter().map(|e| e.func_index)),
+            .map(|e| e.func_index)
+            .chain(parts.start),
     )?;
+    if dynamic {
+        // A funcref that only `cont.new` consumes never reaches an indirect call.
+        // Exports add nothing: an exported step function is rejected above.
+        let circulating = targets_of(&named_by(&scan.escaping_ref_funcs));
+        reject_indirectly_called_continuations(&scan.indirect_types, &circulating, &step_set)?;
+    }
     let step_locals = step_function_locals(funcs, n_imports, &step_set)?;
     // The budget lives on the `Instance`, so a module that has no other state needs one.
     let stateful = has_memory
@@ -686,76 +795,20 @@ pub(crate) fn build_ctx<'a>(
                     .map(|im| Some((im.params.as_slice(), im.results.as_slice()))),
             ),
     );
-    // A function is a possible `call_indirect` target only if some funcref value
-    // can name it: an element segment, a `ref.func`, a global/table initialiser or
-    // an export (the host can hand an exported function's funcref back).
-    //
-    // A host can also mint a funcref naming any local function (it knows the
-    // indices): through a host-owned table, an imported global, an imported
-    // function's funcref result or any defined function's funcref parameter (every
-    // defined function is a public method, exported or not). A
-    // module with such a source keeps every function a possible target.
-    let is_ref = |ty: &ValType| matches!(ty, ValType::Ref(_));
-    let host_funcrefs = table.is_some_and(|t| t.imported)
-        || imported_globals.iter().any(|g| is_ref(&g.ty))
-        || imports
-            .iter()
-            .chain(tail_imports)
-            .any(|im| im.results.iter().any(is_ref))
-        || funcs
-            .iter()
-            .zip(parts.live)
-            .any(|(f, &live)| live && f.params.iter().any(is_ref));
-    let mut referenced = vec![host_funcrefs; n_imports + funcs.len() + tail_imports.len()];
-    let named = elements
-        .iter()
-        .flat_map(|e| e.funcs.iter())
-        .chain(parts.global_funcs)
-        .chain(&scan.ref_funcs);
-    for &f in named {
-        if let Some(slot) = referenced.get_mut(f as usize) {
-            *slot = true;
+    let func_targets = dynamic_targets.unwrap_or_else(|| {
+        // A step function is emitted as `cont_step_func{N}`, never `func{N}`, and
+        // `reject_dual_use_continuations` already forbids it as a plain funcref
+        // (its only `ref.func` feeds `cont.new`; globals and exports are rejected
+        // too), so no dispatch can legitimately reach it; listing it would name a
+        // method that does not exist. A dynamic module keeps it, for `ref.test` and
+        // `ref.cast`, and its dispatch methods skip it.
+        for &f in &step_set {
+            if let Some(slot) = referenced.get_mut(f as usize) {
+                *slot = false;
+            }
         }
-    }
-    // The call-depth guard placement needs the funcrefs a *running guest* can reach,
-    // which excludes a function merely exported: the host can only hand a funcref
-    // back through the sources `host_funcrefs` already covers.
-    let guest_referenced = parts
-        .opts
-        .call_depth_limit
-        .is_some()
-        .then(|| referenced.clone());
-    for e in parts.exports {
-        if let Some(slot) = referenced.get_mut(e.func_index as usize) {
-            *slot = true;
-        }
-    }
-    // A step function is emitted as `cont_step_func{N}`, never `func{N}`, and
-    // `reject_dual_use_continuations` already forbids it as a plain funcref
-    // (its only `ref.func` feeds `cont.new`; globals and exports are rejected too), so no dispatch can legitimately
-    // reach it; listing it would name a method that does not exist.
-    for &f in &step_set {
-        if let Some(slot) = referenced.get_mut(f as usize) {
-            *slot = false;
-        }
-    }
-    let func_decl_types: Vec<Option<u32>> = imports
-        .iter()
-        .map(|im| Some(im.type_index))
-        .chain(
-            funcs
-                .iter()
-                .zip(parts.live)
-                .map(|(f, live)| live.then_some(f.type_index)),
-        )
-        .chain(tail_imports.iter().map(|im| Some(im.type_index)))
-        .collect();
-    let func_targets = index_func_targets(
-        type_kinds,
-        type_rel,
-        func_decl_types.iter().copied(),
-        &referenced,
-    );
+        targets_of(&referenced)
+    });
     let guest_targets = guest_referenced.map(|mut guest_referenced| {
         for &f in &step_set {
             if let Some(slot) = guest_referenced.get_mut(f as usize) {
@@ -819,6 +872,7 @@ pub(crate) fn build_ctx<'a>(
         cont: ContInfo {
             runtime: scan.uses_conts,
             bodies: cont_bodies,
+            dynamic_types,
             step_set,
             checkpoint_callee,
             step_locals,
@@ -968,11 +1022,7 @@ fn generate_module_pieces_with(
         Ok(())
     })?;
     let _finish = crate::timing::scope("finish (helpers, head, tail)");
-    // Every rendered dispatch method (`call_ref_t{ti}`) carries the type-mismatch
-    // trap, so its cold helper must exist whenever any dispatch method is emitted.
-    if !deps.dispatch_sigs.is_empty() {
-        deps.rt.insert(Rt::TrapIndirectTypeMismatch);
-    }
+    add_dispatch_deps(&mut deps, &ctx);
     add_call_depth_dispatch_rt(&mut deps, &ctx);
     add_shared_memory_traps(&mut deps, &ctx);
     add_wasi_traps(&mut deps, &ctx);
@@ -1076,6 +1126,17 @@ fn add_epoch_wasi_traps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
                 .any(|im| im.wasi == Some(WasiFn::PollOneoff)))
     {
         deps.rt.insert(Rt::TrapEpochDeadline);
+    }
+}
+
+/// The dispatch methods no function body asks for, and what every dispatch method needs.
+fn add_dispatch_deps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
+    // A `ContObj::F{ti}` is stepped through `call_ref_t{ti}`.
+    deps.dispatch_sigs.extend(&ctx.cont.dynamic_types);
+    // Every rendered dispatch method (`call_ref_t{ti}`) carries the type-mismatch
+    // trap, so its cold helper must exist whenever any dispatch method is emitted.
+    if !deps.dispatch_sigs.is_empty() {
+        deps.rt.insert(Rt::TrapIndirectTypeMismatch);
     }
 }
 
@@ -1298,11 +1359,7 @@ pub(crate) fn generate_module_split(
     }
     let n_chunks = chunk_index;
     let _finish = crate::timing::scope("finish (helpers, head, tail)");
-    // Every rendered dispatch method (`call_ref_t{ti}`) carries the type-mismatch
-    // trap, so its cold helper must exist whenever any dispatch method is emitted.
-    if !deps.dispatch_sigs.is_empty() {
-        deps.rt.insert(Rt::TrapIndirectTypeMismatch);
-    }
+    add_dispatch_deps(&mut deps, &ctx);
     add_call_depth_dispatch_rt(&mut deps, &ctx);
     add_shared_memory_traps(&mut deps, &ctx);
     add_wasi_traps(&mut deps, &ctx);

@@ -69,6 +69,7 @@ mod component_real_moonbit;
 mod component_wit_edges;
 mod condition_simplify;
 mod cont;
+mod cont_dynamic;
 mod control_flow;
 mod convert;
 mod data;

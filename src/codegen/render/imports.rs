@@ -4,7 +4,7 @@ use crate::TranspileError;
 use crate::codegen::helpers::table_accessor;
 use crate::codegen::{
     ImportInfo, ImportedGlobalInfo, MemInfo, ModuleCtx, ModuleParts, WasiFn, host_memory_methods,
-    index_u32, rust_type, rust_types, table_elem_rust,
+    index_u32, is_step_function, rust_type, rust_types, table_elem_rust,
 };
 use std::collections::{HashMap, HashSet};
 use wasmparser::ValType;
@@ -173,7 +173,11 @@ fn dispatch_method_lines(
     } else {
         targets
     };
-    for &fidx in targets {
+    // A step function has no `func{N}` to call: only `cont_new_t{ti}` reaches it.
+    let callable = targets
+        .iter()
+        .filter(|&&f| !is_step_function(&ctx.cont.step_set, f));
+    for &fidx in callable {
         let expr = if tc && ctx.has_tc_variant(fidx) {
             format!("self.{}_tc({arg_list}{sep}__tc)", ctx.func_ident(fidx))
         } else {

@@ -267,7 +267,7 @@ pub(super) fn render_module_head(
     // The continuation allocator (`cont.new`) and stepper (`resume`).
     if ctx.cont.runtime {
         inner.push(String::new());
-        inner.extend(continuation_method_lines(ctx));
+        inner.extend(continuation_method_lines(ctx)?);
     }
 
     for line in indent(&inner) {
