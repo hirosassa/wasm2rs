@@ -307,28 +307,42 @@ impl<'a> super::FuncGen<'a> {
     /// declared segment is dropped at instantiation, so `*.init` reads it as empty
     /// and `*.drop` has nothing left to drop. An index outside the segment section
     /// is an error, not an empty segment.
-    fn is_passive(&self, passive: &[bool], index: u32, kind: &str) -> Result<bool, TranspileError> {
+    pub(super) fn is_passive(
+        &self,
+        passive: &[bool],
+        index: u32,
+        kind: &str,
+    ) -> Result<bool, TranspileError> {
         passive.get(index as usize).copied().ok_or_else(|| {
             TranspileError::unsupported(format!("{kind} segment {index} does not exist"))
         })
     }
 
-    /// Require that segment `index` (named by `kind`, e.g. "data") is passive;
-    /// the init/drop instructions only reference passive segments here (active
-    /// ones are auto-copied then implicitly dropped at instantiation).
-    pub(super) fn require_passive(
-        &self,
-        passive: &[bool],
-        index: u32,
-        kind: &str,
-    ) -> Result<(), TranspileError> {
-        if passive.get(index as usize).copied().unwrap_or(false) {
-            Ok(())
+    /// Data segment `index` as a `&[u8]` expression. An active segment is
+    /// dropped at instantiation, so it reads as an empty slice.
+    pub(super) fn data_segment_expr(&self, index: u32) -> Result<String, TranspileError> {
+        Ok(if self.is_passive(&self.ctx.data_passive, index, "data")? {
+            format!("self.data{index}")
         } else {
-            Err(TranspileError::unsupported(format!(
-                "{kind} segment {index} is not passive (init/drop needs a passive segment)"
-            )))
-        }
+            "{ let empty: &[u8] = &[]; empty }".to_string()
+        })
+    }
+
+    /// Element segment `index` as a slice expression: `&[GcRef]` when `managed`,
+    /// else `&[u32]`. An active or declared segment is dropped at instantiation,
+    /// so it reads as an empty slice.
+    pub(super) fn elem_segment_expr(
+        &self,
+        index: u32,
+        managed: bool,
+    ) -> Result<String, TranspileError> {
+        let passive = self.is_passive(&self.ctx.elem_passive, index, "elem")?;
+        Ok(match (passive, managed) {
+            (true, true) => format!("&self.elem{index}"),
+            (true, false) => format!("self.elem{index}"),
+            (false, true) => "{ let empty: &[GcRef] = &[]; empty }".to_string(),
+            (false, false) => "{ let empty: &[u32] = &[]; empty }".to_string(),
+        })
     }
 
     /// Emit a bulk copy of `n` elements from a retained passive segment
@@ -386,12 +400,7 @@ impl<'a> super::FuncGen<'a> {
         // Unchecked memory access is opt-in and not wired through the shared
         // memory's lock, so it applies only to a non-shared memory.
         let unchecked = self.ctx.unsafe_memory && !self.ctx.memory.shared;
-        // An active segment is already dropped, so it reads as an empty slice.
-        let seg = if self.is_passive(&self.ctx.data_passive, data_index, "data")? {
-            format!("self.data{data_index}")
-        } else {
-            "{ let empty: &[u8] = &[]; empty }".to_string()
-        };
+        let seg = self.data_segment_expr(data_index)?;
         let check = if unchecked {
             BulkCheck::Unchecked
         } else if self.ctx.typed_traps && self.ctx.memory.shared {
@@ -424,16 +433,11 @@ impl<'a> super::FuncGen<'a> {
         let table = self.require_table_index(table)?;
         let (dest, src, len) = self.pop_bulk_operands()?;
         let (_, get_mut) = table_accessor(table);
-        let passive = self.is_passive(&self.ctx.elem_passive, elem_index, "elem")?;
+        let seg = self.elem_segment_expr(elem_index, self.is_gc_table(table))?;
         let indices = bulk_init_indices(&dest, &src, &len, self.is_table64(table));
         if self.is_gc_table(table) {
             // The segment's `Vec` and the table both borrow `self`, so the items are
             // cloned out first.
-            let seg = if passive {
-                format!("&self.elem{elem_index}")
-            } else {
-                "{ let empty: &[GcRef] = &[]; empty }".to_string()
-            };
             let seg_range = self.table_place("seg", "s..s + n", false);
             let dst_range = self.table_place(&format!("self.{get_mut}()"), "d..d + n", true);
             let (n, s, d) = indices;
@@ -444,12 +448,6 @@ impl<'a> super::FuncGen<'a> {
             ));
             return Ok(());
         }
-        // An active or declared segment is already dropped: an empty slice.
-        let seg = if passive {
-            format!("self.elem{elem_index}")
-        } else {
-            "{ let empty: &[u32] = &[]; empty }".to_string()
-        };
         // Table storage is out of scope for unchecked memory access.
         let check = self
             .typed_table_trap()

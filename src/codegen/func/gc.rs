@@ -300,15 +300,15 @@ impl super::FuncGen<'_> {
     }
 
     /// `array.new_data $t $d`: operand stack `[offset, size]` (`size` on top).
-    /// Read `size` little-endian numeric elements from passive data segment `$d`,
+    /// Read `size` little-endian numeric elements from data segment `$d`,
     /// starting at byte `offset`, into a fresh array. An out-of-range read of the
-    /// (retained, so drop-aware) segment traps.
+    /// (drop-aware) segment traps.
     pub(super) fn array_new_data(
         &mut self,
         type_index: u32,
         data_index: u32,
     ) -> Result<(), TranspileError> {
-        self.require_passive(&self.ctx.data_passive, data_index, "data")?;
+        let segment = self.data_segment_expr(data_index)?;
         let shape = self.array_element_shape(type_index)?;
         let (esize, slot) = shape.read_le_bytes("__seg", "__base")?;
         self.freeze_survivors(2)?;
@@ -316,7 +316,7 @@ impl super::FuncGen<'_> {
         let offset = self.pop()?;
         let seg = self.typed_trap(Rt::TrapMemoryOob);
         let code = format!(
-            "{{ let __seg = self.data{data_index}; \
+            "{{ let __seg = {segment}; \
              let __off = ({}) as u32 as usize; let __n = ({}) as u32 as usize; \
              let __bytes = __n.checked_mul({esize}).unwrap_or(usize::MAX); \
              {} \
@@ -332,7 +332,7 @@ impl super::FuncGen<'_> {
     }
 
     /// `array.init_data $t $d`: operand stack `[arrayref, dest, src, size]`
-    /// (`size` on top). Copy `size` elements from passive data segment `$d` (from
+    /// (`size` on top). Copy `size` elements from data segment `$d` (from
     /// byte `src`) into the array starting at element `dest`. Out-of-range
     /// indexing on either side traps.
     pub(super) fn array_init_data(
@@ -340,7 +340,7 @@ impl super::FuncGen<'_> {
         type_index: u32,
         data_index: u32,
     ) -> Result<(), TranspileError> {
-        self.require_passive(&self.ctx.data_passive, data_index, "data")?;
+        let segment = self.data_segment_expr(data_index)?;
         let shape = self.array_element_shape(type_index)?;
         let (esize, slot) = shape.read_le_bytes("__seg", "__base")?;
         self.freeze_survivors(4)?;
@@ -353,7 +353,7 @@ impl super::FuncGen<'_> {
         let seg = self.typed_trap(Rt::TrapMemoryOob);
         self.line(format!(
             "{{ {bind_r} \
-             let __seg = self.data{data_index}; \
+             let __seg = {segment}; \
              let __d = ({}) as u32 as usize; let __s = ({}) as u32 as usize; \
              let __n = ({}) as u32 as usize; \
              {obj} let mut __b = __o.borrow_mut(); \
@@ -370,14 +370,13 @@ impl super::FuncGen<'_> {
     }
 
     /// `array.new_elem $t $e`: operand stack `[offset, size]` (`size` on top).
-    /// Read `size` references from passive element segment `$e`, starting at
+    /// Read `size` references from element segment `$e`, starting at
     /// index `offset`, into a fresh array. An out-of-range read traps.
     pub(super) fn array_new_elem(
         &mut self,
         type_index: u32,
         elem_index: u32,
     ) -> Result<(), TranspileError> {
-        self.require_passive(&self.ctx.elem_passive, elem_index, "elem")?;
         let (seg_expr, slot) = self.segment_slot(type_index, elem_index, "array.new_elem")?;
         self.freeze_survivors(2)?;
         let size = self.pop()?;
@@ -399,7 +398,7 @@ impl super::FuncGen<'_> {
     }
 
     /// `array.init_elem $t $e`: operand stack `[arrayref, dest, src, size]`
-    /// (`size` on top). Copy `size` references from passive element segment `$e`
+    /// (`size` on top). Copy `size` references from element segment `$e`
     /// (from index `src`) into the array starting at element `dest`. Out-of-range
     /// indexing traps.
     pub(super) fn array_init_elem(
@@ -407,7 +406,6 @@ impl super::FuncGen<'_> {
         type_index: u32,
         elem_index: u32,
     ) -> Result<(), TranspileError> {
-        self.require_passive(&self.ctx.elem_passive, elem_index, "elem")?;
         let (seg_expr, slot) = self.segment_slot(type_index, elem_index, "array.init_elem")?;
         self.freeze_survivors(4)?;
         let size = self.pop()?;
@@ -442,18 +440,26 @@ impl super::FuncGen<'_> {
         elem_index: u32,
         op: &str,
     ) -> Result<(String, String), TranspileError> {
-        let managed = self.is_managed_segment(elem_index);
         let shape = self.array_element_shape(type_index)?;
-        let seg = match shape {
-            SlotShape::Func(_) if !managed => format!("self.elem{elem_index}"),
-            SlotShape::Val(ValType::Ref(_)) if managed => format!("&self.elem{elem_index}"),
-            _ => {
-                return Err(TranspileError::unsupported(format!(
-                    "{op}: the segment does not fit the array element type"
-                )));
-            }
+        // A dropped segment is an empty slice of whatever the array holds; only a
+        // retained one has items whose representation must match.
+        let managed = if self.is_passive(&self.ctx.elem_passive, elem_index, "elem")? {
+            self.is_managed_segment(elem_index)
+        } else {
+            matches!(shape, SlotShape::Val(ValType::Ref(_)))
         };
-        Ok((seg, shape.wrap("__seg[__i]")?))
+        let fits = match shape {
+            SlotShape::Func(_) => !managed,
+            SlotShape::Val(ValType::Ref(_)) => managed,
+            _ => false,
+        };
+        if !fits {
+            return Err(TranspileError::unsupported(format!(
+                "{op}: the segment does not fit the array element type"
+            )));
+        }
+        let seg_expr = self.elem_segment_expr(elem_index, managed)?;
+        Ok((seg_expr, shape.wrap("__seg[__i]")?))
     }
 
     /// The `matches!(<ty_expr>, d0 | d1 | ...)` membership test deciding whether
