@@ -1,10 +1,11 @@
 //! Module-scope rendering for the typed-continuations subsystem: the resumable
 //! runtime types (`StepResult`, per-body `ContFrame{N}`, the `ContObj` union)
 //! and the `Instance` methods that drive them (`cont_new`/`cont_step`/
-//! `cont_bind`). These are emitted only for a module that creates a
-//! continuation; `render_module` splices them into the module body. The
-//! per-function `cont_step_func{N}` state machines that these types feed are
-//! lowered separately (in the `func` submodule).
+//! `cont_bind`). These are emitted only for a module that creates, binds,
+//! resumes or switches a continuation, even one with no continuation body (it
+//! only ever meets a null reference there); `render_module` splices them into
+//! the module body. The per-function `cont_step_func{N}` state machines that
+//! these types feed are lowered separately (in the `func` submodule).
 
 use super::func::{EPOCH_CHECK, FUEL_CHARGE};
 use super::runtime::rt_name;
