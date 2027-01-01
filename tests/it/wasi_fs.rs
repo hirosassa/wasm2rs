@@ -2700,7 +2700,7 @@ fn path_link_trailing_slash_names_a_directory() {
     }
 }
 
-const PATH_ARG_NAMES: [&str; 22] = [
+const PATH_ARG_NAMES: [&str; 27] = [
     "f.txt",
     "f.txt/",
     "g.txt/",
@@ -2723,6 +2723,11 @@ const PATH_ARG_NAMES: [&str; 22] = [
     "sub2/.",
     ".",
     "./",
+    "",
+    "locked/.",
+    "locked/./",
+    "dangling/.",
+    "filelink/.",
 ];
 
 /// The path functions as exports over `(path, len)` pairs, every name of `PATH_ARG_NAMES` in
@@ -2730,7 +2735,7 @@ const PATH_ARG_NAMES: [&str; 22] = [
 fn path_args_program(main: &str) -> (String, String) {
     let mut data = String::new();
     let mut arms = String::new();
-    let mut off = 200;
+    let mut off = 1000;
     for name in PATH_ARG_NAMES {
         data.push_str(&format!(r#"(data (i32.const {off}) "{name}")"#));
         arms.push_str(&format!("{name:?} => ({off}, {}), ", name.len()));
@@ -2781,7 +2786,9 @@ fn path_args_program(main: &str) -> (String, String) {
             (func (export "mkdir") (param $p i32) (param $n i32) (result i32)
               (call $mkdir (i32.const 3) (local.get $p) (local.get $n)))
             (func (export "rmdir") (param $p i32) (param $n i32) (result i32)
-              (call $rmdir (i32.const 3) (local.get $p) (local.get $n)))"#
+              (call $rmdir (i32.const 3) (local.get $p) (local.get $n)))
+            (func (export "symlink_empty_target") (param $p i32) (param $n i32) (result i32)
+              (call $symlink (i32.const 100) (i32.const 0) (i32.const 3) (local.get $p) (local.get $n)))"#
         ),
     );
     let extra = format!(
@@ -2894,6 +2901,120 @@ fn path_functions_refuse_a_final_dot() {
         seed_path_args(d);
         std::fs::create_dir(d.join("sub2")).expect("sub2");
         std::os::unix::fs::symlink("..", d.join("outlink")).expect("outlink");
+    });
+}
+
+// The errnos are Linux's on every host; on Linux the same calls are made natively as well, so
+// that what is expected of the shims is what the kernel answers.
+#[cfg(unix)]
+#[test]
+fn path_functions_answer_linux_errnos() {
+    let (wat, extra) = path_args_program(
+        r#"    let unlink = |i: &mut Instance, p| { let (p, n) = at(p); i.func10(p, n) };
+    let rename = |i: &mut Instance, a, b| { let (p, n) = at(a); let (q, m) = at(b); i.func11(p, n, q, m) };
+    let symlink = |i: &mut Instance, p| { let (p, n) = at(p); i.func12(p, n) };
+    let readlink = |i: &mut Instance, p| { let (p, n) = at(p); i.func13(p, n) };
+    let link = |i: &mut Instance, a, b| { let (p, n) = at(a); let (q, m) = at(b); i.func14(0, p, n, q, m) };
+    let mkdir = |i: &mut Instance, p| { let (p, n) = at(p); i.func18(p, n) };
+    let rmdir = |i: &mut Instance, p| { let (p, n) = at(p); i.func19(p, n) };
+
+    // An empty path names nothing.
+    let (p, n) = at("");
+    assert_eq!(i.func15(0, p, n), 44, "open");
+    assert_eq!(i.func16(0, p, n), 44, "stat");
+    assert_eq!(i.func17(0, p, n), 44, "set_times");
+    assert_eq!(mkdir(&mut i, ""), 44);
+    assert_eq!(rmdir(&mut i, ""), 44);
+    assert_eq!(unlink(&mut i, ""), 44);
+    assert_eq!(symlink(&mut i, ""), 44);
+    assert_eq!(readlink(&mut i, ""), 44);
+    assert_eq!(rename(&mut i, "", "x"), 44);
+    assert_eq!(rename(&mut i, "f.txt", ""), 44);
+    assert_eq!(link(&mut i, "", "x"), 44);
+    assert_eq!(link(&mut i, "f.txt", ""), 44);
+    let (p, n) = at("x");
+    assert_eq!(i.func20(p, n), 44, "symlink to an empty target");
+
+    // A final `.`: a directory is not unlinked (EISDIR) and its name is taken (EEXIST).
+    for (name, un, new) in [
+        ("sub/.", 31, 20),
+        ("sub/.//", 31, 20),
+        ("dirlink/.", 31, 20),
+        (".", 31, 20),
+        ("f.txt/.", 54, 54),
+        ("filelink/.", 54, 54),
+        ("g/.", 44, 44),
+        ("dangling/.", 44, 44),
+        ("outlink/.", 76, 76),
+    ] {
+        assert_eq!(unlink(&mut i, name), un, "unlink {name}");
+        assert_eq!(symlink(&mut i, name), new, "symlink {name}");
+        assert_eq!(link(&mut i, "f.txt", name), new, "link {name}");
+    }
+
+    // Looking `.` up needs search permission on the directory before it (EACCES). Root has it
+    // anyway, and then there is nothing to refuse.
+    let refused = std::fs::metadata("locked/.").is_err();
+    for name in ["locked/.", "locked/./"].into_iter().filter(|_| refused) {
+        assert_eq!(mkdir(&mut i, name), 2, "mkdir {name}");
+        assert_eq!(rmdir(&mut i, name), 2, "rmdir {name}");
+        assert_eq!(unlink(&mut i, name), 2, "unlink {name}");
+        assert_eq!(symlink(&mut i, name), 2, "symlink {name}");
+        assert_eq!(link(&mut i, "f.txt", name), 2, "link {name}");
+        assert_eq!(rename(&mut i, name, "x"), 2, "rename {name}");
+        assert_eq!(rename(&mut i, "f.txt", name), 2, "rename onto {name}");
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::fs;
+        let errno = |r: std::io::Result<()>| r.err().and_then(|e| e.raw_os_error());
+        let (enoent, eacces, eexist, enotdir, eisdir) = (Some(2), Some(13), Some(17), Some(20), Some(21));
+        assert_eq!(errno(fs::create_dir("")), enoent);
+        assert_eq!(errno(fs::remove_dir("")), enoent);
+        assert_eq!(errno(fs::remove_file("")), enoent);
+        assert_eq!(errno(fs::remove_file("sub/.")), eisdir);
+        assert_eq!(errno(fs::remove_file("dirlink/.")), eisdir);
+        assert_eq!(errno(fs::remove_file(".")), eisdir);
+        assert_eq!(errno(fs::remove_file("f.txt/.")), enotdir);
+        assert_eq!(errno(fs::hard_link("f.txt", "sub/.")), eexist);
+        assert_eq!(errno(fs::hard_link("f.txt", "dirlink/.")), eexist);
+        assert_eq!(errno(fs::hard_link("f.txt", "f.txt/.")), enotdir);
+        assert_eq!(errno(std::os::unix::fs::symlink("t", "g/.")), enoent);
+        assert_eq!(errno(std::os::unix::fs::symlink("", "x")), enoent);
+        if refused {
+            assert_eq!(errno(fs::create_dir("locked/.")), eacces);
+            assert_eq!(errno(fs::remove_dir("locked/.")), eacces);
+            assert_eq!(errno(fs::remove_file("locked/.")), eacces);
+            assert_eq!(errno(fs::rename("locked/.", "x")), eacces);
+        }
+    }
+
+    for name in ["f.txt", "sub", "dirlink", "filelink", "outlink", "dangling", "locked"] {
+        assert!(std::fs::symlink_metadata(name).is_ok(), "{name} is still there");
+    }
+    for name in ["g", "x"] {
+        assert!(std::fs::symlink_metadata(name).is_err(), "{name} was not created");
+    }"#,
+    );
+    // Restored on a failing run too: `cargo clean` cannot remove a mode-000 directory.
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let mut restore = None;
+    exec("path_linux_errnos", &wat, &extra, |d| {
+        use std::os::unix::fs::PermissionsExt;
+        seed_path_args(d);
+        std::os::unix::fs::symlink("..", d.join("outlink")).expect("outlink");
+        std::os::unix::fs::symlink("nothing", d.join("dangling")).expect("dangling");
+        std::fs::create_dir(d.join("locked")).expect("locked");
+        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o000))
+            .expect("chmod");
+        restore = Some(Restore(d.join("locked")));
     });
 }
 

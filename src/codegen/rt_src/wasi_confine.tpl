@@ -51,6 +51,16 @@ fn wasi_ends_in_dot(path: &str) -> bool {
     path == "." || path.ends_with("/.")
 }
 
+/// A path with a final `.` (which containment dropped) names the directory before it: it must
+/// be there and may be searched, as looking `.` up in it requires.
+#[cfg(unix)]
+fn wasi_dot_dir(at: &(std::fs::File, std::ffi::CString)) -> Result<(), i32> {
+    let search = Self::WASI_O_DIRECTORY | Self::WASI_O_SEARCH;
+    let dir = Self::wasi_openat(&at.0, &at.1, search, 0).map_err(|e| Self::wasi_errno(&e))?;
+    Self::wasi_openat(&dir, c".", search, 0).map_err(|e| Self::wasi_errno(&e))?;
+    Ok(())
+}
+
 /// `rel` (already lexically contained: normal components only) below the preopen, as the
 /// directory that holds its final name and that name. A symlink met on the way is read
 /// and its target spliced into the walk, so it may lead anywhere inside the preopen but
@@ -328,6 +338,10 @@ fn wasi_list_dir(dir: &std::fs::File) -> std::io::Result<Vec<(u64, Vec<u8>, u8)>
 // descriptor I/O and the stdio shims do not depend on them.
 #[cfg(not(unix))]
 fn wasi_resolve(&self, _rel: &std::path::Path, _follow: bool) -> Result<(std::fs::File, std::ffi::CString), i32> {
+    Err(58)
+}
+#[cfg(not(unix))]
+fn wasi_dot_dir(_at: &(std::fs::File, std::ffi::CString)) -> Result<(), i32> {
     Err(58)
 }
 #[cfg(not(unix))]
