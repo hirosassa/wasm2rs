@@ -7,7 +7,7 @@
 use crate::common;
 
 use common::compile_run;
-use wasm2rs::{TranspileError, transpile};
+use wasm2rs::{TranspileError, TranspileOptions, Transpiler, transpile};
 
 #[test]
 fn a_created_pthread_runs_the_emscripten_start_up_sequence() {
@@ -287,4 +287,98 @@ fn emscripten_exit_ends_the_process_with_the_given_code() {
     let bin = common::build("emscripten_exit", &program);
     let status = std::process::Command::new(&bin).status().unwrap();
     assert_eq!(status.code(), Some(42));
+}
+
+/// A module whose table holds `$start` at 1, `$other` (wrong type) at 2 and, through a
+/// passed-around funcref, the suspendable `$gen` at 3 and `$maybe` at 4.
+const START_ROUTINES: &str = r#"(module
+    (type $ft (func (param i32) (result i32)))
+    (type $ct (cont $ft))
+    (import "env" "memory" (memory 1 1 shared))
+    (import "env" "__pthread_create_js"
+      (func $create (param i32 i32 i32 i32) (result i32)))
+    (tag $yield (param i32))
+    (table 5 funcref)
+    (global $g (mut (ref null $ft)) (ref.null $ft))
+    (elem (i32.const 1) $start $other $gen $maybe)
+    (func (export "_emscripten_thread_init") (param i32 i32 i32 i32 i32 i32))
+    (func (export "_emscripten_tls_init") (result i32) i32.const 0)
+    (func (export "_emscripten_thread_exit") (param i32))
+    (func $start (type $ft) local.get 0 i32.const 1 i32.add)
+    (func $other)
+    (func $gen (type $ft) local.get 0 suspend $yield local.get 0)
+    (func $maybe (type $ft)
+      local.get 0
+      if
+        local.get 0
+        suspend $yield
+      end
+      i32.const 7)
+    (func (export "make") (drop (cont.new $ct (global.get $g)))))"#;
+
+#[test]
+fn a_bad_start_routine_raises_a_typed_trap() {
+    compile_run(
+        "emscripten_start_routine_traps",
+        START_ROUTINES,
+        r#"let mut inst = Instance::new(SharedMemory::new(65536));
+        assert_eq!(inst.emscripten_call_start(1, 41), 42);
+        // Null, out of the table and wrong type.
+        for f in [0, 100, 2] {
+            assert_eq!(
+                wasm2rs_catch(|| inst.emscripten_call_start(f, 0)),
+                Err(Wasm2RsError::Trap(Wasm2RsTrap::IndirectCallTypeMismatch))
+            );
+        }"#,
+    );
+}
+
+#[test]
+fn a_suspendable_start_routine_traps_only_when_it_suspends() {
+    compile_run(
+        "emscripten_start_routine_suspends",
+        START_ROUTINES,
+        r#"let mut inst = Instance::new(SharedMemory::new(65536));
+        assert_eq!(inst.emscripten_call_start(4, 0), 7);
+        for f in [3, 4] {
+            assert_eq!(
+                wasm2rs_catch(|| inst.emscripten_call_start(f, 5)),
+                Err(Wasm2RsError::Trap(Wasm2RsTrap::UnhandledSuspendTag))
+            );
+        }"#,
+    );
+}
+
+#[test]
+fn without_typed_traps_the_start_routine_panic_is_unchanged() {
+    let wasm = wat::parse_str(START_ROUTINES).unwrap();
+    let options = TranspileOptions::default().with_typed_traps(false);
+    let rust = Transpiler::new(options).transpile(&wasm).unwrap();
+    assert!(rust.contains(
+        "_ => panic!(\"emscripten pthread: start routine is not a (i32) -> i32 function\"),"
+    ));
+    assert!(!rust.contains("3u32 => { let h = "));
+}
+
+#[test]
+fn a_start_routine_stopped_before_its_first_step_keeps_no_continuation() {
+    let wasm = wat::parse_str(START_ROUTINES).unwrap();
+    let options = TranspileOptions::default().with_fuel(true);
+    let rust = Transpiler::new(options).transpile(&wasm).unwrap();
+    let main = r#"fn main() {
+        let mut inst = Instance::new(SharedMemory::new(65536));
+        for _ in 0..3 {
+            inst.set_fuel(0);
+            assert_eq!(
+                wasm2rs_catch(|| inst.emscripten_call_start(3, 0)),
+                Err(Wasm2RsError::Trap(Wasm2RsTrap::OutOfFuel))
+            );
+        }
+        assert_eq!(inst.conts.len(), 1);
+    }"#;
+    let bin = common::build(
+        "emscripten_start_routine_out_of_fuel",
+        &format!("{rust}\n{main}"),
+    );
+    assert!(std::process::Command::new(&bin).status().unwrap().success());
 }

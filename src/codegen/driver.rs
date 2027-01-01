@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use wasmparser::{FunctionBody, Operator, ValType};
 
+use super::suspendable_start_routines;
 use super::wasi::raises_typed_memory_trap;
 use crate::{OutputFile, TranspileError, TranspileOptions};
 
@@ -1137,6 +1138,18 @@ fn add_dispatch_deps(deps: &mut ModuleDeps, ctx: &ModuleCtx<'_>) {
     // trap, so its cold helper must exist whenever any dispatch method is emitted.
     if !deps.dispatch_sigs.is_empty() {
         deps.rt.insert(Rt::TrapIndirectTypeMismatch);
+    }
+    // So does `emscripten_call_start`, under typed traps.
+    if ctx.typed_traps
+        && ctx
+            .imports
+            .iter()
+            .any(|im| im.wasi == Some(WasiFn::PthreadCreateJs))
+    {
+        deps.rt.insert(Rt::TrapIndirectTypeMismatch);
+        if !suspendable_start_routines(ctx).is_empty() {
+            deps.rt.insert(Rt::TrapUnhandledSuspendTag);
+        }
     }
 }
 
