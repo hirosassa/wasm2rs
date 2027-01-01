@@ -79,6 +79,17 @@ fn elem_slot(slot: u64) -> u64 {
     slot.min(u64::from(u32::MAX))
 }
 
+/// The constant byte range `base..end` of a data segment. One past 4 GiB is no
+/// `usize` literal on a 32-bit host, so it is clamped in the generated code: a
+/// 64-bit host keeps the exact range, a 32-bit one still traps.
+fn byte_range(base: u64, end: u64) -> String {
+    if u32::try_from(end).is_ok() {
+        return format!("{base}..{end}");
+    }
+    let clamped = |at: u64| format!("{at}u64.min(usize::MAX as u64) as usize");
+    format!("{}..{}", clamped(base), clamped(end))
+}
+
 /// The place `target[index]`, raising the typed trap `trap_fn`, if any, when out
 /// of range.
 fn slice_place(target: &str, index: &str, trap_fn: Option<&str>) -> String {
@@ -253,7 +264,7 @@ impl<'a> CtorPlan<'a> {
         // `u64` (a 64-bit memory's segment can lie above 4 GiB); an end that
         // would overflow saturates and is then out of bounds in the target.
         let end = base.saturating_add(len);
-        let dest = slice_place(target, &format!("{base}..{end}"), trap_fn);
+        let dest = slice_place(target, &byte_range(base, end), trap_fn);
         lines.push(format!("{indent}{dest}.copy_from_slice(&DATA{d});"));
     }
 

@@ -387,29 +387,34 @@ fn @NAME(&mut self, addr: @ADDR, offset: @OFF, value: u128, lane: usize) {
 
 // Bulk operations. An out-of-bounds range panics on the slice access or
 // `copy_within` (a wasm trap); `copy_within` is memmove, so overlapping
-// source and destination copy correctly.
+// source and destination copy correctly. Each operand is clamped to
+// `isize::MAX`, so a range's end cannot overflow a 32-bit `usize`.
 //# memory_fill
 fn @NAME(&mut self, dest: u32, val: i32, len: u32) {
-    let d = dest as usize;
-    @W[d..d + len as usize].fill(val as u8);
+    let d = (dest as u64).min(isize::MAX as u64) as usize;
+    let n = (len as u64).min(isize::MAX as u64) as usize;
+    @W[d..d + n].fill(val as u8);
 }
 
 //# memory_copy
 fn @NAME(&mut self, dest: u32, src: u32, len: u32) {
-    let s = src as usize;
-    let d = dest as usize;
-    @W.copy_within(s..s + len as usize, d);
+    let s = (src as u64).min(isize::MAX as u64) as usize;
+    let d = (dest as u64).min(isize::MAX as u64) as usize;
+    let n = (len as u64).min(isize::MAX as u64) as usize;
+    @W.copy_within(s..s + n, d);
 }
 
 //# table_copy
 fn @NAME(&mut self, dest: u32, src: u32, len: u32) {
-    let s = src as usize;
-    let d = dest as usize;
-    self.table_mut().copy_within(s..s + len as usize, d);
+    let s = (src as u64).min(isize::MAX as u64) as usize;
+    let d = (dest as u64).min(isize::MAX as u64) as usize;
+    let n = (len as u64).min(isize::MAX as u64) as usize;
+    self.table_mut().copy_within(s..s + n, d);
 }
 
 //# table_fill
 fn @NAME(&mut self, dest: u32, val: u32, len: u32) {
-    let d = dest as usize;
-    self.table_mut()[d..d + len as usize].fill(val);
+    let d = (dest as u64).min(isize::MAX as u64) as usize;
+    let n = (len as u64).min(isize::MAX as u64) as usize;
+    self.table_mut()[d..d + n].fill(val);
 }

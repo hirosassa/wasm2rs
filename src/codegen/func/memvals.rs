@@ -1,6 +1,8 @@
 use wasmparser::{MemArg, MemArgTarget, ValType};
 
-use super::super::helpers::{checked_place, helper_method_name, index_expr64, mem_accessor};
+use super::super::helpers::{
+    checked_place, helper_method_name, index_expr32, index_expr64, mem_accessor,
+};
 use super::super::{Helper, Rt, Val, WASM_PAGE_SIZE, memarg_offset, rust_type};
 use crate::TranspileError;
 
@@ -894,7 +896,7 @@ impl<'a> super::FuncGen<'a> {
                 if is64 {
                     index_expr64(code)
                 } else {
-                    format!("({code}) as u32 as usize")
+                    index_expr32(code)
                 }
             };
             let s = index(&src.code, self.is_memory64(src_mem));
