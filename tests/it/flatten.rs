@@ -458,3 +458,141 @@ fn shallow_function_stays_nested() {
     );
     compile_run("flatten_shallow", &wat, "assert_eq!(func0(), 3);");
 }
+
+/// `body` nested in enough `block`s for its function to be flattened, between
+/// never-taken branches so that its values live across dispatch arms.
+fn deeply(body: &str) -> String {
+    let split = "block i32.const 0 br_if 0 end";
+    format!(
+        "{}{split}\n{body}\n{split}{}",
+        "block\n".repeat(45),
+        "\nend".repeat(45)
+    )
+}
+
+/// Compile and run `wat` with a single dispatch loop and split into parts: the
+/// hoisted declarations and the split state struct must both type-check.
+fn compile_run_flattened(name: &str, wat: &str, main_body: &str) {
+    let wasm = wat::parse_str(wat).expect("valid wat");
+    for (suffix, split) in [("", 0), ("_split", 1)] {
+        let generated = wasm2rs::transpile_with_options(
+            &wasm,
+            &wasm2rs::TranspileOptions::default().with_split_dispatch(split),
+        )
+        .expect("transpile ok");
+        let dispatch = if split == 0 { "match pc {" } else { "st.pc" };
+        assert!(
+            generated.contains(dispatch),
+            "expected {dispatch}:\n{generated}"
+        );
+        // #692: a split part that never continues still carries the loop label.
+        let allow = if split == 0 {
+            ""
+        } else {
+            "#![allow(unused_labels)]\n"
+        };
+        common::run_raw(
+            &format!("{name}{suffix}"),
+            &format!("{allow}{generated}"),
+            &format!("fn main() {{\n{main_body}\n}}"),
+        );
+    }
+}
+
+#[test]
+fn flattened_gc_reference_locals_compile() {
+    let body = deeply("local.get $x ref.null i31 local.set $x local.set $y");
+    let wat = format!(
+        "(module (func (export \"f\") (result i32) (local $x i31ref) (local $y i31ref)
+           i32.const 7 ref.i31 local.set $x
+           {body}
+           local.get $y i31.get_s local.get $x ref.is_null i32.add))"
+    );
+    compile_run_flattened("flatten_gc_local", &wat, "assert_eq!(func0(), 8);");
+}
+
+#[test]
+fn flattened_gc_temporaries_used_inside_a_loop_compile() {
+    let body = deeply(
+        "loop $top
+           call $mk
+           block local.get $n i32.eqz br_if 0 end
+           struct.get $s 0 local.get $acc i32.add local.set $acc
+           local.get $n i32.const 1 i32.sub local.tee $n br_if $top
+         end",
+    );
+    let wat = format!(
+        "(module (type $s (struct (field i32)))
+           (func $mk (result (ref null $s)) i32.const 5 struct.new $s)
+           (func (export \"f\") (result i32) (local $n i32) (local $acc i32)
+             i32.const 3 local.set $n
+             {body}
+             local.get $acc))"
+    );
+    compile_run_flattened("flatten_gc_loop", &wat, "assert_eq!(func1(), 15);");
+}
+
+#[test]
+fn flattened_multi_value_call_returning_a_gc_reference_compiles() {
+    let body = deeply("local.get $x call $two local.set $n local.set $y");
+    let wat = format!(
+        "(module (func $two (param i31ref) (result i31ref i32) local.get 0 i32.const 1)
+           (func (export \"f\") (result i32) (local $x i31ref) (local $y i31ref) (local $n i32)
+             i32.const 7 ref.i31 local.set $x
+             {body}
+             local.get $y i31.get_s local.get $n i32.add))"
+    );
+    compile_run_flattened("flatten_gc_multi", &wat, "assert_eq!(func1(), 8);");
+}
+
+#[test]
+fn flattened_indirect_call_without_a_possible_target_compiles() {
+    let body = deeply("local.get 0 call_indirect (type 0)");
+    let wat = format!(
+        "(module (type (func)) (table 1 funcref)
+           (func (export \"f\") (param i32)\n{body}))"
+    );
+    compile_run_flattened(
+        "flatten_indirect_no_target",
+        &wat,
+        "assert!(wasm2rs_catch(|| Instance::new().func0(0)).is_err());",
+    );
+}
+
+/// A function that resumes a continuation of `arity` `i64` parameters from a
+/// flattened body; the continuation adds up its arguments.
+fn flattened_resume(arity: usize, handlers: &str) -> String {
+    let params = "i64 ".repeat(arity);
+    let args = "i64.const 1 ".repeat(arity);
+    let sum: String = (1..arity)
+        .map(|i| format!("local.get {i} i64.add "))
+        .collect();
+    let body = deeply(&format!(
+        "{args} ref.func $g cont.new $k resume $k {handlers} local.set $out"
+    ));
+    format!(
+        "(module (type $f (func (param {params}) (result i64))) (type $k (cont $f))
+           (tag $sw (result i64))
+           (func $g (type $f) local.get 0 {sum})
+           (elem declare func $g)
+           (func (export \"f\") (result i64) (local $out i64)
+             {body}
+             local.get $out))"
+    )
+}
+
+#[test]
+fn flattened_resume_compiles() {
+    for (name, arity, handlers) in [
+        ("flatten_resume_args", 2, ""),
+        // Past the length up to which arrays implement `Default`.
+        ("flatten_resume_many_args", 33, ""),
+        ("flatten_resume_switch", 2, "(on $sw switch)"),
+    ] {
+        compile_run_flattened(
+            name,
+            &flattened_resume(arity, handlers),
+            &format!("assert_eq!(Instance::new().func1(), {arity});"),
+        );
+    }
+}

@@ -829,8 +829,9 @@ impl Flattener {
         state_struct.push_str("    fn default() -> Self {\n");
         state_struct.push_str("        Self {\n");
         state_struct.push_str("            pc: 0,\n");
-        for (name, _ty) in &named {
-            state_struct.push_str(&format!("            {name}: Default::default(),\n"));
+        for (name, ty) in &named {
+            let default = field_default(ty);
+            state_struct.push_str(&format!("            {name}: {default},\n"));
         }
         for (ty, count) in &bank_count {
             state_struct.push_str(&format!(
@@ -926,7 +927,7 @@ fn hoisted_decl(binding: &TypedLet) -> TypedLet {
         .collect();
     let mut init = String::new();
     push_tuple(&mut init, vars.iter(), |out, var| {
-        out.push_str(type_default(var.ty));
+        push_type_default(out, var.ty);
     });
     TypedLet::build(&vars, &init)
 }
@@ -952,6 +953,11 @@ fn hoist_typed_lets(
                 arm.push((indent, stmt));
                 continue;
             };
+            // A discarded value has no name to declare: it stays where it is.
+            if binding.vars().all(|var| var.name == "_") {
+                arm.push((indent, Line::Let(binding)));
+                continue;
+            }
             // Room for each name, its separator and a tuple's parentheses.
             let names: usize = binding.vars().map(|var| var.name.len() + 2).sum();
             let mut assign = String::with_capacity(names + binding.init().len() + 4);
@@ -1301,14 +1307,38 @@ pub(crate) fn fuse_linear_chains(arms: &mut Vec<(usize, Vec<ArmLine>)>, start: u
     }
     *arms = result;
 }
-/// The placeholder a hoisted `let` of type `ty` is bound to.
-// `GcRef`, `Vec<_>` and array types get an ill-typed `0` here (a known bug).
-fn type_default(ty: &str) -> &'static str {
-    if ty == "f32" || ty == "f64" {
-        "0.0"
-    } else {
-        "0"
+/// Append the placeholder a hoisted `let` of type `ty` is bound to.
+fn push_type_default(out: &mut String, ty: &str) {
+    match ty {
+        "f32" | "f64" => out.push_str("0.0"),
+        "GcRef" => out.push_str("GcRef::Null"),
+        "Vec<i64>" => out.push_str("Vec::new()"),
+        _ => match array_len(ty) {
+            Some(len) => {
+                out.push_str("[0; ");
+                out.push_str(len);
+                out.push(']');
+            }
+            None => out.push('0'),
+        },
     }
+}
+/// The length of the array type `ty` (`[i64; N]`), if it is one.
+fn array_len(ty: &str) -> Option<&str> {
+    let (_, len) = ty.strip_prefix('[')?.strip_suffix(']')?.split_once("; ")?;
+    Some(len)
+}
+/// The initialiser of a split state-struct field of type `ty`. `GcRef` has no
+/// `Default`, and arrays only implement it up to 32 elements.
+fn field_default(ty: &str) -> String {
+    let has_default = ty != "GcRef"
+        && array_len(ty).is_none_or(|len| len.parse::<usize>().is_ok_and(|len| len <= 32));
+    if has_default {
+        return "Default::default()".to_string();
+    }
+    let mut out = String::new();
+    push_type_default(&mut out, ty);
+    out
 }
 
 #[cfg(test)]
