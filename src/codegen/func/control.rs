@@ -213,11 +213,18 @@ impl<'a> super::FuncGen<'a> {
         let mut vars = Vec::with_capacity(param_types.len());
         for (i, &ty) in param_types.iter().enumerate() {
             let name = self.fresh_temp();
+            let slot = parent_height
+                .checked_add(i)
+                .ok_or(TranspileError::StackUnderflow)?;
+            let param = self.stack.get(slot).ok_or(TranspileError::StackUnderflow)?;
             // The entry may still be read from its place, so a `GcRef` is cloned.
-            let entry = self.move_val(&self.stack[parent_height + i])?;
+            let entry = self.move_val(param)?;
             let binding = TypedLet::new_mut(&name, rust_type(ty, self.ctx.type_kinds)?, &entry);
             self.bind(binding);
-            self.stack[parent_height + i] = Val {
+            *self
+                .stack
+                .get_mut(slot)
+                .ok_or(TranspileError::StackUnderflow)? = Val {
                 code: name.clone(),
                 ty,
                 stable: true,
