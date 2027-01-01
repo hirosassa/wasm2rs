@@ -21,6 +21,8 @@ const IMPORTS: &[(&str, &str)] = &[
     ("fd_seek", "i32 i64 i32 i32"),
     ("fd_tell", "i32 i32"),
     ("fd_close", "i32"),
+    ("fd_fdstat_get", "i32 i32"),
+    ("fd_fdstat_set_flags", "i32 i32"),
     ("fd_filestat_get", "i32 i32"),
     ("fd_filestat_set_size", "i32 i64"),
     ("fd_filestat_set_times", "i32 i64 i64 i32"),

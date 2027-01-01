@@ -1566,6 +1566,70 @@ fn main() {
     });
 }
 
+// fd_fdstat_get reports the descriptor flags of stdio too, e.g. APPEND for a `>>`
+// redirect. The descriptor is shared with whoever started the program, so
+// fd_fdstat_set_flags never changes it: only the flags it already has are accepted.
+#[cfg(unix)]
+#[test]
+fn stdio_fdstat_reports_the_descriptor_flags() {
+    const IMPORTS: &str = r#"
+        (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $get (param i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "fd_fdstat_set_flags"
+          (func $set (param i32 i32) (result i32)))"#;
+    const FUNCS: &str = r#"
+        (func (export "get") (param i32) (result i32) (call $get (local.get 0) (i32.const 400)))
+        (func (export "set") (param i32 i32) (result i32)
+          (call $set (local.get 0) (local.get 1)))"#;
+    // With a file table (`path_open` imported) and without one.
+    let with_files = fs_module(IMPORTS, FUNCS);
+    let without = format!("(module {IMPORTS} (memory 1) {FUNCS})");
+    for (name, wat, get) in [
+        ("stdio_fdflags_files", with_files, 3),
+        ("stdio_fdflags", without, 2),
+    ] {
+        let set = get + 1;
+        let extra = format!(
+            r#"
+fn main() {{
+    use std::os::fd::{{AsFd, AsRawFd}};
+    use std::os::unix::fs::OpenOptionsExt;
+    unsafe extern "C" {{
+        fn dup2(from: i32, to: i32) -> i32;
+    }}
+    let macos = cfg!(target_os = "macos");
+    let (nonblock, sync) = if macos {{ (0x4, 0x80) }} else {{ (0o4000, 0o4010000) }};
+    let mut i = Instance::new();
+    for (append, custom, want) in [(false, 0, 0), (true, 0, 1), (false, nonblock, 4), (true, sync, 17)] {{
+        let mut open = std::fs::OpenOptions::new();
+        let file = open.write(true).append(append).custom_flags(custom).open("f.txt").unwrap();
+        for fd in 0..=2 {{
+            // stderr carries the assertion messages, so it is put back afterwards.
+            let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+            assert_eq!(unsafe {{ dup2(file.as_raw_fd(), fd) }}, fd);
+            let got = (i.func{get}(fd), i.mem()[402] as i32);
+            let same = i.func{set}(fd, want);
+            let changed = i.func{set}(fd, want ^ 1);
+            // Linux's O_RSYNC is O_SYNC, so asking for RSYNC instead of SYNC changes nothing.
+            let rsync = i.func{set}(fd, (want & !16) | 8);
+            let after = (i.func{get}(fd), i.mem()[402] as i32);
+            assert_eq!(unsafe {{ dup2(saved.as_raw_fd(), 2) }}, 2);
+            assert_eq!(got, (0, want), "fd {{fd}}");
+            assert_eq!(same, 0, "fd {{fd}}: the current flags {{want}} are accepted");
+            assert_eq!(changed, 58, "fd {{fd}}: a change is ENOTSUP");
+            let has_sync = !macos && want & 16 != 0;
+            assert_eq!(rsync, if has_sync {{ 0 }} else {{ 58 }}, "fd {{fd}}: RSYNC on {{want}}");
+            assert_eq!(after, (0, want), "fd {{fd}}: and nothing changed");
+        }}
+    }}
+}}
+"#
+        );
+        exec(name, &wat, &extra, |d| {
+            std::fs::write(d.join("f.txt"), b"x").expect("seed");
+        });
+    }
+}
+
 /// `poll_oneoff` subscriptions as WAT string bytes: `(userdata, tag, value)`, where `value`
 /// is the fd of an `fd_read` (1) / `fd_write` (2) one, or the timeout in ms of a clock (0).
 fn poll_subs(subs: &[(u8, u8, u64)]) -> String {

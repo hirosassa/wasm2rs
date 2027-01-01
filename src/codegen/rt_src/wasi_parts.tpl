@@ -208,6 +208,51 @@
         wanted |= o_sync;
     }
 
+// Bind `wanted`, the `fdflags` in `@1@` as `read_fdflags` would report them: Linux's
+// `O_RSYNC` is `O_SYNC`, which includes `O_DSYNC`, so there all three read back as SYNC.
+//# as_read_back
+    let wanted = if @1@ & 0x18 != 0 && cfg!(target_os = "linux") { (@1@ & !0xa) | 0x10 } else { @1@ };
+
+// Bind `fdflags` to what `F_GETFL` says about the raw descriptor `@1@`: APPEND (1),
+// DSYNC (2), NONBLOCK (4) and SYNC (16). Only targets whose values were checked are
+// asked; elsewhere, and for a closed descriptor, none are reported. Needs `sync_flags`.
+//# read_fdflags
+    #[cfg(unix)]
+    let fdflags: u8 = {
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        let macos = cfg!(target_os = "macos");
+        let checked = cfg!(any(
+            target_os = "macos",
+            all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64", target_arch = "arm", target_arch = "aarch64", target_arch = "riscv32", target_arch = "riscv64"))
+        ));
+        // F_GETFL = 3
+        let fl = if checked { unsafe { fcntl(@1@, 3) } } else { -1 };
+        let mut bits = 0;
+        if fl >= 0 {
+            if fl & if macos { 0x8 } else { 0o2000 } != 0 {
+                bits |= 1;
+            }
+            if fl & if macos { 0x4 } else { 0o4000 } != 0 {
+                bits |= 4;
+            }
+            // Linux's `O_SYNC` has the `O_DSYNC` bit, so it reads back as SYNC alone.
+            if fl & o_sync == o_sync {
+                bits |= 16;
+            }
+            if fl & o_dsync != 0 && (macos || fl & o_sync != o_sync) {
+                bits |= 2;
+            }
+        }
+        bits
+    };
+    #[cfg(not(unix))]
+    let fdflags: u8 = {
+        let _ = (@1@, o_sync, o_dsync);
+        0
+    };
+
 //# watched files
     let mut watched: Vec<(u64, u8, std::rc::Rc<std::fs::File>)> = Vec::new();
     let mut dups = std::collections::HashMap::<i32, std::rc::Rc<std::fs::File>>::new();
