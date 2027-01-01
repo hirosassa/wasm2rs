@@ -8,7 +8,6 @@ use crate::codegen::{
     DataSegment, ElemSegment, MemInfo, ModuleCtx, ModuleParts, SegOffset, TableFill, TableInfo,
     WASM_PAGE_SIZE, bound_local, index_u32, rust_type, table_elem_rust, table_null,
 };
-use std::ops::Range;
 
 /// Open a block that reads a runtime segment offset once, as `off`. `host` names
 /// the host the offset reads (`imports`, the constructor's parameter, or
@@ -93,23 +92,6 @@ fn data_seg_observable(parts: &ModuleParts<'_>, seg: &DataSegment<'_>) -> bool {
             })
 }
 
-/// The element and data segment indices each linked module added, with its start
-/// function, in instantiation order. Empty for a module that was not linked.
-fn segment_groups<'a>(
-    parts: &ModuleParts<'a>,
-) -> impl Iterator<Item = (Range<usize>, Range<usize>, Option<u32>)> + use<'a> {
-    let mut from = (0, 0);
-    parts.linked.iter().map(move |part| {
-        let (elem_start, data_start) =
-            std::mem::replace(&mut from, (part.elems_end, part.data_end));
-        (
-            elem_start..part.elems_end,
-            data_start..part.data_end,
-            part.start,
-        )
-    })
-}
-
 /// Whether applying every segment of a linked module before any start function,
 /// and every element segment before any data segment, can be told apart from
 /// instantiating the modules one after another: a later module has an active
@@ -118,21 +100,20 @@ fn segment_groups<'a>(
 fn module_order_observable(parts: &ModuleParts<'_>) -> bool {
     let mut earlier_data = false;
     let mut earlier_start = false;
-    for (elems, data, start) in segment_groups(parts) {
-        let active_elem = parts.elements.iter().take(elems.end).skip(elems.start);
-        let active_data = parts.data.iter().take(data.end).skip(data.start);
+    for part in parts.linked {
+        let (elems, data) = (&part.elems, &part.data);
+        let mut elements = parts.elements.iter().take(elems.end).skip(elems.start);
+        let mut data = parts.data.iter().take(data.end).skip(data.start);
         if earlier_start
-            && (active_elem.clone().any(|e| e.offset.is_some())
-                || active_data.clone().any(|d| d.offset.is_some()))
+            && (elements.clone().any(|e| e.offset.is_some())
+                || data.clone().any(|d| d.offset.is_some()))
         {
             return true;
         }
-        earlier_start |= start.is_some();
-        let mut elements = parts.elements.iter().take(elems.end).skip(elems.start);
+        earlier_start |= part.start.is_some();
         if earlier_data && elements.any(|e| elem_seg_may_trap(parts, e)) {
             return true;
         }
-        let mut data = parts.data.iter().take(data.end).skip(data.start);
         earlier_data |= data.any(|d| data_seg_observable(parts, d));
     }
     false
@@ -289,7 +270,8 @@ impl<'a> CtorPlan<'a> {
     }
 
     /// The order of a shared memory's data and the elements is observable only if
-    /// the memory is host-owned or an element segment can trap.
+    /// the memory is host-owned, an element segment can trap, or linked modules
+    /// must be instantiated one by one.
     fn data_after_elems(&self) -> bool {
         self.ctx.memory.shared
             && !self.active_for(0).is_empty()
@@ -301,9 +283,10 @@ impl<'a> CtorPlan<'a> {
                     .any(|(_, e)| elem_seg_may_trap(self.parts, e)))
     }
 
-    /// Elements for a host-owned table and the start function run on the built instance.
+    /// Elements for a host-owned table, the start function and module-by-module
+    /// instantiation run on the built instance.
     fn binds_for_elems_or_start(&self) -> bool {
-        self.start_call.is_some() || self.post_init_elem
+        self.start_call.is_some() || self.post_init_elem || self.by_module
     }
 
     /// Emit `<target>[off..end].copy_from_slice(&DATA{d});` for the active data
@@ -648,8 +631,12 @@ impl<'a> CtorPlan<'a> {
     /// Each linked module's active element segments, then its data segments (with
     /// `copy_data`), then its start function, on the built instance.
     fn push_bound_by_module(&self, lines: &mut Vec<String>, copy_data: bool) {
-        for (elems, data, start) in segment_groups(self.parts) {
-            for &(e, seg) in self.active_elem.iter().filter(|(e, _)| elems.contains(e)) {
+        for part in self.parts.linked {
+            for &(e, seg) in self
+                .active_elem
+                .iter()
+                .filter(|(e, _)| part.elems.contains(e))
+            {
                 let (field, get_mut) = table_accessor(seg.table);
                 let host_owned = table_info(self.parts, seg.table).is_some_and(|t| t.imported);
                 let target = if host_owned {
@@ -669,7 +656,7 @@ impl<'a> CtorPlan<'a> {
             let segs = self
                 .active
                 .iter()
-                .filter(|(d, _)| copy_data && data.contains(d));
+                .filter(|(d, _)| copy_data && part.data.contains(d));
             if self.ctx.memory.shared {
                 self.push_bound_shared_data(lines, segs.copied());
             } else {
@@ -677,7 +664,7 @@ impl<'a> CtorPlan<'a> {
                     self.copy_bound_data(lines, d, seg);
                 }
             }
-            if let Some(f) = start {
+            if let Some(f) = part.start {
                 lines.push(format!("    {};", start_call_expr(self.ctx, f)));
             }
         }

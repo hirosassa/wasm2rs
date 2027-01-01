@@ -1317,3 +1317,49 @@ fn each_start_runs_after_its_own_modules_segments_and_before_the_next() {
         );
     }
 }
+
+#[test]
+fn a_later_modules_zero_bytes_overwrite_what_an_earlier_start_wrote() {
+    let a = r#"(module (memory (export "memory") 1)
+        (func $s i32.const 0 i32.const 0x61616161 i32.store)
+        (func (export "get") (result i32) i32.const 0 i32.load)
+        (start $s))"#;
+    // Zero edges around a non-zero byte, and a segment of zeros only.
+    let b = r#"(module (import "a" "memory" (memory 1))
+        (data (i32.const 0) "\00b")
+        (data (i32.const 2) "\00\00"))"#;
+    link_and_run(
+        "later_zeros_after_start",
+        &[wasm(a), wasm(b)],
+        memory_of_a(),
+        "let mut inst = Instance::new();\n    assert_eq!(inst.func1(), 0x6200);",
+    );
+}
+
+#[test]
+fn with_memory_applies_the_elements_of_modules_without_a_start() {
+    // a's data reaches host memory before b's element segment traps, so the modules are
+    // instantiated one by one; `with_memory` must still apply both element segments.
+    let a = r#"(module (import "env" "memory" (memory 1 1 shared))
+        (table (export "t") 1 funcref) (func $f)
+        (elem (i32.const 0) $f)
+        (data (i32.const 0) "a"))"#;
+    let b = r#"(module (import "a" "t" (table 1 funcref)) (func $f)
+        (elem (i32.const 5) $f))"#;
+    let sources = vec![
+        ImportSources::default(),
+        ImportSources {
+            tables: vec![Source::Table {
+                module: 0,
+                index: 0,
+            }],
+            ..ImportSources::default()
+        },
+    ];
+    link_and_run(
+        "with_memory_elements_by_module",
+        &[wasm(a), wasm(b)],
+        sources,
+        &expect_new_trap("Instance::with_memory(SharedMemory::new(65536))", "table"),
+    );
+}

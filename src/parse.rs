@@ -106,8 +106,8 @@ pub(crate) struct ModuleIr<'a> {
     /// The integer value of each defined global that is an immutable integer constant
     /// (`None` for any other), so the linker can fold a segment offset that reads one.
     pub(crate) global_ints: Vec<Option<codegen::ConstInt>>,
-    /// What each source module of a linked module added: modules instantiate one
-    /// after another. Empty otherwise.
+    /// What each source module of a linked module added, in instantiation order:
+    /// modules instantiate one after another. Empty otherwise.
     pub(crate) linked: Vec<codegen::LinkedPart>,
 }
 

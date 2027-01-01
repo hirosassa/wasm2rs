@@ -355,12 +355,12 @@ pub(crate) fn table_null(element: ValType, kinds: &[CompositeKind]) -> &'static 
 }
 
 /// What one source module of a linked module added.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct LinkedPart {
-    /// How many element segments there are once this module has added its own.
-    pub(crate) elems_end: usize,
-    /// The same for data segments.
-    pub(crate) data_end: usize,
+    /// Its element segments, by merged index.
+    pub(crate) elems: std::ops::Range<usize>,
+    /// Its data segments, by merged index.
+    pub(crate) data: std::ops::Range<usize>,
     /// This module's `start` function, by its merged index.
     pub(crate) start: Option<u32>,
 }

@@ -1125,13 +1125,14 @@ fn merge_segments<'b>(
     starts: &[Option<u32>],
 ) -> Result<(), TranspileError> {
     let mut starts = starts.iter().copied();
+    let (mut elems_from, mut data_from) = (0, 0);
     let mut push_linked = |ir: &mut ModuleIr<'b>| {
         let start = starts.next().ok_or_else(|| {
             TranspileError::Internal("a linked module without a start entry".into())
         })?;
         ir.linked.push(codegen::LinkedPart {
-            elems_end: ir.elements.len(),
-            data_end: ir.data.len(),
+            elems: std::mem::replace(&mut elems_from, ir.elements.len())..ir.elements.len(),
+            data: std::mem::replace(&mut data_from, ir.data.len())..ir.data.len(),
             start,
         });
         Ok::<_, TranspileError>(())
