@@ -189,8 +189,28 @@
     }
     let wait = if events.len() > before { start.elapsed() } else { limit.unwrap_or_default() };
 
+// The host's `(O_SYNC, O_DSYNC)`. Linux's `O_SYNC` includes the `O_DSYNC` bit.
+//# sync_flags
+    let (o_sync, o_dsync): (i32, i32) = if cfg!(target_os = "macos") { (0x80, 0x400000) } else { (0o4010000, 0o10000) };
+
+// `wanted`, the host open flags for the DSYNC (2), RSYNC (8) and SYNC (16) bits of the
+// `fdflags` in `@1@`. Linux's `O_RSYNC` is `O_SYNC`; macOS has none, so RSYNC is ENOTSUP
+// there. Needs `sync_flags`.
+//# wanted_sync
+    if @1@ & 0x8 != 0 && cfg!(target_os = "macos") {
+        return 58;
+    }
+    let mut wanted = 0;
+    if @1@ & 0x2 != 0 {
+        wanted |= o_dsync;
+    }
+    if @1@ & 0x18 != 0 {
+        wanted |= o_sync;
+    }
+
 //# watched files
     let mut watched: Vec<(u64, u8, std::rc::Rc<std::fs::File>)> = Vec::new();
     let mut dups = std::collections::HashMap::<i32, std::rc::Rc<std::fs::File>>::new();
 
+// Empty, so it must stay at the end of the file: a section runs to the next blank line.
 //# watched
