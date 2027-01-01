@@ -12,13 +12,17 @@
 // (a `(File, CString)`). An absolute path, a `..` escape, or a symlink
 // resolving outside the preopen (`wasi_resolve`, with `@4@` deciding whether the
 // final component is resolved) returns ENOTCAPABLE (76); invalid UTF-8 returns
-// EINVAL (28). The scratch locals are derived from `@1@`, so two uses in one body
+// EINVAL (28) and an empty path ENOENT (44). The scratch locals are derived from `@1@`, so two uses in one body
 // (e.g. `path_rename`) do not collide.
 //# contain
     let @1@_p = @2@ as u32 as usize;
     let @1@_len = @3@ as u32 as usize;
     let @1@_raw = @MEM@[Self::wasi_span(@1@_p as u64, @1@_len as u64)].to_vec();
     let @1@_s = match std::str::from_utf8(&@1@_raw) { Ok(s) => s.to_owned(), Err(_) => return 28 };
+    // An empty path names nothing; lexical containment would read it as the preopen.
+    if @1@_s.is_empty() {
+        return 44;
+    }
     let mut @1@_rel = std::path::PathBuf::new();
     for comp in std::path::Path::new(&@1@_s).components() {
         match comp {
@@ -41,7 +45,12 @@
 
 // After `contain(@1@, ..)` of a name about to be created: none is made with a trailing `/`,
 // which only a directory may carry (EEXIST if the name is taken, else why it is not there).
+// A final `.` needs the directory before it, so `@1@` must be resolved with its final name
+// followed in that case.
 //# new_name
+    if Self::wasi_ends_in_dot(&@1@_s) {
+        return match Self::wasi_dot_dir(&@1@) { Ok(()) => 20, Err(e) => e };
+    }
     if Self::wasi_names_dir(&@1@_s) {
         return match Self::wasi_statat(&@1@.0, &@1@.1) { Ok(_) => 20, Err(e) => Self::wasi_errno(&e) };
     }

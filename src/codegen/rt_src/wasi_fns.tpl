@@ -861,8 +861,7 @@ fn wasi_path_create_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
 @contain(rel, a1, a2, Self::wasi_ends_in_dot(&rel_s))@
     // A final `.` is EEXIST for any directory that is there.
     if Self::wasi_ends_in_dot(&rel_s) {
-@require_dir(rel)@
-        return 20;
+        return match Self::wasi_dot_dir(&rel) { Ok(()) => 20, Err(e) => e };
     }
     match Self::wasi_mkdirat(&rel.0, &rel.1) {
         Ok(()) => 0,
@@ -883,8 +882,7 @@ fn wasi_path_remove_directory(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
 @contain(rel, a1, a2, Self::wasi_ends_in_dot(&rel_s))@
     // A final `.` is EINVAL for any directory that is there.
     if Self::wasi_ends_in_dot(&rel_s) {
-@require_dir(rel)@
-        return 28;
+        return match Self::wasi_dot_dir(&rel) { Ok(()) => 28, Err(e) => e };
     }
     match Self::wasi_unlinkat(&rel.0, &rel.1, true) {
         Ok(()) => 0,
@@ -902,7 +900,11 @@ fn wasi_path_unlink_file(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
     if a0 != 3 {
         return 8;
     }
-@contain(rel, a1, a2, false)@
+@contain(rel, a1, a2, Self::wasi_ends_in_dot(&rel_s))@
+    // A final `.` is EISDIR for any directory that is there.
+    if Self::wasi_ends_in_dot(&rel_s) {
+        return match Self::wasi_dot_dir(&rel) { Ok(()) => 31, Err(e) => e };
+    }
     // A trailing `/` names a directory, which is never unlinked (EISDIR). Answering from one
     // stat leaves no room for a swap in between to have a file deleted through such a name.
     if Self::wasi_names_dir(&rel_s) {
@@ -930,10 +932,14 @@ fn wasi_path_rename(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: 
     // A final `.` is neither renamed nor replaced (EBUSY), once the directory it names is there.
     if Self::wasi_ends_in_dot(&old_s) || Self::wasi_ends_in_dot(&new_s) {
         if Self::wasi_ends_in_dot(&old_s) {
-@require_dir(old)@
+            if let Err(e) = Self::wasi_dot_dir(&old) {
+                return e;
+            }
         }
         if Self::wasi_ends_in_dot(&new_s) {
-@require_dir(new)@
+            if let Err(e) = Self::wasi_dot_dir(&new) {
+                return e;
+            }
         }
         return 10;
     }
@@ -965,10 +971,14 @@ fn wasi_path_symlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> 
     let tlen = a1 as u32 as usize;
     let traw = @MEM@[Self::wasi_span(tp as u64, tlen as u64)].to_vec();
     let target = match std::str::from_utf8(&traw) { Ok(s) => s.to_owned(), Err(_) => return 28 };
+    // Linux refuses an empty target; macOS would make the link.
+    if target.is_empty() {
+        return 44;
+    }
     if std::path::Path::new(&target).is_absolute() {
         return 76;
     }
-@contain(link, a3, a4, false)@
+@contain(link, a3, a4, Self::wasi_ends_in_dot(&link_s))@
 @new_name(link)@
     let tc = match std::ffi::CString::new(target) { Ok(c) => c, Err(_) => return 28 };
     match Self::wasi_symlinkat(&tc, &link.0, &link.1) {
@@ -994,7 +1004,7 @@ fn wasi_path_link(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i3
     }
 @contain(old, a2, a3, a1 & 1 != 0 || Self::wasi_names_dir(&old_s))@
 @require_dir(old)@
-@contain(new, a5, a6, false)@
+@contain(new, a5, a6, Self::wasi_ends_in_dot(&new_s))@
 @new_name(new)@
     match Self::wasi_linkat(&old, &new) {
         Ok(()) => 0,
