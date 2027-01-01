@@ -378,12 +378,13 @@ impl<'a> super::FuncGen<'a> {
         self.spill_nonstable()?;
         let addr = self.pop()?;
         let name = self.fresh_temp();
-        self.line(format!(
-            "let {name} = self.memory.atomic_load(({}) as u32 as u64 + {offset}u64, {}) as {};",
+        let init = format!(
+            "self.memory.atomic_load(({}) as u32 as u64 + {offset}u64, {}) as {}",
             addr.code,
             Self::atomic_access_width(helper),
             shared_result_ty(ty)
-        ));
+        );
+        self.bind(TypedLet::new(&name, shared_result_ty(ty), &init));
         self.push(Val {
             code: name,
             ty,
@@ -511,10 +512,11 @@ impl<'a> super::FuncGen<'a> {
             let code = op.op_code();
             let rust_ty = shared_result_ty(ty);
             let old = self.fresh_temp();
-            self.line(format!(
-                "let {old} = self.memory.atomic_rmw(({}) as u32 as u64 + {offset}u64, {byte}, {code}, ({}) as u64) as {rust_ty};",
+            let init = format!(
+                "self.memory.atomic_rmw(({}) as u32 as u64 + {offset}u64, {byte}, {code}, ({}) as u64) as {rust_ty}",
                 addr.code, value.code
-            ));
+            );
+            self.bind(TypedLet::new(&old, rust_ty, &init));
             self.push(Val {
                 code: old,
                 ty,
@@ -529,9 +531,14 @@ impl<'a> super::FuncGen<'a> {
         let addr_tmp =
             self.bind_addr_checked_aligned(mem, &addr.code, &off_lit, width.byte_width());
         let old = self.fresh_temp();
-        self.line(format!(
-            "let {old} = self.{}({addr_tmp}, {off_lit});",
+        let init = format!(
+            "self.{}({addr_tmp}, {off_lit})",
             helper_method_name(load, mem)
+        );
+        self.bind(TypedLet::new(
+            &old,
+            rust_type(ty, self.ctx.type_kinds)?,
+            &init,
         ));
         let new = op.combine(&old, &value.code);
         self.line(format!(
@@ -575,10 +582,11 @@ impl<'a> super::FuncGen<'a> {
             let byte = width.byte_width();
             let rust_ty = shared_result_ty(ty);
             let old = self.fresh_temp();
-            self.line(format!(
-                "let {old} = self.memory.atomic_cmpxchg(({}) as u32 as u64 + {offset}u64, {byte}, ({}) as u64, ({}) as u64) as {rust_ty};",
+            let init = format!(
+                "self.memory.atomic_cmpxchg(({}) as u32 as u64 + {offset}u64, {byte}, ({}) as u64, ({}) as u64) as {rust_ty}",
                 addr.code, expected.code, replacement.code
-            ));
+            );
+            self.bind(TypedLet::new(&old, rust_ty, &init));
             self.push(Val {
                 code: old,
                 ty,
@@ -592,9 +600,14 @@ impl<'a> super::FuncGen<'a> {
         let addr_tmp =
             self.bind_addr_checked_aligned(mem, &addr.code, &off_lit, width.byte_width());
         let old = self.fresh_temp();
-        self.line(format!(
-            "let {old} = self.{}({addr_tmp}, {off_lit});",
+        let init = format!(
+            "self.{}({addr_tmp}, {off_lit})",
             helper_method_name(load, mem)
+        );
+        self.bind(TypedLet::new(
+            &old,
+            rust_type(ty, self.ctx.type_kinds)?,
+            &init,
         ));
         let cmp = match mask {
             Some(mask) => format!("{old} == (({}) & {mask})", expected.code),

@@ -109,6 +109,22 @@ impl Line {
     }
 }
 
+/// The head of the dispatch loop over `arms`: labelled `'sm` only when one of
+/// them continues it, as an unused label is a warning.
+fn loop_head(arms: &[(usize, Vec<ArmLine>)]) -> &'static str {
+    let continues = |(_, line): &ArmLine| match line {
+        Line::Edges(pieces) => pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Text(text) if text.contains("continue 'sm"))),
+        _ => false,
+    };
+    if arms.iter().any(|(_, stmts)| stmts.iter().any(continues)) {
+        "'sm: loop {"
+    } else {
+        "loop {"
+    }
+}
+
 /// Assembles a [`Line::Edges`] from interleaved text and transitions.
 #[derive(Default)]
 pub(crate) struct LineBuilder(Vec<Piece>);
@@ -154,9 +170,6 @@ pub(crate) struct Flattener {
     /// wasm region label → the state a branch to it jumps to (a loop's header,
     /// a block's continuation).
     pub(crate) labels: HashMap<usize, usize>,
-    /// Whether any arm uses `continue 'sm` (emitted for `br_if`), so the
-    /// dispatch loop needs its `'sm` label. Without it the label is unused.
-    pub(crate) uses_continue: bool,
     /// Whether a back-edge loop may be emitted as a structured `'lN: loop { … }`
     /// (the [`is_structurable_loop`] specialisation). The continuation flattener
     /// disables it: a `suspend` inside a loop must return out of the whole step
@@ -247,6 +260,9 @@ impl Flattener {
                         self.arms.push((state, std::mem::take(&mut stmts)));
                         reachable = false;
                     }
+                    Node::ArmBr { label, is_loop } => {
+                        stmts.push((0, self.structured_branch(label, is_loop, "")));
+                    }
                     Node::Br { label, .. } => {
                         let target = self.labels[&label];
                         stmts.push((0, Line::Goto(target)));
@@ -264,7 +280,6 @@ impl Flattener {
                         for (var, value) in assigns {
                             line = line.text(&format!("{var} = {value}; "));
                         }
-                        self.uses_continue = true;
                         stmts.push((0, line.jump(target).text("; continue 'sm; }").build()));
                     }
                     Node::Region(region) if region.kind == FrameKind::If => {
@@ -508,7 +523,7 @@ impl Flattener {
             match node {
                 Node::Line(text) | Node::Term(text) => out.push((depth, text.into())),
                 Node::Let(binding) => out.push((depth, Line::Let(Box::new(binding)))),
-                Node::Br { label, is_loop } => {
+                Node::Br { label, is_loop } | Node::ArmBr { label, is_loop } => {
                     out.push((depth, self.structured_branch(label, is_loop, "")));
                 }
                 Node::BrIf {
@@ -583,7 +598,6 @@ impl Flattener {
     /// prebuilt run of `var = value; ` statements that must precede the branch.
     pub(crate) fn structured_branch(&mut self, label: usize, is_loop: bool, assigns: &str) -> Line {
         if let Some(&state) = self.labels.get(&label) {
-            self.uses_continue = true;
             LineBuilder::default()
                 .text(assigns)
                 .jump(state)
@@ -657,9 +671,6 @@ impl Flattener {
     /// its original program point — stays in the arm.
     pub(crate) fn assemble(mut self, start: usize) -> DispatchArtifacts {
         let start = contract_pc_edges(&mut self.arms, start);
-        // Fusing never removes a `continue 'sm` (those live only in conditional
-        // `br_if` lines or structured-loop arms, neither of which is a linear
-        // tail), so `self.uses_continue` stays accurate across the fold.
         fuse_linear_chains(&mut self.arms, start);
         // A large flattened dispatch is split into sibling part functions so the
         // Rust backend optimises each independently; a small one (or when the
@@ -700,13 +711,7 @@ impl Flattener {
         for decl in decls {
             push(0, decl.text().to_string());
         }
-        // The `'sm` label is only needed when an arm uses `continue 'sm`.
-        let loop_head = if self.uses_continue {
-            "'sm: loop {"
-        } else {
-            "loop {"
-        };
-        push(0, loop_head.to_string());
+        push(0, loop_head(&rewritten).to_string());
         push(1, "match pc {".to_string());
         for (state, stmts) in rewritten {
             push(2, format!("{state} => {{"));
@@ -732,7 +737,6 @@ impl Flattener {
     /// terminating arm's `return x;` becomes `return Some(x);`, threaded back out
     /// through the driver.
     fn render_split(self, start: usize, plan: &SplitPlan) -> DispatchArtifacts {
-        let uses_continue = self.uses_continue;
         let mut arms = self.arms;
         arms.sort_by_key(|(state, _)| *state);
 
@@ -792,6 +796,8 @@ impl Flattener {
         // references with `st.`, wrap `return` values in `Some(...)` — and group
         // the arms by their part index.
         let mut parts: Vec<Vec<(usize, Vec<ArmLine>)>> = vec![Vec::new(); nparts];
+        // Each part is its own function, so it is labelled by its own arms.
+        let loop_heads: Vec<&str> = hoisted.chunks(max).map(loop_head).collect();
         for (state, stmts) in hoisted {
             let ns = renum[&state];
             let rewritten: Vec<ArmLine> = stmts
@@ -846,13 +852,8 @@ impl Flattener {
         // states; any `pc` outside the slice returns `None` to the driver. Lines
         // are indented relative to column 0; the caller adds its `line_prefix`.
         let self_param = if plan.is_method { "&mut self, " } else { "" };
-        let loop_head = if uses_continue {
-            "'sm: loop {"
-        } else {
-            "loop {"
-        };
         let mut siblings: Vec<String> = Vec::new();
-        for (k, states) in parts.iter().enumerate() {
+        for (k, (states, loop_head)) in parts.iter().zip(&loop_heads).enumerate() {
             if !plan.is_method {
                 siblings.push(ALLOW.to_string());
             }

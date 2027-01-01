@@ -485,15 +485,9 @@ fn compile_run_flattened(name: &str, wat: &str, main_body: &str) {
             generated.contains(dispatch),
             "expected {dispatch}:\n{generated}"
         );
-        // #692: a split part that never continues still carries the loop label.
-        let allow = if split == 0 {
-            ""
-        } else {
-            "#![allow(unused_labels)]\n"
-        };
         common::run_raw(
             &format!("{name}{suffix}"),
-            &format!("{allow}{generated}"),
+            &generated,
             &format!("fn main() {{\n{main_body}\n}}"),
         );
     }
@@ -595,4 +589,135 @@ fn flattened_resume_compiles() {
             &format!("assert_eq!(Instance::new().func1(), {arity});"),
         );
     }
+}
+
+/// A loop parameter is copied into its own variable, which must not move a GC
+/// reference out of the local it was read from.
+#[test]
+fn flattened_gc_loop_parameter_taken_from_a_local_compiles() {
+    let body = deeply(
+        "local.get $x loop (param i31ref) (result i31ref) end local.set $y
+         local.get $x local.set $z",
+    );
+    let wat = format!(
+        "(module (func (export \"f\") (result i32)
+             (local $x i31ref) (local $y i31ref) (local $z i31ref)
+           i32.const 7 ref.i31 local.set $x
+           {body}
+           local.get $y i31.get_s local.get $z i31.get_s i32.add))"
+    );
+    compile_run_flattened("flatten_gc_loop_param", &wat, "assert_eq!(func0(), 14);");
+}
+
+#[test]
+fn flattened_atomic_results_used_after_a_block_boundary_compile() {
+    for (name, shared) in [
+        ("flatten_atomics_shared", "shared"),
+        ("flatten_atomics_owned", ""),
+    ] {
+        let split = "block i32.const 0 br_if 0 end";
+        let body = deeply(&format!(
+            "i32.const 0 i32.const 5 i32.atomic.rmw.add {split} local.set $a
+             i32.const 0 i32.const 5 i32.const 9 i32.atomic.rmw.cmpxchg {split} local.set $b
+             i32.const 0 i32.atomic.load {split} local.set $c"
+        ));
+        let wat = format!(
+            "(module (memory 1 1 {shared})
+               (func (export \"f\") (result i32) (local $a i32) (local $b i32) (local $c i32)
+                 {body}
+                 local.get $a local.get $b i32.add local.get $c i32.add))"
+        );
+        compile_run_flattened(name, &wat, "assert_eq!(Instance::new().func0(), 14);");
+    }
+}
+
+#[test]
+fn flattened_resume_result_used_after_a_block_boundary_compiles() {
+    let body = deeply(
+        "ref.func $g cont.new $k resume $k
+         block i32.const 0 br_if 0 end
+         local.set $out",
+    );
+    let wat = format!(
+        "(module (type $f (func (result i64))) (type $k (cont $f))
+           (func $g (type $f) i64.const 7)
+           (elem declare func $g)
+           (func (export \"f\") (result i64) (local $out i64)
+             {body}
+             local.get $out))"
+    );
+    compile_run_flattened(
+        "flatten_resume_result",
+        &wat,
+        "assert_eq!(Instance::new().func1(), 7);",
+    );
+}
+
+#[test]
+fn flattened_resume_handler_branching_out_of_a_block_compiles() {
+    let body = deeply(
+        "block $h (result i32 (ref $k))
+           ref.func $g cont.new $k resume $k (on $t $h)
+           unreachable
+         end
+         drop local.set $out",
+    );
+    let wat = format!(
+        "(module (type $f (func)) (type $k (cont $f)) (tag $t (param i32))
+           (func $g (type $f) i32.const 5 suspend $t)
+           (elem declare func $g)
+           (func (export \"f\") (result i32) (local $out i32)
+             {body}
+             local.get $out))"
+    );
+    compile_run_flattened(
+        "flatten_resume_label_block",
+        &wat,
+        "assert_eq!(Instance::new().func1(), 5);",
+    );
+}
+
+#[test]
+fn flattened_resume_handler_continuing_a_loop_compiles() {
+    let body = deeply(
+        "ref.func $g cont.new $k
+         loop $l (param (ref $k))
+           local.get $n i32.const 1 i32.add local.set $n
+           resume $k (on $t $l)
+         end",
+    );
+    let wat = format!(
+        "(module (type $f (func)) (type $k (cont $f)) (tag $t)
+           (func $g (type $f) suspend $t suspend $t suspend $t)
+           (elem declare func $g)
+           (func (export \"f\") (result i32) (local $n i32)
+             {body}
+             local.get $n))"
+    );
+    compile_run_flattened(
+        "flatten_resume_label_loop",
+        &wat,
+        "assert_eq!(Instance::new().func1(), 4);",
+    );
+}
+
+/// The hoisted assignment of `extern.convert_any` must not be a lone block,
+/// which is an `unused_braces` warning.
+#[test]
+fn flattened_extern_conversion_compiles() {
+    let body = deeply(
+        "i32.const 7 ref.i31 extern.convert_any
+         block i32.const 0 br_if 0 end
+         any.convert_extern ref.cast i31ref i31.get_s local.set $out",
+    );
+    let wat = format!(
+        "(module (func (export \"f\") (result i32) (local $out i32)
+           {body}
+           local.get $out))"
+    );
+    compile_run_flattened(
+        "flatten_extern_convert",
+        &wat,
+        "assert_eq!(Instance::new().func0(), 7);",
+    );
 }
