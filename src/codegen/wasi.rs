@@ -1050,6 +1050,8 @@ mod tests {
                         assert!(!text.contains(&format!("@{n}@")), "{header}: {text}");
                     }
                     assert!(find_directive(&text).is_none(), "{header}: {text}");
+                    // A fragment that ran on into the next one would carry its header.
+                    assert!(!text.contains("//# "), "{header}: {text}");
                 }
             }
         }

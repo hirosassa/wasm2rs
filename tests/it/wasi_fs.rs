@@ -1513,6 +1513,59 @@ fn main() {
     });
 }
 
+// path_open with fdflags DSYNC (2), RSYNC (8) and SYNC (16): the file is opened with the
+// host's matching flag, which `fd_fdstat_get` reads back from the descriptor. macOS has no
+// O_RSYNC, so RSYNC is ENOTSUP there, before the open has any effect. Linux's O_RSYNC is
+// O_SYNC and reads back as SYNC. `set_flags` cannot change these, so it takes only the
+// ones the descriptor already has.
+#[test]
+fn path_open_sync_flags_reach_the_descriptor() {
+    let wat = fs_module(
+        r#"(import "wasi_snapshot_preview1" "fd_fdstat_get" (func $get (param i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "fd_fdstat_set_flags"
+             (func $set (param i32 i32) (result i32)))"#,
+        r#"(func (export "open") (param $fdflags i32) (param $oflags i32) (result i32)
+             (call $po (i32.const 3) (i32.const 1) (i32.const 100) (i32.const 5)
+                       (local.get $oflags) (i64.const 64) (i64.const 0) (local.get $fdflags)
+                       (i32.const 300)))
+           (func (export "get") (result i32)
+             (call $get (i32.load (i32.const 300)) (i32.const 400)))
+           (func (export "set") (param i32) (result i32)
+             (call $set (i32.load (i32.const 300)) (local.get 0)))"#,
+    );
+    let extra = r#"
+fn main() {
+    let macos = cfg!(target_os = "macos");
+    let mut i = Instance::new();
+    let mut reported = |fdflags: i32| {
+        assert_eq!(i.func3(fdflags, 0), 0, "open with fdflags {fdflags}");
+        assert_eq!(i.func4(), 0);
+        let got = i.mem()[402] as i32;
+        assert_eq!(i.func5(got), 0, "the reported flags {got} can be set again");
+        assert_eq!(i.func5(fdflags), 0, "so can the requested ones, {fdflags}");
+        let other = if got == 0 { 2 } else { 0 };
+        assert_eq!(i.func5(other), 58, "fdflags {fdflags} cannot change to {other}");
+        got
+    };
+    assert_eq!(reported(0), 0);
+    assert_eq!(reported(2), 2, "DSYNC");
+    assert_eq!(reported(16), 16, "SYNC");
+    assert_eq!(reported(16 | 1), 16 | 1, "SYNC with APPEND");
+    if macos {
+        assert_eq!(reported(2 | 16), 2 | 16);
+        assert_eq!(i.func3(8, 8), 58, "RSYNC is ENOTSUP");
+        assert_eq!(std::fs::read_to_string("f.txt").unwrap(), "x", "and nothing was truncated");
+    } else {
+        assert_eq!(reported(8), 16, "RSYNC");
+        assert_eq!(reported(2 | 16), 16);
+    }
+}
+"#;
+    exec("open_sync_flags", &wat, extra, |d| {
+        std::fs::write(d.join("f.txt"), b"x").expect("seed");
+    });
+}
+
 /// `poll_oneoff` subscriptions as WAT string bytes: `(userdata, tag, value)`, where `value`
 /// is the fd of an `fd_read` (1) / `fd_write` (2) one, or the timeout in ms of a clock (0).
 fn poll_subs(subs: &[(u8, u8, u64)]) -> String {
