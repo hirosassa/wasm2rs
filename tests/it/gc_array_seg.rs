@@ -181,3 +181,70 @@ fn array_init_elem_copies_funcrefs_into_an_array() {
         "let mut inst = Instance::new(); assert_eq!(inst.func2(21), 42);",
     );
 }
+
+/// Active and declared segments are dropped at instantiation, so the array
+/// operators read them as empty: an empty range succeeds, anything else traps.
+#[test]
+fn array_ops_on_a_dropped_segment_see_an_empty_segment() {
+    compile_run(
+        "gc_array_dropped_segment",
+        r#"(module
+            (type $v (array (mut i8)))
+            (type $ft (func))
+            (type $fa (array (mut (ref null $ft))))
+            (type $aa (array (mut (ref null $v))))
+            (memory 1)
+            (table 1 funcref)
+            (data $d (i32.const 0) "a")
+            (func $f)
+            (elem $active (table 0) (i32.const 0) (ref null $ft) (ref.func $f))
+            (elem $declared declare (ref null $ft) (ref.func $f))
+            (elem $managed declare (ref null $v) (ref.null $v))
+            (func (export "new_data") (param i32 i32) (result i32)
+              local.get 0 local.get 1 array.new_data $v $d array.len)
+            (func (export "init_data") (param i32 i32)
+              i32.const 1 array.new_default $v
+              i32.const 0 local.get 0 local.get 1 array.init_data $v $d)
+            (func (export "new_active") (param i32 i32) (result i32)
+              local.get 0 local.get 1 array.new_elem $fa $active array.len)
+            (func (export "new_declared") (param i32 i32) (result i32)
+              local.get 0 local.get 1 array.new_elem $fa $declared array.len)
+            (func (export "new_managed") (param i32 i32) (result i32)
+              local.get 0 local.get 1 array.new_elem $aa $managed array.len)
+            (func (export "init_active") (param i32 i32)
+              i32.const 1 array.new_default $fa
+              i32.const 0 local.get 0 local.get 1 array.init_elem $fa $active)
+            (func (export "init_declared") (param i32 i32)
+              i32.const 1 array.new_default $fa
+              i32.const 0 local.get 0 local.get 1 array.init_elem $fa $declared)
+            (func (export "init_managed") (param i32 i32)
+              i32.const 1 array.new_default $aa
+              i32.const 0 local.get 0 local.get 1 array.init_elem $aa $managed))"#,
+        r#"let mut inst = Instance::new();
+        assert_eq!(inst.func1(0, 0), 0);
+        assert_eq!(inst.func3(0, 0), 0);
+        assert_eq!(inst.func4(0, 0), 0);
+        assert_eq!(inst.func5(0, 0), 0);
+        inst.func2(0, 0);
+        inst.func6(0, 0);
+        inst.func7(0, 0);
+        inst.func8(0, 0);
+        for (offset, len) in [(0, 1), (1, 0)] {
+            let mut traps = |f: &dyn Fn(&mut Instance)| {
+                // Silence only the expected trap, so that a failed assert still prints.
+                std::panic::set_hook(Box::new(|_| {}));
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut inst)));
+                drop(std::panic::take_hook());
+                assert!(result.is_err(), "no trap for offset {offset}, len {len}");
+            };
+            traps(&|i| { i.func1(offset, len); });
+            traps(&|i| i.func2(offset, len));
+            traps(&|i| { i.func3(offset, len); });
+            traps(&|i| { i.func4(offset, len); });
+            traps(&|i| { i.func5(offset, len); });
+            traps(&|i| i.func6(offset, len));
+            traps(&|i| i.func7(offset, len));
+            traps(&|i| i.func8(offset, len));
+        }"#,
+    );
+}

@@ -109,7 +109,7 @@ pub(crate) struct BodyScan {
     /// `self.call_ref_t{ti}` method).
     pub(crate) uses_call_ref: bool,
     /// Any body uses an array segment operator (`array.new_data`/`init_data`/
-    /// `new_elem`/`init_elem`, which read the retained passive segments).
+    /// `new_elem`/`init_elem`, which read data and element segments).
     pub(crate) uses_array_segment_ops: bool,
     /// Whether any body creates, binds, resumes or switches a continuation: each of those calls
     /// into the continuation runtime, even on a null reference where no `cont.new` exists.
