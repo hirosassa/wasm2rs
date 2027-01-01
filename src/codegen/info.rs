@@ -353,3 +353,14 @@ pub(crate) fn table_null(element: ValType, kinds: &[CompositeKind]) -> &'static 
         "u32::MAX"
     }
 }
+
+/// What one source module of a linked module added.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LinkedPart {
+    /// How many element segments there are once this module has added its own.
+    pub(crate) elems_end: usize,
+    /// The same for data segments.
+    pub(crate) data_end: usize,
+    /// This module's `start` function, by its merged index.
+    pub(crate) start: Option<u32>,
+}

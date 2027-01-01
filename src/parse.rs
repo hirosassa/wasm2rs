@@ -106,10 +106,9 @@ pub(crate) struct ModuleIr<'a> {
     /// The integer value of each defined global that is an immutable integer constant
     /// (`None` for any other), so the linker can fold a segment offset that reads one.
     pub(crate) global_ints: Vec<Option<codegen::ConstInt>>,
-    /// In a linked module, how many of `elements` and `data` there are once each
-    /// source module has added its own: modules instantiate one after another.
-    /// Empty otherwise.
-    pub(crate) segment_ends: Vec<(usize, usize)>,
+    /// What each source module of a linked module added: modules instantiate one
+    /// after another. Empty otherwise.
+    pub(crate) linked: Vec<codegen::LinkedPart>,
 }
 
 impl<'a> ModuleIr<'a> {
@@ -906,7 +905,7 @@ impl<'a, 'o> ModuleBuilder<'a, 'o> {
             })
             .collect();
         Ok(ModuleIr {
-            segment_ends: Vec::new(),
+            linked: Vec::new(),
             types: self.types,
             type_sigs,
             type_rel,

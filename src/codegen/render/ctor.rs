@@ -93,25 +93,41 @@ fn data_seg_observable(parts: &ModuleParts<'_>, seg: &DataSegment<'_>) -> bool {
             })
 }
 
-/// The element and data segment indices each linked module added, in
-/// instantiation order. Empty for a module that was not linked.
+/// The element and data segment indices each linked module added, with its start
+/// function, in instantiation order. Empty for a module that was not linked.
 fn segment_groups<'a>(
     parts: &ModuleParts<'a>,
-) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + use<'a> {
-    let mut start = (0, 0);
-    parts.segment_ends.iter().map(move |&end| {
-        let (elem_start, data_start) = std::mem::replace(&mut start, end);
-        (elem_start..end.0, data_start..end.1)
+) -> impl Iterator<Item = (Range<usize>, Range<usize>, Option<u32>)> + use<'a> {
+    let mut from = (0, 0);
+    parts.linked.iter().map(move |part| {
+        let (elem_start, data_start) =
+            std::mem::replace(&mut from, (part.elems_end, part.data_end));
+        (
+            elem_start..part.elems_end,
+            data_start..part.data_end,
+            part.start,
+        )
     })
 }
 
-/// Whether applying every element segment of a linked module before any data
-/// segment can be told apart from instantiating the modules one after another:
-/// a later module's element segment may trap after an earlier module's data
-/// segment should have trapped or been written.
+/// Whether applying every segment of a linked module before any start function,
+/// and every element segment before any data segment, can be told apart from
+/// instantiating the modules one after another: a later module has an active
+/// segment after an earlier one's start function, or an element segment that may
+/// trap after an earlier one's data segment should have trapped or been written.
 fn module_order_observable(parts: &ModuleParts<'_>) -> bool {
     let mut earlier_data = false;
-    for (elems, data) in segment_groups(parts) {
+    let mut earlier_start = false;
+    for (elems, data, start) in segment_groups(parts) {
+        let active_elem = parts.elements.iter().take(elems.end).skip(elems.start);
+        let active_data = parts.data.iter().take(data.end).skip(data.start);
+        if earlier_start
+            && (active_elem.clone().any(|e| e.offset.is_some())
+                || active_data.clone().any(|d| d.offset.is_some()))
+        {
+            return true;
+        }
+        earlier_start |= start.is_some();
         let mut elements = parts.elements.iter().take(elems.end).skip(elems.start);
         if earlier_data && elements.any(|e| elem_seg_may_trap(parts, e)) {
             return true;
@@ -120,6 +136,12 @@ fn module_order_observable(parts: &ModuleParts<'_>) -> bool {
         earlier_data |= data.any(|d| data_seg_observable(parts, d));
     }
     false
+}
+
+/// The call of the start function `f` on the built `instance`.
+fn start_call_expr(ctx: &ModuleCtx<'_>, f: u32) -> String {
+    ctx.call_expr(f as usize, "")
+        .replacen("self.", "instance.", 1)
 }
 
 /// A table holds at most `u32::MAX` entries, so any slot at or above that is out
@@ -190,8 +212,8 @@ struct CtorPlan<'a> {
     /// `data_after_elems`).
     data_in_module_order: bool,
     post_init_elem: bool,
-    /// Every segment is applied to the built instance, one linked module after
-    /// another (see [`module_order_observable`]).
+    /// Every segment is applied to the built instance and every start function
+    /// run, one linked module after another (see [`module_order_observable`]).
     by_module: bool,
     /// The start function runs as the last step of every instantiation, on the
     /// fully built instance.
@@ -224,10 +246,7 @@ impl<'a> CtorPlan<'a> {
                 (layout.mem_imported && d.mem_index > 0)
                     || (post_init_elem && data_seg_may_trap(parts, d))
             });
-        let start_call = parts.start.map(|f| {
-            ctx.call_expr(f as usize, "")
-                .replacen("self.", "instance.", 1)
-        });
+        let start_call = parts.start.map(|f| start_call_expr(ctx, f));
         Self {
             parts,
             ctx,
@@ -274,7 +293,8 @@ impl<'a> CtorPlan<'a> {
     fn data_after_elems(&self) -> bool {
         self.ctx.memory.shared
             && !self.active_for(0).is_empty()
-            && (self.parts.memories.first().is_some_and(|m| m.imported)
+            && (self.by_module
+                || self.parts.memories.first().is_some_and(|m| m.imported)
                 || self
                     .active_elem
                     .iter()
@@ -625,10 +645,10 @@ impl<'a> CtorPlan<'a> {
         }
     }
 
-    /// Each linked module's active element segments, then its data segments, on
-    /// the built instance.
-    fn push_bound_by_module(&self, lines: &mut Vec<String>) {
-        for (elems, data) in segment_groups(self.parts) {
+    /// Each linked module's active element segments, then its data segments (with
+    /// `copy_data`), then its start function, on the built instance.
+    fn push_bound_by_module(&self, lines: &mut Vec<String>, copy_data: bool) {
+        for (elems, data, start) in segment_groups(self.parts) {
             for &(e, seg) in self.active_elem.iter().filter(|(e, _)| elems.contains(e)) {
                 let (field, get_mut) = table_accessor(seg.table);
                 let host_owned = table_info(self.parts, seg.table).is_some_and(|t| t.imported);
@@ -646,13 +666,19 @@ impl<'a> CtorPlan<'a> {
                     "    ",
                 );
             }
-            let segs = self.active.iter().filter(|(d, _)| data.contains(d));
+            let segs = self
+                .active
+                .iter()
+                .filter(|(d, _)| copy_data && data.contains(d));
             if self.ctx.memory.shared {
                 self.push_bound_shared_data(lines, segs.copied());
             } else {
                 for &(d, seg) in segs {
                     self.copy_bound_data(lines, d, seg);
                 }
+            }
+            if let Some(f) = start {
+                lines.push(format!("    {};", start_call_expr(self.ctx, f)));
             }
         }
     }
@@ -687,9 +713,12 @@ impl<'a> CtorPlan<'a> {
         self.copy_data_seg(lines, d, seg, &target, "instance.imports", "    ");
     }
 
-    /// Run the start function and return the instance.
+    /// Run the start function, unless it already ran module by module, and return
+    /// the instance.
     fn push_bound_end(&self, lines: &mut Vec<String>) {
-        if let Some(call) = &self.start_call {
+        if !self.by_module
+            && let Some(call) = &self.start_call
+        {
             lines.push(format!("    {call};"));
         }
         lines.push("    instance".to_string());
@@ -751,7 +780,7 @@ impl<'a> CtorPlan<'a> {
         inner.push(new_close.to_string());
         if new_bind {
             if self.by_module {
-                self.push_bound_by_module(inner);
+                self.push_bound_by_module(inner, true);
             } else {
                 self.push_bound_elems(inner);
                 if data_after_elems {
@@ -773,11 +802,15 @@ impl<'a> CtorPlan<'a> {
         let (shared_open, shared_close) = struct_literal_delims(shared_bind);
         inner.push(shared_open.to_string());
         inner.push("        memory: mem,".to_string());
-        self.table_init_lines(inner, self.post_init_elem)?;
+        self.table_init_lines(inner, self.post_init_elem || self.by_module)?;
         self.push_common_fields(inner)?;
         inner.push(shared_close.to_string());
         if shared_bind {
-            self.push_bound_elems(inner);
+            if self.by_module {
+                self.push_bound_by_module(inner, false);
+            } else {
+                self.push_bound_elems(inner);
+            }
             self.push_bound_end(inner);
         }
         inner.push("}".to_string());
@@ -842,7 +875,7 @@ impl<'a> CtorPlan<'a> {
             // host-owned storage. An out-of-bounds write traps here, faithfully
             // reproducing a wasm instantiation trap when a segment does not fit.
             if self.by_module {
-                self.push_bound_by_module(inner);
+                self.push_bound_by_module(inner, true);
             } else {
                 self.push_bound_elems(inner);
                 for &(d, seg) in &self.active {

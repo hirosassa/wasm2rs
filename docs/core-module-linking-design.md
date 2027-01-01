@@ -320,7 +320,9 @@ fallback.
     stay. A `ref.func` of an aliased import yields the import's own index (a second handle for
     the same function); only `ref.func` equality could tell, and wasm has no such operator.
   - Start: main's, then each appended module's in the order given; with more than one a
-    function that calls them in order is synthesized (its body lives in `Rewritten`).
+    function that calls them in order is synthesized (its body lives in `Rewritten`). When the
+    difference can be observed, `new` instead applies each module's segments and runs its
+    start function before the next module's (`ModuleIr::linked`, #683, #690).
   - **L2b (needed before L3): a tail-import slot.** An *appended* module's import that stays
     with the host (the fixup's `actual` imports of the lowered `wasi:*` functions) cannot be
     linked before L2b (L2 refused it with an error naming the import). Why it needs codegen work: the

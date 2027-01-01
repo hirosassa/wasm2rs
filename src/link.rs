@@ -462,13 +462,13 @@ impl Layout {
         add(self.info(m)?.offsets.elems, e)
     }
 
-    /// The merged function indices of every start function, in run order: main's, then the
-    /// appended modules' in the order given.
-    fn start_funcs(&self, modules: &[LinkModule<'_>]) -> Result<Vec<u32>, TranspileError> {
+    /// The merged function index of each module's start function, in run order: main's,
+    /// then the appended modules' in the order given.
+    fn start_funcs(&self, modules: &[LinkModule<'_>]) -> Result<Vec<Option<u32>>, TranspileError> {
         modules
             .iter()
             .enumerate()
-            .filter_map(|(m, module)| module.ir.start.map(|s| self.func(m, s)))
+            .map(|(m, module)| module.ir.start.map(|s| self.func(m, s)).transpose())
             .collect()
     }
 }
@@ -699,7 +699,7 @@ pub(crate) fn rewrite_bodies(modules: &[LinkModule<'_>]) -> Result<Rewritten, Tr
                 .collect::<Result<Vec<_>, _>>()?,
         );
     }
-    let starts = layout.start_funcs(modules)?;
+    let starts: Vec<u32> = layout.start_funcs(modules)?.into_iter().flatten().collect();
     let start_body = (starts.len() > 1).then(|| start_body(&starts));
     Ok(Rewritten { bodies, start_body })
 }
@@ -793,7 +793,8 @@ pub(crate) fn link<'b>(
             .ok_or_else(|| unsupported("no module to link"));
     }
     let layout = Layout::new(&modules)?;
-    let starts = layout.start_funcs(&modules)?;
+    let module_starts = layout.start_funcs(&modules)?;
+    let starts: Vec<u32> = module_starts.iter().copied().flatten().collect();
     let carried: Vec<Vec<(String, String)>> = modules.iter().map(|m| m.carried.clone()).collect();
     let mut modules = modules.into_iter();
     let mut ir = modules
@@ -824,7 +825,7 @@ pub(crate) fn link<'b>(
     merge_memories(&mut ir, &appended);
     merge_tags(&mut ir, &appended);
     merge_tables(&layout, &mut ir, &appended)?;
-    merge_segments(&layout, &mut ir, &appended)?;
+    merge_segments(&layout, &mut ir, &appended, &module_starts)?;
 
     ir.start = match (starts.as_slice(), &rewritten.start_body) {
         ([], _) => None,
@@ -1121,8 +1122,21 @@ fn merge_segments<'b>(
     layout: &Layout,
     ir: &mut ModuleIr<'b>,
     appended: &[(usize, ModuleIr<'b>)],
+    starts: &[Option<u32>],
 ) -> Result<(), TranspileError> {
-    ir.segment_ends.push((ir.elements.len(), ir.data.len()));
+    let mut starts = starts.iter().copied();
+    let mut push_linked = |ir: &mut ModuleIr<'b>| {
+        let start = starts.next().ok_or_else(|| {
+            TranspileError::Internal("a linked module without a start entry".into())
+        })?;
+        ir.linked.push(codegen::LinkedPart {
+            elems_end: ir.elements.len(),
+            data_end: ir.data.len(),
+            start,
+        });
+        Ok::<_, TranspileError>(())
+    };
+    push_linked(ir)?;
     for (m, a) in appended {
         let m = *m;
         for seg in &a.elements {
@@ -1176,7 +1190,7 @@ fn merge_segments<'b>(
                 bytes: seg.bytes,
             });
         }
-        ir.segment_ends.push((ir.elements.len(), ir.data.len()));
+        push_linked(ir)?;
     }
     Ok(())
 }
