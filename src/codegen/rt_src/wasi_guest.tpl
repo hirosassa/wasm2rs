@@ -35,6 +35,8 @@ fn wasi_errno(e: &std::io::Error) -> i32 {
             Some(30) => return 69,
             Some(31) => return 34,
             Some(32) => return 64,
+            // ELOOP
+            Some(n) if n == if cfg!(target_os = "macos") { 62 } else { 40 } => return 32,
             _ => {}
         }
     }
