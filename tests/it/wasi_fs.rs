@@ -2363,19 +2363,20 @@ fn main() {
     });
 }
 
-// `(dirflags, oflags) -> errno` for the file named at `name` in `fs_module`'s data.
-fn open_module(name: u32) -> String {
+// `open(dirflags, oflags) -> errno` for `path`.
+fn open_module(path: &str) -> String {
     fs_module(
         "",
         &format!(
-            r#"(func (export "open") (param $dirflags i32) (param $oflags i32) (result i32)
-                 (call $po (i32.const 3) (local.get $dirflags) (i32.const {name}) (i32.const {len})
+            r#"(data (i32.const 200) "{path}")
+               (func (export "open") (param $dirflags i32) (param $oflags i32) (result i32)
+                 (call $po (i32.const 3) (local.get $dirflags) (i32.const 200) (i32.const {len})
                            (local.get $oflags)
                            ;; a directory cannot be opened with the write right
                            (select (i64.const 2) (i64.const 64)
                                    (i32.and (local.get $oflags) (i32.const 2)))
                            (i64.const 0) (i32.const 0) (i32.const 300)))"#,
-            len = if name == 120 { 4 } else { 5 },
+            len = path.len(),
         ),
     )
 }
@@ -2394,7 +2395,7 @@ fn main() {
     assert_eq!(i.func1(1, 0x2 | 0x1), 28, "EINVAL");
 }
 "#;
-    exec("open_directory_file", &open_module(100), extra, |d| {
+    exec("open_directory_file", &open_module("f.txt"), extra, |d| {
         std::fs::write(d.join("f.txt"), b"x").expect("seed");
     });
     let missing = r#"
@@ -2406,7 +2407,12 @@ fn main() {
     assert_eq!(i.func1(1, 0x2), 0, "a directory opens");
 }
 "#;
-    exec("open_directory_missing", &open_module(100), missing, |_| {});
+    exec(
+        "open_directory_missing",
+        &open_module("f.txt"),
+        missing,
+        |_| {},
+    );
 }
 
 // Without SYMLINK_FOLLOW a final symlink is ELOOP, and its target is left alone.
@@ -2424,7 +2430,7 @@ fn main() {
     assert_eq!(i.func1(1, 0), 0, "SYMLINK_FOLLOW reaches the target");
 }
 "#;
-    exec("open_nofollow", &open_module(120), extra, |d| {
+    exec("open_nofollow", &open_module("link"), extra, |d| {
         std::fs::write(d.join("f.txt"), b"x").expect("seed");
         std::os::unix::fs::symlink("f.txt", d.join("link")).expect("symlink");
     });
@@ -2443,7 +2449,7 @@ fn main() {
     assert_eq!(i.func1(1, 0x4), 0, "an existing file opens");
 }
 "#;
-    exec("open_excl_only", &open_module(100), extra, |_| {});
+    exec("open_excl_only", &open_module("f.txt"), extra, |_| {});
 }
 
 // An oflags bit preview1 does not define is ENOTSUP, as for fdflags.
@@ -2458,7 +2464,59 @@ fn main() {
     }
 }
 "#;
-    exec("open_undefined_oflags", &open_module(100), extra, |d| {
+    exec("open_undefined_oflags", &open_module("f.txt"), extra, |d| {
+        std::fs::write(d.join("f.txt"), b"x").expect("seed");
+    });
+}
+
+// CREAT | EXCL never follows a final symlink, even with SYMLINK_FOLLOW: the name exists.
+#[cfg(unix)]
+#[test]
+fn path_open_creat_excl_does_not_create_through_a_dangling_symlink() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    for dirflags in [0, 1] {
+        assert_eq!(i.func1(dirflags, 0x1 | 0x4), 20, "EEXIST for dirflags {dirflags}");
+        assert!(!std::path::Path::new("f.txt").exists(), "nothing was created");
+    }
+}
+"#;
+    exec("open_excl_dangling", &open_module("link"), extra, |d| {
+        std::os::unix::fs::symlink("f.txt", d.join("link")).expect("symlink");
+    });
+}
+
+// A trailing `/` names a directory: a final symlink is followed without SYMLINK_FOLLOW,
+// as POSIX does, and a file is ENOTDIR.
+#[cfg(unix)]
+#[test]
+fn path_open_trailing_slash_names_a_directory() {
+    let extra = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func1(0, 0x2), 0, "a symlink to a directory followed by a slash");
+    assert_eq!(i.func1(0, 0), 31, "followed, so the write right is EISDIR");
+}
+"#;
+    for (test, path) in [
+        ("open_slash_link", "link/"),
+        ("open_slash_dot_link", "link/."),
+    ] {
+        exec(test, &open_module(path), extra, |d| {
+            std::fs::create_dir(d.join("sub")).expect("sub");
+            std::os::unix::fs::symlink("sub", d.join("link")).expect("symlink");
+        });
+    }
+    let file = r#"
+fn main() {
+    let mut i = Instance::new();
+    assert_eq!(i.func1(1, 0x8), 54, "ENOTDIR");
+    assert_eq!(std::fs::read_to_string("f.txt").unwrap(), "x", "nothing was truncated");
+    assert_eq!(i.func1(1, 0x1), 28, "EINVAL");
+}
+"#;
+    exec("open_slash_file", &open_module("f.txt/"), file, |d| {
         std::fs::write(d.join("f.txt"), b"x").expect("seed");
     });
 }

@@ -755,9 +755,11 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
         return 8;
     }
 // dirflags SYMLINK_FOLLOW: without it a final symlink is left to the open, which is ELOOP.
-@contain(full, a2, a3, (a1 & 1 != 0))@
+// CREAT|EXCL never follows one (the name exists, dangling or not), and a trailing `/` always does.
+@contain(full, a2, a3, (a1 & 1 != 0 && a4 & 0x5 != 0x5) || full_s.ends_with('/') || full_s.ends_with("/."))@
     let creat = a4 & 0x1 != 0;
-    let directory = a4 & 0x2 != 0;
+    // `components()` drops a trailing `/`, which only a directory may carry.
+    let directory = a4 & 0x2 != 0 || full_s.ends_with('/') || full_s.ends_with("/.");
     let excl = a4 & 0x4 != 0;
     let trunc = a4 & 0x8 != 0;
     let want_write = (a5 as u64) & (1 << 6) != 0;

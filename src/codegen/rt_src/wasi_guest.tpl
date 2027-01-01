@@ -4,7 +4,7 @@ fn wasi_span(start: u64, len: u64) -> std::ops::Range<usize> {
 }
 
 /// The WASI errno of an I/O error. The OS errno is preferred (the values below
-/// are shared by Linux and macOS); the `ErrorKind` is the fallback.
+/// are shared by Linux and macOS, except ELOOP's); the `ErrorKind` is the fallback.
 fn wasi_errno(e: &std::io::Error) -> i32 {
     #[cfg(unix)]
     {
@@ -35,8 +35,8 @@ fn wasi_errno(e: &std::io::Error) -> i32 {
             Some(30) => return 69,
             Some(31) => return 34,
             Some(32) => return 64,
-            // ELOOP
-            Some(n) if n == if cfg!(target_os = "macos") { 62 } else { 40 } => return 32,
+            // ELOOP: 62 on the BSDs too, where 40 is EMSGSIZE.
+            Some(n) if n == if cfg!(any(target_os = "linux", target_os = "android")) { 40 } else { 62 } => return 32,
             _ => {}
         }
     }
