@@ -36,6 +36,12 @@ const WASI_AT_SYMLINK_NOFOLLOW: i32 = Self::WASI_FLAGS[8];
 const WASI_UTIME_NOW: i32 = Self::WASI_FLAGS[9];
 const WASI_UTIME_OMIT: i32 = Self::WASI_FLAGS[10];
 
+/// Whether a guest path asks for a directory: lexical containment drops the trailing `/` or
+/// `/.`, so each function applies the rule to the path as given.
+fn wasi_names_dir(path: &str) -> bool {
+    path.ends_with('/') || path.ends_with("/.")
+}
+
 /// `rel` (already lexically contained: normal components only) below the preopen, as the
 /// directory that holds its final name and that name. A symlink met on the way is read
 /// and its target spliced into the walk, so it may lead anywhere inside the preopen but

@@ -2699,3 +2699,150 @@ fn path_link_trailing_slash_names_a_directory() {
         });
     }
 }
+
+const PATH_ARG_NAMES: [&str; 11] = [
+    "f.txt",
+    "f.txt/",
+    "g.txt/",
+    "sub/",
+    "sub2/",
+    "filelink/",
+    "dirlink/",
+    "x",
+    "x/",
+    "sub2",
+    "sub",
+];
+
+/// The path functions as exports over `(path, len)` pairs, every name of `PATH_ARG_NAMES` in
+/// memory, and `at(name)` in the generated program giving its pair.
+fn path_args_program(main: &str) -> (String, String) {
+    let mut data = String::new();
+    let mut arms = String::new();
+    let mut off = 200;
+    for name in PATH_ARG_NAMES {
+        data.push_str(&format!(r#"(data (i32.const {off}) "{name}")"#));
+        arms.push_str(&format!("{name:?} => ({off}, {}), ", name.len()));
+        off += name.len();
+    }
+    let wat = fs_module(
+        r#"(import "wasi_snapshot_preview1" "path_unlink_file"
+             (func $unlink (param i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "path_rename"
+             (func $rename (param i32 i32 i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "path_symlink"
+             (func $symlink (param i32 i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "path_readlink"
+             (func $readlink (param i32 i32 i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "path_link"
+             (func $link (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "path_filestat_get"
+             (func $st (param i32 i32 i32 i32 i32) (result i32)))
+           (import "wasi_snapshot_preview1" "path_filestat_set_times"
+             (func $pst (param i32 i32 i32 i32 i64 i64 i32) (result i32)))"#,
+        &format!(
+            r#"{data}
+            (func (export "unlink") (param $p i32) (param $n i32) (result i32)
+              (call $unlink (i32.const 3) (local.get $p) (local.get $n)))
+            (func (export "rename") (param $p i32) (param $n i32) (param $q i32) (param $m i32) (result i32)
+              (call $rename (i32.const 3) (local.get $p) (local.get $n)
+                            (i32.const 3) (local.get $q) (local.get $m)))
+            (func (export "symlink") (param $p i32) (param $n i32) (result i32)
+              (call $symlink (i32.const 100) (i32.const 5) (i32.const 3) (local.get $p) (local.get $n)))
+            (func (export "readlink") (param $p i32) (param $n i32) (result i32)
+              (call $readlink (i32.const 3) (local.get $p) (local.get $n)
+                              (i32.const 600) (i32.const 64) (i32.const 700)))
+            (func (export "link") (param $flags i32) (param $p i32) (param $n i32) (param $q i32) (param $m i32) (result i32)
+              (call $link (i32.const 3) (local.get $flags) (local.get $p) (local.get $n)
+                          (i32.const 3) (local.get $q) (local.get $m)))
+            (func (export "open") (param $flags i32) (param $p i32) (param $n i32) (result i32)
+              (call $po (i32.const 3) (local.get $flags) (local.get $p) (local.get $n)
+                        (i32.const 0) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 300)))
+            (func (export "stat") (param $flags i32) (param $p i32) (param $n i32) (result i32)
+              (call $st (i32.const 3) (local.get $flags) (local.get $p) (local.get $n) (i32.const 400)))
+            (func (export "times") (param $flags i32) (param $p i32) (param $n i32) (result i32)
+              (call $pst (i32.const 3) (local.get $flags) (local.get $p) (local.get $n)
+                         (i64.const 4000000000000000000) (i64.const 0) (i32.const 1)))"#
+        ),
+    );
+    let extra = format!(
+        r#"fn at(name: &str) -> (i32, i32) {{
+    match name {{ {arms}_ => unreachable!() }}
+}}
+fn main() {{
+    let mut i = Instance::new();
+{main}
+}}
+"#
+    );
+    (wat, extra)
+}
+
+fn seed_path_args(d: &std::path::Path) {
+    std::fs::create_dir(d.join("sub")).expect("sub");
+    std::fs::write(d.join("f.txt"), b"x").expect("seed");
+    std::os::unix::fs::symlink("sub", d.join("dirlink")).expect("dirlink");
+    std::os::unix::fs::symlink("f.txt", d.join("filelink")).expect("filelink");
+}
+
+// A trailing `/` asks for a directory: nothing else is removed, renamed, read or created.
+#[cfg(unix)]
+#[test]
+fn path_functions_honour_a_trailing_slash() {
+    let (wat, extra) = path_args_program(
+        r#"    let unlink = |i: &mut Instance, p| { let (p, n) = at(p); i.func8(p, n) };
+    assert_eq!(unlink(&mut i, "f.txt/"), 54);
+    assert_eq!(unlink(&mut i, "filelink/"), 54);
+    assert_eq!(unlink(&mut i, "dirlink/"), 54);
+    assert_eq!(unlink(&mut i, "g.txt/"), 44);
+    assert_ne!(unlink(&mut i, "sub/"), 0);
+
+    let rename = |i: &mut Instance, a, b| { let (p, n) = at(a); let (q, m) = at(b); i.func9(p, n, q, m) };
+    assert_eq!(rename(&mut i, "f.txt/", "x"), 54);
+    assert_eq!(rename(&mut i, "f.txt", "x/"), 54);
+    assert_eq!(rename(&mut i, "filelink/", "x"), 54);
+    assert_eq!(rename(&mut i, "g.txt/", "x"), 44);
+
+    let (p, n) = at("x/");
+    assert_eq!(i.func10(p, n), 44, "symlink");
+    let (p, n) = at("f.txt/");
+    assert_eq!(i.func10(p, n), 20, "symlink over a name");
+
+    let readlink = |i: &mut Instance, p| { let (p, n) = at(p); i.func11(p, n) };
+    assert_eq!(readlink(&mut i, "dirlink/"), 28, "followed to a directory");
+    assert_eq!(readlink(&mut i, "filelink/"), 54);
+    assert_eq!(readlink(&mut i, "f.txt/"), 54);
+
+    let link = |i: &mut Instance, a, b| { let (p, n) = at(a); let (q, m) = at(b); i.func12(0, p, n, q, m) };
+    assert_eq!(link(&mut i, "f.txt", "x/"), 44);
+    assert_eq!(link(&mut i, "f.txt", "f.txt/"), 20);
+
+    for name in ["f.txt", "filelink", "dirlink", "sub"] {
+        assert!(std::fs::symlink_metadata(name).is_ok(), "{name} is still there");
+    }
+    assert!(std::fs::symlink_metadata("x").is_err(), "nothing was created");
+    assert_eq!(rename(&mut i, "sub/", "sub2/"), 0, "a directory may be renamed");
+    assert!(std::fs::metadata("sub2").expect("sub2").is_dir());"#,
+    );
+    exec("path_trailing_slash", &wat, &extra, seed_path_args);
+}
+
+// An undefined lookupflags bit is EINVAL, as in wasmtime, before anything is done.
+#[cfg(unix)]
+#[test]
+fn path_functions_reject_undefined_lookupflags() {
+    let (wat, extra) = path_args_program(
+        r#"    let (p, n) = at("f.txt");
+    let (q, m) = at("x");
+    for flags in [2, 3, 0x100, i32::MIN] {
+        assert_eq!(i.func12(flags, p, n, q, m), 28, "link {flags:#x}");
+        assert_eq!(i.func13(flags, p, n), 28, "open {flags:#x}");
+        assert_eq!(i.func14(flags, p, n), 28, "stat {flags:#x}");
+        assert_eq!(i.func15(flags, p, n), 28, "set_times {flags:#x}");
+    }
+    assert!(std::fs::symlink_metadata("x").is_err(), "nothing was created");
+    let future = std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
+    assert_ne!(std::fs::metadata("f.txt").unwrap().accessed().unwrap(), future);"#,
+    );
+    exec("path_lookupflags", &wat, &extra, seed_path_args);
+}
