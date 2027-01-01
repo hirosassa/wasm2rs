@@ -281,7 +281,7 @@ const TRUNC_RTS: [Rt; 8] = [
 ];
 
 /// The explicit-check integer division/remainder helpers (typed traps only).
-const DIV_REM_RTS: [Rt; 8] = [
+pub(super) const DIV_REM_RTS: [Rt; 8] = [
     Rt::I32DivS,
     Rt::I32DivU,
     Rt::I32RemS,

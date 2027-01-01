@@ -941,22 +941,40 @@ impl ModuleDeps {
     /// the running totals.
     fn merge(&mut self, src: &str, meta: GenMeta) {
         self.helpers.extend(meta.helpers);
-        // A SIMD helper (the splats are `Rt` ones) is recorded when its operator is read, but
-        // a dropped result emits no call, and an uncalled helper is a `dead_code` warning.
+        // A SIMD, float or division helper is recorded when its operator is read, but a dropped
+        // result emits no call (for a division, only one that cannot trap), and an uncalled
+        // helper is a `dead_code` warning. The other `Rt` entries stay: their call sites can
+        // trap, or other runtime items refer to them.
         let called = |name: &str| {
             let call = format!("{name}(");
-            src.contains(&call) || meta.free_fns.contains(&call)
+            // Not the tail of a longer name, such as `func0__my_f32_min(`.
+            let in_text = |text: &str| {
+                text.match_indices(&call).any(|(at, _)| {
+                    !text.get(..at).is_some_and(|before| {
+                        before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    })
+                })
+            };
+            in_text(src) || in_text(&meta.free_fns)
         };
         self.rt.extend(meta.rt.into_iter().filter(|&rt| {
-            !matches!(
-                rt,
-                Rt::SplatI8x16
-                    | Rt::SplatI16x8
-                    | Rt::SplatI32x4
-                    | Rt::SplatI64x2
-                    | Rt::SplatF32x4
-                    | Rt::SplatF64x2
-            ) || called(rt_name(rt))
+            let droppable = super::runtime::DIV_REM_RTS.contains(&rt)
+                || matches!(
+                    rt,
+                    Rt::F32Min
+                        | Rt::F32Max
+                        | Rt::F64Min
+                        | Rt::F64Max
+                        | Rt::QuietF32
+                        | Rt::QuietF64
+                        | Rt::SplatI8x16
+                        | Rt::SplatI16x8
+                        | Rt::SplatI32x4
+                        | Rt::SplatI64x2
+                        | Rt::SplatF32x4
+                        | Rt::SplatF64x2
+                );
+            !droppable || called(rt_name(rt))
         }));
         self.simd
             .extend(meta.simd.into_iter().filter(|name| called(name)));
