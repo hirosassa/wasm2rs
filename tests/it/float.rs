@@ -187,3 +187,47 @@ fn nearest_rounds_ties_to_even() {
          assert_eq!(func1(0.5), 0.0);",
     );
 }
+
+// Like a dropped SIMD result: the operation emits no call, so its helper must not be emitted.
+// The build denies `dead_code` warnings.
+#[test]
+fn a_dropped_scalar_result_emits_no_helper() {
+    compile_run(
+        "dropped_scalar_result",
+        r#"
+        (module
+          (func (param f32 f64) (result f32)
+            (drop (f32.min (local.get 0) (local.get 0)))
+            (drop (f32.max (local.get 0) (local.get 0)))
+            (drop (f64.min (local.get 1) (local.get 1)))
+            (drop (f64.max (local.get 1) (local.get 1)))
+            (drop (f32.nearest (local.get 0)))
+            (drop (f64.nearest (local.get 1)))
+            (drop (f32.demote_f64 (local.get 1)))
+            (drop (f64.promote_f32 (local.get 0)))
+            (local.get 0))
+          (func (param f32) (result f32)
+            (f32.min (local.get 0) (f32.const 1))))
+        "#,
+        "assert_eq!(func0(2.0, 3.0), 2.0);\n    assert_eq!(func1(3.0), 1.0);",
+    );
+}
+
+// `func0__my_f32_min(` ends in `f32_min(`, which is not a call of the helper.
+#[test]
+fn a_function_named_like_a_helper_does_not_keep_it() {
+    let wasm = wat::parse_str(
+        r#"
+        (module
+          (func $my_f32_min (param f32) (result f32) (local.get 0))
+          (func (param f32) (result f32)
+            (drop (f32.min (local.get 0) (local.get 0)))
+            (call $my_f32_min (local.get 0))))
+        "#,
+    )
+    .expect("valid wat");
+    let opts = wasm2rs::TranspileOptions::default().with_func_names(true);
+    let src = wasm2rs::transpile_with_options(&wasm, &opts).expect("transpile ok");
+    assert!(src.contains("my_f32_min("), "{src}");
+    assert!(!src.contains("fn f32_min("), "{src}");
+}

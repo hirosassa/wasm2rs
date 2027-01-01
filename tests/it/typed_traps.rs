@@ -1851,3 +1851,28 @@ fn an_active_element_segment_out_of_bounds_is_a_typed_table_trap() {
         );
     }
 }
+
+// A constant divisor cannot trap, so a dropped quotient emits no call of its helper.
+// The build denies `dead_code` warnings.
+#[test]
+fn a_dropped_division_by_a_constant_emits_no_helper() {
+    compile_run_typed(
+        "typed_traps_dropped_division",
+        r#"
+        (module
+          (func (param i32 i64) (result i32)
+            (drop (i32.div_s (local.get 0) (i32.const 3)))
+            (drop (i32.rem_s (local.get 0) (i32.const 3)))
+            (drop (i32.rem_u (local.get 0) (i32.const 3)))
+            (drop (i32.div_u (local.get 0) (i32.const 3)))
+            (drop (i64.div_s (local.get 1) (i64.const 3)))
+            (drop (i64.div_u (local.get 1) (i64.const 3)))
+            (drop (i64.rem_s (local.get 1) (i64.const 3)))
+            (drop (i64.rem_u (local.get 1) (i64.const 3)))
+            (local.get 0))
+          (func (param i32) (result i32)
+            (i32.div_u (local.get 0) (i32.const 3))))
+        "#,
+        "assert_eq!(func0(7, 9), 7);\n    assert_eq!(func1(7), 2);",
+    );
+}
