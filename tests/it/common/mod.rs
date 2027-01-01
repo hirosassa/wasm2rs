@@ -641,18 +641,23 @@ fn run_expecting_trap(name: &str, program: &str, needle: &str) {
 /// reported by [`typed_main`]. Pinning both keeps the test meaningful whichever
 /// mode is the default.
 pub fn expect_trap_with(name: &str, wat: &str, main_body: &str, needle: &str) {
+    expect_trap_per_mode(name, wat, main_body, needle, typed_needle(needle));
+}
+
+/// [`expect_trap_with`] for a reason the two modes word too differently to map.
+pub fn expect_trap_per_mode(name: &str, wat: &str, main_body: &str, untyped: &str, typed: &str) {
     let wasm = wat::parse_str(wat).expect("valid wat");
-    let untyped = transpile_traps(&wasm, false);
     run_expecting_trap(
         name,
-        &format!("{untyped}\nfn main() {{\n{main_body}\n}}\n"),
-        needle,
+        &format!(
+            "{}\nfn main() {{\n{main_body}\n}}\n",
+            transpile_traps(&wasm, false)
+        ),
+        untyped,
     );
-
-    let typed = transpile_traps(&wasm, true);
     run_expecting_trap(
         &format!("{name}_typed"),
-        &typed_main(&typed, main_body),
-        typed_needle(needle),
+        &typed_main(&transpile_traps(&wasm, true), main_body),
+        typed,
     );
 }
