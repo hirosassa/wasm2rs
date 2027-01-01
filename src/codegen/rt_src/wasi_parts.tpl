@@ -43,6 +43,15 @@
         }
     }
 
+// After `contain(@1@, ..)` with the final name followed for a final `.`: such a path looks `.`
+// up in a directory, which must be there and may be searched.
+//# search_dot
+    if Self::wasi_ends_in_dot(&@1@_s) {
+        if let Err(e) = Self::wasi_dot_dir(&@1@) {
+            return e;
+        }
+    }
+
 // After `contain(@1@, ..)` of a name about to be created: none is made with a trailing `/`,
 // which only a directory may carry (EEXIST if the name is taken, else why it is not there).
 // A final `.` needs the directory before it, so `@1@` must be resolved with its final name

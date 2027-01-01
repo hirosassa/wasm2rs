@@ -2700,7 +2700,7 @@ fn path_link_trailing_slash_names_a_directory() {
     }
 }
 
-const PATH_ARG_NAMES: [&str; 27] = [
+const PATH_ARG_NAMES: [&str; 35] = [
     "f.txt",
     "f.txt/",
     "g.txt/",
@@ -2728,6 +2728,14 @@ const PATH_ARG_NAMES: [&str; 27] = [
     "locked/./",
     "dangling/.",
     "filelink/.",
+    "locked/",
+    "locked/x",
+    "nox/.",
+    "nox/x",
+    "f.txt/x",
+    "g/x",
+    "g",
+    "dangling",
 ];
 
 /// The path functions as exports over `(path, len)` pairs, every name of `PATH_ARG_NAMES` in
@@ -2788,7 +2796,10 @@ fn path_args_program(main: &str) -> (String, String) {
             (func (export "rmdir") (param $p i32) (param $n i32) (result i32)
               (call $rmdir (i32.const 3) (local.get $p) (local.get $n)))
             (func (export "symlink_empty_target") (param $p i32) (param $n i32) (result i32)
-              (call $symlink (i32.const 100) (i32.const 0) (i32.const 3) (local.get $p) (local.get $n)))"#
+              (call $symlink (i32.const 100) (i32.const 0) (i32.const 3) (local.get $p) (local.get $n)))
+            (func (export "open_as") (param $p i32) (param $n i32) (param $oflags i32) (param $rights i64) (result i32)
+              (call $po (i32.const 3) (i32.const 0) (local.get $p) (local.get $n)
+                        (local.get $oflags) (local.get $rights) (i64.const 0) (i32.const 0) (i32.const 300)))"#
         ),
     );
     let extra = format!(
@@ -2997,24 +3008,180 @@ fn path_functions_answer_linux_errnos() {
         assert!(std::fs::symlink_metadata(name).is_err(), "{name} was not created");
     }"#,
     );
-    // Restored on a failing run too: `cargo clean` cannot remove a mode-000 directory.
-    struct Restore(std::path::PathBuf);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-        }
-    }
     let mut restore = None;
     exec("path_linux_errnos", &wat, &extra, |d| {
-        use std::os::unix::fs::PermissionsExt;
         seed_path_args(d);
         std::os::unix::fs::symlink("..", d.join("outlink")).expect("outlink");
         std::os::unix::fs::symlink("nothing", d.join("dangling")).expect("dangling");
-        std::fs::create_dir(d.join("locked")).expect("locked");
-        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o000))
-            .expect("chmod");
-        restore = Some(Restore(d.join("locked")));
+        restore = Some(Restricted::create(d.join("locked"), 0o000));
+    });
+}
+
+/// A directory seeded with a restrictive mode, opened up again on drop, on a failing run too:
+/// `cargo clean` cannot remove a mode-000 directory.
+#[cfg(unix)]
+struct Restricted(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Restricted {
+    fn create(dir: std::path::PathBuf, mode: u32) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir(&dir).expect("restricted dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        Self(dir)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Restricted {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+// Looking a final `.` up needs search permission on the directory before it, and a call with two
+// paths walks the first one to the directory holding its final name before it looks at the second.
+// On Linux the calls are made natively too (utimensat aside: it walks like stat).
+#[cfg(unix)]
+#[test]
+fn path_functions_search_in_linux_order() {
+    let (wat, extra) = path_args_program(
+        r#"    let stat = |i: &mut Instance, f, p| { let (p, n) = at(p); i.func16(f, p, n) };
+    let times = |i: &mut Instance, f, p| { let (p, n) = at(p); i.func17(f, p, n) };
+    let readlink = |i: &mut Instance, p| { let (p, n) = at(p); i.func13(p, n) };
+    let link = |i: &mut Instance, f, a, b| { let (p, n) = at(a); let (q, m) = at(b); i.func14(f, p, n, q, m) };
+    let rename = |i: &mut Instance, a, b| { let (p, n) = at(a); let (q, m) = at(b); i.func11(p, n, q, m) };
+
+    // Root may search anything, and then there is nothing to refuse.
+    let refused = std::fs::metadata("locked/.").is_err();
+    // `locked` has no permission at all; `nox` may be read and written, but not searched.
+    let dots: &[&str] = if refused { &["locked/.", "locked/./", "nox/."] } else { &[] };
+    for &name in dots {
+        for f in [0, 1] {
+            assert_eq!(stat(&mut i, f, name), 2, "stat {f} {name}");
+            assert_eq!(times(&mut i, f, name), 2, "set_times {f} {name}");
+            assert_eq!(link(&mut i, f, name, "x"), 2, "link {f} {name}");
+        }
+        assert_eq!(readlink(&mut i, name), 2, "readlink {name}");
+    }
+    // A trailing `/` alone looks nothing up in the directory.
+    assert_eq!(stat(&mut i, 0, "locked/"), 0);
+
+    if refused {
+        for name in ["locked/x", "nox/x"] {
+            assert_eq!(rename(&mut i, "sub/.", name), 2, "rename onto {name}");
+            assert_eq!(rename(&mut i, name, "sub/."), 2, "rename {name}");
+            assert_eq!(rename(&mut i, name, "f.txt/x"), 2, "rename {name}, bad new path");
+            assert_eq!(rename(&mut i, name, ""), 2, "rename {name}, empty new path");
+        }
+        assert_eq!(rename(&mut i, "locked/.", "f.txt/x"), 2);
+    }
+    // `path_open` looks `.` up too, whatever is asked of the file; only CREAT|DIRECTORY is
+    // refused ahead of the lookup. (oflags: CREAT 1, DIRECTORY 2, EXCL 4, TRUNC 8.)
+    let (read, write) = (2i64, 64i64);
+    for &name in dots {
+        let (p, n) = at(name);
+        for (oflags, rights) in [(0, read), (0, write), (2, read), (1, read), (1, write), (5, write), (8, write)] {
+            assert_eq!(i.func21(p, n, oflags, rights), 2, "open {name} {oflags} {rights}");
+        }
+        assert_eq!(i.func21(p, n, 3, read), 28, "open {name} CREAT|DIRECTORY");
+    }
+
+    // `path_link` looks its old path up in full before it looks at the new one.
+    if refused {
+        for name in ["locked/x", "nox/x"] {
+            assert_eq!(link(&mut i, 0, name, "f.txt/x"), 2, "link {name}, bad new path");
+            assert_eq!(link(&mut i, 0, name, ""), 2, "link {name}, empty new path");
+        }
+    }
+    for new in ["f.txt/x", "sub/.", "sub/"] {
+        assert_eq!(link(&mut i, 0, "g", new), 44, "link g {new}");
+    }
+    // A dangling symlink is there unless it is followed.
+    assert_eq!(link(&mut i, 0, "dangling", "f.txt/x"), 54);
+    assert_eq!(link(&mut i, 1, "dangling", "f.txt/x"), 44);
+
+    // The first path's walk fails before the second path is looked at, empty or not.
+    assert_eq!(rename(&mut i, "g/.", "f.txt/x"), 44);
+    assert_eq!(rename(&mut i, "f.txt/x", "locked/."), 54);
+    assert_eq!(rename(&mut i, "f.txt/x", ""), 54);
+    assert_eq!(link(&mut i, 0, "f.txt/x", ""), 54);
+    assert_eq!(rename(&mut i, "g/x", ""), 44);
+    // And the second path's fails where the first one's walk succeeds.
+    assert_eq!(rename(&mut i, "sub/.", ""), 44);
+    assert_eq!(rename(&mut i, "g", ""), 44);
+    assert_eq!(rename(&mut i, "sub/.", "f.txt/x"), 54);
+
+    // A searchable directory is looked up as before.
+    assert_eq!(stat(&mut i, 0, "sub/."), 0);
+    assert_eq!(times(&mut i, 0, "sub/."), 0);
+    assert_eq!(readlink(&mut i, "sub/."), 28);
+    assert_eq!(link(&mut i, 0, "sub/.", "x"), 63);
+    let (p, n) = at("sub/.");
+    assert_eq!(i.func21(p, n, 0, read), 0);
+    assert_eq!(i.func21(p, n, 2, read), 0);
+    assert_eq!(i.func21(p, n, 0, write), 31);
+    let (p, n) = at("locked/");
+    if refused {
+        assert_eq!(i.func21(p, n, 0, write), 31, "no lookup in the directory for a `/` alone");
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::fs;
+        fn errno<T>(r: std::io::Result<T>) -> Option<i32> { r.err().and_then(|e| e.raw_os_error()) }
+        let (enoent, eacces, enotdir) = (Some(2), Some(13), Some(20));
+        for &name in dots {
+            assert_eq!(errno(fs::metadata(name)), eacces, "stat {name}");
+            assert_eq!(errno(fs::symlink_metadata(name)), eacces, "lstat {name}");
+            assert_eq!(errno(fs::read_link(name)), eacces, "readlink {name}");
+            assert_eq!(errno(fs::hard_link(name, "x")), eacces, "link {name}");
+        }
+        assert_eq!(errno(fs::metadata("locked/")), None);
+        for &name in dots {
+            let mut o = fs::OpenOptions::new();
+            assert_eq!(errno(o.read(true).open(name)), eacces, "open {name}");
+            assert_eq!(errno(o.write(true).open(name)), eacces, "open to write {name}");
+            assert_eq!(errno(o.truncate(true).open(name)), eacces, "open to truncate {name}");
+            assert_eq!(errno(o.truncate(false).create(true).open(name)), eacces, "open to create {name}");
+            assert_eq!(errno(o.create_new(true).open(name)), eacces, "open a new {name}");
+        }
+        if refused {
+            for name in ["locked/x", "nox/x"] {
+                assert_eq!(errno(fs::rename("sub/.", name)), eacces);
+                assert_eq!(errno(fs::rename(name, "sub/.")), eacces);
+                assert_eq!(errno(fs::rename(name, "f.txt/x")), eacces);
+                assert_eq!(errno(fs::rename(name, "")), eacces);
+            }
+            assert_eq!(errno(fs::rename("locked/.", "f.txt/x")), eacces);
+        }
+        if refused {
+            for name in ["locked/x", "nox/x"] {
+                assert_eq!(errno(fs::hard_link(name, "f.txt/x")), eacces);
+                assert_eq!(errno(fs::hard_link(name, "")), eacces);
+            }
+        }
+        for new in ["f.txt/x", "sub/.", "sub/"] {
+            assert_eq!(errno(fs::hard_link("g", new)), enoent, "link g {new}");
+        }
+        assert_eq!(errno(fs::hard_link("dangling", "f.txt/x")), enotdir);
+        assert_eq!(errno(fs::rename("g/.", "f.txt/x")), enoent);
+        assert_eq!(errno(fs::rename("f.txt/x", "locked/.")), enotdir);
+        assert_eq!(errno(fs::rename("f.txt/x", "")), enotdir);
+        assert_eq!(errno(fs::hard_link("f.txt/x", "")), enotdir);
+        assert_eq!(errno(fs::rename("g/x", "")), enoent);
+        assert_eq!(errno(fs::rename("sub/.", "")), enoent);
+        assert_eq!(errno(fs::rename("g", "")), enoent);
+        assert_eq!(errno(fs::rename("sub/.", "f.txt/x")), enotdir);
+    }"#,
+    );
+    let mut restore = Vec::new();
+    exec("path_search_order", &wat, &extra, |d| {
+        seed_path_args(d);
+        std::os::unix::fs::symlink("nothing", d.join("dangling")).expect("dangling");
+        restore.push(Restricted::create(d.join("locked"), 0o000));
+        restore.push(Restricted::create(d.join("nox"), 0o600));
     });
 }
 

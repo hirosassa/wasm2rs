@@ -766,6 +766,11 @@ fn wasi_path_open(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i6
     let directory = a4 & 0x2 != 0 || Self::wasi_names_dir(&full_s);
     let excl = a4 & 0x4 != 0;
     let trunc = a4 & 0x8 != 0;
+    // A final `.` is looked up whatever is asked of the file: only CREAT|DIRECTORY is refused
+    // ahead of the lookup.
+    if a4 & 0x3 != 0x3 {
+@search_dot(full)@
+    }
     let want_write = (a5 as u64) & (1 << 6) != 0;
     let mut flags = if want_write || creat || trunc { 2 } else { 0 };
     // EXCL only narrows CREAT: by itself it must not create anything.
@@ -831,6 +836,7 @@ fn wasi_path_filestat_get(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32
         return 28;
     }
 @contain(rel, a2, a3, a1 & 1 != 0 || Self::wasi_names_dir(&rel_s))@
+@search_dot(rel)@
     let (filetype, size) = match Self::wasi_statat(&rel.0, &rel.1) {
         Ok(s) => s,
         Err(e) => return Self::wasi_errno(&e),
@@ -928,19 +934,15 @@ fn wasi_path_rename(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: 
         return 8;
     }
 @contain(old, a1, a2, Self::wasi_ends_in_dot(&old_s))@
+    if let Err(e) = Self::wasi_walk_to_name(&old, &old_s) {
+        return e;
+    }
 @contain(new, a4, a5, Self::wasi_ends_in_dot(&new_s))@
-    // A final `.` is neither renamed nor replaced (EBUSY), once the directory it names is there.
+    if let Err(e) = Self::wasi_walk_to_name(&new, &new_s) {
+        return e;
+    }
+    // A final `.` is neither renamed nor replaced (EBUSY).
     if Self::wasi_ends_in_dot(&old_s) || Self::wasi_ends_in_dot(&new_s) {
-        if Self::wasi_ends_in_dot(&old_s) {
-            if let Err(e) = Self::wasi_dot_dir(&old) {
-                return e;
-            }
-        }
-        if Self::wasi_ends_in_dot(&new_s) {
-            if let Err(e) = Self::wasi_dot_dir(&new) {
-                return e;
-            }
-        }
         return 10;
     }
     // A trailing `/` on either path: only a directory is renamed to or from such a name.
@@ -1003,7 +1005,14 @@ fn wasi_path_link(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i3
         return 28;
     }
 @contain(old, a2, a3, a1 & 1 != 0 || Self::wasi_names_dir(&old_s))@
-@require_dir(old)@
+@search_dot(old)@
+    // Linux looks the old path up in full before it looks at the new one.
+    match Self::wasi_statat(&old.0, &old.1) {
+        Ok((3, _)) => {}
+        Ok(_) if Self::wasi_names_dir(&old_s) => return 54,
+        Ok(_) => {}
+        Err(e) => return Self::wasi_errno(&e),
+    }
 @contain(new, a5, a6, Self::wasi_ends_in_dot(&new_s))@
 @new_name(new)@
     match Self::wasi_linkat(&old, &new) {
@@ -1192,6 +1201,7 @@ fn wasi_path_filestat_set_times(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a
     }
 @fst_flags(a6)@
 @contain(p, a2, a3, a1 & 1 != 0 || Self::wasi_names_dir(&p_s))@
+@search_dot(p)@
 @require_dir(p)@
     // Also the existence check: Linux `utimensat` does not look the path up when both times are
     // `UTIME_OMIT`. EINVAL means the name exists and is not a symlink.
@@ -1213,6 +1223,7 @@ fn wasi_path_readlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5
         return 8;
     }
 @contain(p, a1, a2, Self::wasi_names_dir(&p_s))@
+@search_dot(p)@
 @require_dir(p)@
     let bytes = match Self::wasi_readlinkat(&p.0, &p.1) {
         Ok(t) => t,
