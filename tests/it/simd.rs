@@ -1609,3 +1609,37 @@ fn signed_widening_loads_trap_exactly_at_the_end_of_memory() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// A dropped SIMD result is not emitted, so neither may be its helper: the build denies
+// `dead_code` warnings. A helper that is also used elsewhere stays.
+#[test]
+fn a_dropped_simd_result_emits_no_helper() {
+    expect_ok(
+        "dropped_simd_result",
+        r#"
+        (module
+          (func (param i32) (result i32)
+            (local $v v128)
+            (drop (i8x16.shuffle 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+                    (local.get $v) (local.get $v)))
+            (drop (i8x16.swizzle (local.get $v) (local.get $v)))
+            (drop (i32x4.add (local.get $v) (local.get $v)))
+            (drop (f32x4.relaxed_madd (local.get $v) (local.get $v) (local.get $v)))
+            (drop (v128.not (local.get $v)))
+            (drop (i8x16.shl (local.get $v) (local.get 0)))
+            (drop (i32x4.bitmask (local.get $v)))
+            (drop (i16x8.add (local.get $v) (local.get $v)))
+            (drop (i8x16.splat (local.get 0)))
+            (drop (i32x4.splat (local.get 0)))
+            (drop (i64x2.splat (i64.const 1)))
+            (drop (f32x4.splat (f32.const 1)))
+            (drop (f64x2.splat (f64.const 1)))
+            (drop (i16x8.splat (local.get 0)))
+            (local.get 0))
+          (func (param i32) (result i32)
+            (i16x8.extract_lane_s 0
+              (i16x8.add (i16x8.splat (local.get 0)) (i16x8.splat (local.get 0))))))
+        "#,
+        "assert_eq!(func0(7), 7);\n    assert_eq!(func1(3), 6);",
+    );
+}
