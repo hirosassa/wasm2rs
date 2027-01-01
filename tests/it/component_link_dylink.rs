@@ -356,3 +356,47 @@ fn an_earlier_instances_elements_are_in_place_when_mains_start_runs() {
     let out = build_and_stdout("earlier_instance_elements_before_start", &program);
     assert_eq!(out, "42");
 }
+
+/// Without a segment forcing module-by-module instantiation, the start functions still run in
+/// the component's instantiation order, not with `main`'s (the linked unit's first module) first.
+/// `main` sits between two libraries, so both its neighbours' positions are checked.
+#[test]
+fn an_earlier_instances_start_runs_before_mains() {
+    let component = wat::parse_str(
+        r#"(component
+    (core module $lib
+        (global $g (mut i32) (i32.const 0))
+        (func $s (global.set $g (i32.const 42)))
+        (func (export "read") (result i32) (global.get $g))
+        (start $s))
+    (core module $main
+        (import "env" "read" (func $read (result i32)))
+        (memory 1)
+        (global $g (mut i32) (i32.const 0))
+        (func $s (global.set $g (call $read)))
+        (func (export "got") (result i32) (global.get $g))
+        (start $s))
+    (core module $after
+        (import "env" "got" (func $got (result i32)))
+        (global $g (mut i32) (i32.const 0))
+        (func $s (global.set $g (call $got)))
+        (func (export "seen") (result i32) (global.get $g))
+        (start $s))
+    (core instance $l (instantiate $lib))
+    (alias core export $l "read" (core func $read))
+    (core instance $env (export "read" (func $read)))
+    (core instance $m (instantiate $main (with "env" (instance $env))))
+    (alias core export $m "got" (core func $got))
+    (core instance $env2 (export "got" (func $got)))
+    (core instance $a (instantiate $after (with "env" (instance $env2))))
+    (func $seen (result s32) (canon lift (core func $a "seen")))
+    (export "seen" (func $seen)))"#,
+    )
+    .unwrap();
+    let code = transpile_component(&component, &own_host()).unwrap();
+    let program = format!(
+        "{code}\nfn main() {{\n    let mut inst = Instance::new();\n    println!(\"{{}}\", Exports::seen(&mut inst));\n}}\n"
+    );
+    let out = build_and_stdout("earlier_instance_start_first", &program);
+    assert_eq!(out, "42");
+}
