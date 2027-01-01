@@ -464,8 +464,8 @@ impl Layout {
         add(self.info(m)?.offsets.elems, e)
     }
 
-    /// The merged function index of each module's start function, in run order: main's,
-    /// then the appended modules' in the order given.
+    /// The merged function index of each module's start function, in link order: main's,
+    /// then the appended modules' in the order given (see [`instantiation_order`]).
     fn start_funcs(&self, modules: &[LinkModule<'_>]) -> Result<Vec<Option<u32>>, TranspileError> {
         modules
             .iter()
