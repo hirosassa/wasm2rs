@@ -2795,7 +2795,7 @@ fn path_functions_honour_a_trailing_slash() {
     assert_eq!(unlink(&mut i, "filelink/"), 54);
     assert_eq!(unlink(&mut i, "dirlink/"), 54);
     assert_eq!(unlink(&mut i, "g.txt/"), 44);
-    assert_ne!(unlink(&mut i, "sub/"), 0);
+    assert_eq!(unlink(&mut i, "sub/"), 31, "a directory is not unlinked");
 
     let rename = |i: &mut Instance, a, b| { let (p, n) = at(a); let (q, m) = at(b); i.func9(p, n, q, m) };
     assert_eq!(rename(&mut i, "f.txt/", "x"), 54);

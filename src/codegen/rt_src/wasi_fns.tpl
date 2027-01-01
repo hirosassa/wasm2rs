@@ -836,7 +836,7 @@ fn wasi_path_filestat_get(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32
         Err(e) => return Self::wasi_errno(&e),
     };
     // Not `require_dir`: checking this very stat leaves no room for a swap in between.
-    if filetype != 3 && (Self::wasi_names_dir(&rel_s)) {
+    if filetype != 3 && Self::wasi_names_dir(&rel_s) {
         return 54;
     }
     let mut st = [0u8; 64];
@@ -893,7 +893,15 @@ fn wasi_path_unlink_file(&mut self, a0: i32, a1: i32, a2: i32) -> i32 {
         return 8;
     }
 @contain(rel, a1, a2, false)@
-@require_dir(rel)@
+    // A trailing `/` names a directory, which is never unlinked (EISDIR). Answering from one
+    // stat leaves no room for a swap in between to have a file deleted through such a name.
+    if Self::wasi_names_dir(&rel_s) {
+        return match Self::wasi_statat(&rel.0, &rel.1) {
+            Ok((3, _)) => 31,
+            Ok(_) => 54,
+            Err(e) => Self::wasi_errno(&e),
+        };
+    }
     match Self::wasi_unlinkat(&rel.0, &rel.1, false) {
         Ok(()) => 0,
         Err(e) => Self::wasi_errno(&e),
@@ -1167,7 +1175,8 @@ fn wasi_path_filestat_set_times(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a
 
 // `path_readlink(fd, path, path_len, buf, buf_len, bufused)` copies a
 // symlink's target (truncated to `buf_len`) into `buf` and stores the
-// byte count at `bufused`. A path that is not a symlink is EINVAL.
+// byte count at `bufused`. A path that is not a symlink is EINVAL. A trailing `/` follows a
+// final symlink and asks for a directory, so it is ENOTDIR or EINVAL, never a target.
 //# PathReadlink
 fn wasi_path_readlink(&mut self, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32) -> i32 {
     if a0 != 3 {
